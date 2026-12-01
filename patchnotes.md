@@ -1,5 +1,44 @@
 # bindery-cli Patch Notes
 
+## v1.3.2 (2026-12-01)
+
+### The sweep reports what it measured, and the acceptance bars hold their order
+
+Two correctness fixes from the 2026-12-01 issue sweep, both in the verdict and
+reporting layer the batch consumers read.
+
+- **A no-change book keeps its sweep measurement (#62).** A sweep candidate
+  whose findings no bindery fix targets (an unknown attribute, say) produced
+  no repair edits, and the no-change outcome dropped the measured counts:
+  `before: null, after: null`, exit 0. An operator or an automated intake
+  reading the documented contract (0 = all clean) was told an unsupported
+  finding was absent, and the evidence was unrecoverable from the JSON. The
+  no-change outcome now carries the sweep measurement (the file is
+  unchanged, so its before counts are its after counts), a measured error or
+  fatal on such a book drives the trouble exit, and the JSON exposes the
+  counts, and the per-book console output prints a NO-FIX line naming the
+  book under its measurement. `run phase1` names such a book `problem` (a
+  clean-labeled batch that still exits 2 would name nothing), and
+  `--help-json`'s exit contract carries the class. Warnings-only residuals
+  stay clean. The standalone `repair` probe keeps its unmeasured nochange,
+  and `repair` never exits 2.
+- **The acceptance bars hold their order (#68).** The
+  `refs_delim_encoded` bar ran last and unconditionally, so a fired
+  `no_worse` bar's rejection (a lossy strip whose candidate regressed the
+  error count) was silently overwritten to `accept` whenever the encode
+  also fired on a fatal-free candidate. The delimiter bar's override now
+  reaches exactly the gate's own error-rise rejection, which is the
+  missing-file mask promotion it exists for; a strip bar's rejection stands.
+  And the `--strip-broken-anchors` id pre-pass now runs the same single
+  content-doc pipeline as the repair loop, where it used to replicate a
+  seven-transform subset by hand: five later transforms (the structural
+  repairs' siblings, the watermark and pagination strips) could move or
+  delete an id the snapshot still counted alive, leaving a dangling
+  fragment the oracle never flagged. A new content-doc fix joins the
+  pipeline once; both consumers pick it up.
+
+Suite: 1120 tests.
+
 ## v1.3.1 (2026-12-01)
 
 ### The default pass keeps its text, the scope flag keeps its scope, and backups keep their books

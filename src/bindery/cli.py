@@ -139,7 +139,14 @@ def process_book(
     repaired = workdir / "repaired.epub"
     report = repair_epub(epub, repaired, flags=flags)
     if not report:
-        return Outcome(epub, "nochange", None, None, "no applicable fixes")
+        # A sweep-measured candidate keeps its measurement: the file is
+        # unchanged, so its before counts ARE its after counts, and a
+        # measured residual must reach the JSON and the trouble exit (issue
+        # #62: a schema finding no bindery fix targets used to report as a
+        # clean, null-counted nochange). The standalone probe (before is
+        # None) stays unmeasured: the oracle would run a second time for no
+        # gate value, and repair never exits 2.
+        return Outcome(epub, "nochange", before, before, "no applicable fixes")
 
     summary = ", ".join(f"{k}:{v}" for k, v in report.fixes.items())
     if report.ncx_uid_synced:
@@ -207,6 +214,13 @@ def process_book(
         # answers (fatals reduced, or a regression) never enter this branch
         # (gate noop with fatals before implies fatals after).
         verdict = "partial"
+    # A no_worse bar's rejection is sticky against the one deviant bar below:
+    # refs_delim_encoded may override the gate's own error-rise rejection (the
+    # missing-file mask promotion is exactly that override), but a fired
+    # no_worse bar measured a REAL regression the unmasking license never
+    # covers (issue #68: the delims bar unconditionally overwrote it). All
+    # four no_worse bars evaluate the identical predicate, so one flag serves.
+    no_worse_rejected = False
     if (
         report.fixes.get("stripped_pagination")
         or report.fixes.get("stripped_broken_tags")
@@ -220,6 +234,7 @@ def process_book(
         # the gate's 'partial' (still-fatal books are never auto-applied).
         if not no_worse(before, after):
             verdict = "reject"
+            no_worse_rejected = True
         elif after.fatals > 0:
             verdict = "partial"
         else:
@@ -234,6 +249,7 @@ def process_book(
         # with the partial rule intact.
         if not no_worse(before, after):
             verdict = "reject"
+            no_worse_rejected = True
         elif after.fatals > 0:
             verdict = "partial"
         else:
@@ -249,6 +265,7 @@ def process_book(
         # INFO-only or mixed-equal repair from reading as gainless.
         if not no_worse(before, after):
             verdict = "reject"
+            no_worse_rejected = True
         elif after.fatals > 0:
             verdict = "partial"
         else:
@@ -262,6 +279,7 @@ def process_book(
         # never auto-applied).
         if not no_worse(before, after):
             verdict = "reject"
+            no_worse_rejected = True
         elif after.fatals > 0:
             verdict = "partial"
         else:
@@ -287,6 +305,9 @@ def process_book(
         # error count. The spine veto below still overrides everything.
         if after.fatals > before.fatals:
             verdict = "reject"
+        elif no_worse_rejected:
+            # A fired no_worse bar's rejection stands; see the flag above.
+            pass
         elif after.fatals > 0:
             verdict = "partial"
         else:
@@ -577,9 +598,10 @@ class _HelpJsonAction(argparse.Action):
                 "audit: FINDINGS (the inverse contract, per spec.md); "
                 "lock-class refusals (Calibre open at a metadata.db door)",
                 "2": "library/run slices: trouble found (rejected/error/"
-                "unreadable/partial books; unscoped phase3 sweep); audit: "
-                "usage/environment errors; argparse usage errors; missing "
-                "vir_tui/cquarry on Python < 3.14",
+                "unreadable/partial books; a no-change book whose sweep "
+                "measurement found errors or fatals; unscoped phase3 "
+                "sweep); audit: usage/environment errors; argparse usage "
+                "errors; missing vir_tui/cquarry on Python < 3.14",
                 "3": "audit: findings PLUS a failed --json/--tag write",
                 "130": "interrupted",
                 "per_verb": {
@@ -589,9 +611,11 @@ class _HelpJsonAction(argparse.Action):
                     "audit": "0 clean; 1 findings; 2 usage/environment; "
                     "3 findings + failed report write",
                     "library": "0 clean; 2 trouble (rejected/error/"
-                    "unreadable/partial); 1 invocation problem",
+                    "unreadable/partial; a measured no-change residual); "
+                    "1 invocation problem",
                     "run phase1": "0 clean; 2 trouble (audit-flagged, "
-                    "rejected, partial, error, unreadable); 1 invocation",
+                    "rejected, partial, measured no-change residual, error, "
+                    "unreadable); 1 invocation",
                     "observe": "0 artifact written; 1 invocation problem "
                     "(no EPUBs, toolchain missing, output inside the scanned "
                     "root, --against schema mismatch); 2 the census harness "
@@ -958,6 +982,18 @@ def run_library(args) -> int:
             records.append(o)
             if o.status == "nochange":
                 nochange += 1
+                # A measured residual is the book's own console pointer (the
+                # other trouble classes print REJECT/PARTIAL/ERROR lines):
+                # no bindery fix applies to what the oracle found, so the
+                # book needs eyes under its measurement.
+                if o.before is not None and (
+                    o.before.fatals > 0 or o.before.errors > 0
+                ):
+                    tqdm.write(
+                        f"  NO-FIX  {rel}\n"
+                        f"            {o.before} measured; no repair applies; "
+                        f"needs eyes"
+                    )
                 continue
             if o.status == "reject":
                 rejected += 1
@@ -1124,7 +1160,21 @@ def run_library(args) -> int:
     # to open) IS trouble -- the run itself succeeded, but a book still needs
     # a human. phase1 already mapped partial to 2; library and phase3 (which
     # propagates this rc) now agree with it.
-    return 2 if (rejected + errors + unreadable + partials) > 0 else 0
+    # A no-change book whose sweep measurement found errors or fatals is
+    # trouble too (issue #62): the sweep selected it BECAUSE the oracle
+    # flagged it, no bindery fix applied, and reporting that as clean exit 0
+    # told the operator an unsupported finding was absent. Warnings-only
+    # residuals stay clean, matching the contract's trouble set.
+    nochange_measured = sum(
+        1
+        for o in records
+        if o.status == "nochange"
+        and o.before is not None
+        and (o.before.fatals > 0 or o.before.errors > 0)
+    )
+    return (
+        2 if (rejected + errors + unreadable + partials + nochange_measured) > 0 else 0
+    )
 
 
 def run_repair(args) -> int:
@@ -1275,12 +1325,28 @@ _PHASE1_REPAIR_TROUBLE = frozenset({"reject", "partial"})
 _PHASE1_REPAIR_ERROR = frozenset({"error", "unreadable"})
 
 
+def _measured_residual(rec: dict) -> bool:
+    """A no-change book whose sweep measurement found errors or fatals
+    (issue #62): the oracle flagged it, no bindery fix applied, and the
+    phase-1 vocabulary must say problem while the exit says trouble --
+    a clean-labeled batch that still exits 2 names nothing (review of
+    v1.3.2)."""
+    if rec.get("status") != "nochange":
+        return False
+    before = rec.get("before")
+    return isinstance(before, dict) and (
+        before.get("fatals", 0) > 0 or before.get("errors", 0) > 0
+    )
+
+
 def _phase1_status(audit_rec: dict | None, repair_rec: dict | None) -> str:
     if audit_rec is not None and audit_rec.get("status") == "error":
         return "error"
     if repair_rec is not None and repair_rec["status"] in _PHASE1_REPAIR_ERROR:
         return "error"
-    if repair_rec is not None and repair_rec["status"] in _PHASE1_REPAIR_TROUBLE:
+    if repair_rec is not None and (
+        repair_rec["status"] in _PHASE1_REPAIR_TROUBLE or _measured_residual(repair_rec)
+    ):
         return "problem"
     if audit_rec is not None and audit_rec.get("status") == "problem":
         return "problem"

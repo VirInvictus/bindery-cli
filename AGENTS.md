@@ -146,7 +146,10 @@ The rules that bite. Each states the rule and the one reason behind it.
 - **OPF and NCX passes run in a fixed order, and later passes read the text as it
   stands.** The manifest prune derives its spine protection from the text it prunes,
   never from a snapshot taken before `fix_manifest_ids` renames ids ahead of it. The
-  anchor pass runs last, against an id snapshot that replicates each id-moving fix.
+  anchor pass runs last, against an id snapshot read off `_content_fix_pipeline`,
+  the one content-doc chain both the anchor pre-pass and the copy loop run (issue
+  #68: a hand-replicated subset drifted from the real chain five transforms later).
+  A new content-doc fix joins the pipeline once, never a second list.
   `fix_ncx_playorder` is contract-gated and re-runs after any NCX structural change
   (the fragment strip, the dangling-target prune, the dead-spine prune). It compares
   values with quotes stripped, because regex groups carry the quote characters.
@@ -206,7 +209,10 @@ The rules that bite. Each states the rule and the one reason behind it.
   cleared below it. Application behavior is unchanged, and clean books are untouched.
 - `refs_delim_encoded` promotes through the missing-file mask bar: net-new fatals
   reject, a still-fatal candidate stays partial, and a fatal-free candidate accepts
-  whatever the unmasking did to the error count. The veto still overrides.
+  whatever the unmasking did to the error count. Its override reaches exactly the
+  gate's own error-rise rejection; a fired no_worse bar's rejection stands over it
+  (`no_worse_rejected`, issue #68: the delims bar used to overwrite the strip bars'
+  reject). The veto still overrides.
 - The no-worse promotion keys on fired counters, not on flags. In a candidate where
   one of those fixes fired, every fix in the candidate is judged by the no-worse bar.
 - `oracle_timeout_for` scales the budget on decimal MB and on archive entry count:

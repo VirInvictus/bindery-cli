@@ -707,7 +707,13 @@ clean non-UTF-8 file cannot be silently mangled. A document that is not valid UT
 at all (windows-1252, UTF-16) is never decoded-with-replacement and re-encoded: it is
 copied byte-for-byte, counted in the report (`non_utf8_docs_skipped`), and left for
 manual repair. The anchor pass (`--strip-broken-anchors`) runs after every other
-content fix, against an id snapshot that replicates each id-moving fix ahead of it.
+content fix, against an id snapshot read off the same single-sourced pipeline the
+copy loop runs, so the snapshot cannot drift from the documents the anchor pass
+actually sees (issue #68; a non-HTML `.xml` sidecar is excluded from the chain's
+dispatch exactly as the copy loop excludes it). Two classes are snapshot as
+written, by the copy loop's own contract: a document that is not valid UTF-8 (it
+is copied byte-for-byte, so its as-written ids are what the output carries), and
+the entries the suffix gate skips before any read.
 A `RepairReport` records per-transform counts and whether the NCX uid was synced.
 
 Every `zout.writestr` in the copy loop is handed a private `ZipInfo` (`copy.copy` of
@@ -746,7 +752,10 @@ reads whole books as unreadable.
   spine-amputating prune would win the gate fight. The bar is the fatal branch's,
   one class over: net-new fatals reject, a still-fatal candidate stays `partial`
   (never auto-applied), and a fatal-free candidate accepts whatever the unmasking did
-  to the error count.
+  to the error count. Its override reaches exactly the gate's own error-rise
+  rejection: when another fired fix's `no_worse` bar has already rejected the
+  candidate (a strip's measured regression), that rejection stands and the
+  delimiter bar never promotes over it (issue #68).
 
 `no_worse` and the delimiter bar relax only the improvement demand, never the
 `partial` rule: a result that still has fatals is classified `partial` even when it
@@ -938,7 +947,12 @@ Backups are opt-in and are taken before any replacement:
 `--json FILE` writes a machine-readable report of the run (per-book `status`,
 `applied`, before/after counts, the fix breakdown, summary totals), and
 `--manual-list FILE` writes the paths of every book that was not auto-repaired
-(nochange, equal, partial, reject, error, unreadable), one per line.
+(nochange, equal, partial, reject, error, unreadable), one per line. A no-change
+book keeps its sweep measurement: the file is unchanged, so its before counts are
+its after counts, and measured errors or fatals on such a book drive the trouble
+exit like any other unrepaired finding (issue #62; a finding no bindery fix
+targets is reported, never reported absent). The standalone `repair` probe keeps
+its unmeasured null-count nochange, and `repair` never exits 2.
 
 ### Native format installation (`--install-to-calibre`)
 
@@ -948,10 +962,17 @@ through cquarry's write module (`WritableCalibreDB`): the file is placed atomica
 The book id is resolved from `metadata.db` through one read-only path-to-id map per run. The no-catalog fallback guesses the id from the `(N)` directory fragment. A guessed
 id may drive a row update only when metadata.db corroborates it: the book row exists,
 the file lives in that book's own directory, and (when an EPUB is catalogued) carries
-its stored `data.name`. Anything else is a stray file inside a book directory; the
-repair is saved in place and the row is left untouched (updating the row from a stray
-would write the stray's size over the catalogued entry), and a stale `(N)` directory whose book no longer exists saves in place instead of
-crashing the sweep.
+its stored `data.name`. A catalog write further requires the repaired file to BE the
+catalogued EPUB (samefile): two spellings of one file (a symlinked book directory, a
+case-variant name on a case-insensitive volume) install normally, with placement
+through the catalogued path so a file-symlink alias cannot strand old bytes under
+the catalogued name, while a case-distinct stray gets the ordinary in-place repair
+and the row stands (issue #60; the resolver's index keys are lowercased, so
+name-shape equality alone is not identity). Anything else is a stray file inside a
+book directory; the repair is saved in place and the row is left untouched
+(updating the row from a stray would write the stray's size over the catalogued
+entry), and a stale `(N)` directory whose book no longer exists saves in place
+instead of crashing the sweep.
 
 ### The metadata.db doors
 

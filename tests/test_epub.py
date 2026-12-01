@@ -1636,6 +1636,50 @@ class TestStripBrokenAnchors(unittest.TestCase):
         self.assertNotIn("pagebreak", out)
         self.assertIn("<a>jump</a>", out)
 
+    def test_snapshot_follows_the_watermark_strip(self):
+        # issue #68: the id pre-pass ran a seven-transform subset, so an
+        # element --strip-watermarks deletes still counted as a live anchor
+        # target, and the fragment pointing at it survived as a dangling
+        # reference. The pre-pass now runs the same pipeline as the anchor
+        # pass, so an id the strip deletes leaves the snapshot with it.
+        opf = (
+            '<?xml version="1.0"?>'
+            '<package xmlns="http://www.idpf.org/2007/opf" '
+            'unique-identifier="bookid">'
+            '<metadata xmlns:dc="http://purl.org/dc/elements/1.1/">'
+            '<dc:identifier id="bookid">urn:uuid:U</dc:identifier>'
+            "</metadata>"
+            "<manifest>"
+            '<item href="a.xhtml" id="a" media-type="application/xhtml+xml"/>'
+            "</manifest>"
+            '<spine><itemref idref="a"/></spine>'
+            "</package>"
+        )
+        doc = (
+            '<?xml version="1.0"?>'
+            '<html xmlns="http://www.w3.org/1999/xhtml"><head><title>t</title>'
+            "</head><body>"
+            '<p id="real">prose stays</p>'
+            '<p id="stamp">OceanofPDF.com</p>'
+            '<a href="#stamp">jump to stamp</a>'
+            "</body></html>"
+        )
+        with zipfile.ZipFile(self.src, "w", zipfile.ZIP_DEFLATED) as z:
+            z.writestr("mimetype", "application/epub+zip")
+            z.writestr("OEBPS/a.xhtml", doc)
+            z.writestr("OEBPS/content.opf", opf)
+        report = repair_epub(
+            self.src, self.dst, RepairFlags(strip_anchors=True, strip_watermarks=True)
+        )
+        self.assertEqual(report.fixes.get("stripped_watermarks"), 1)
+        self.assertEqual(report.fixes.get("broken_fragment_hrefs_stripped"), 1)
+        with zipfile.ZipFile(self.dst) as z:
+            out = z.read("OEBPS/a.xhtml").decode()
+        self.assertNotIn("OceanofPDF", out)
+        self.assertNotIn("#stamp", out)
+        self.assertIn("prose stays", out)
+        self.assertIn("<a>jump to stamp</a>", out)
+
 
 class TestPruneDanglingNcxTargets(unittest.TestCase):
     """--prune-dangling-ncx-targets (issue #23): navPoints/pageTargets whose

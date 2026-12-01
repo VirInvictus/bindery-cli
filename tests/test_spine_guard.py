@@ -74,6 +74,22 @@ class _TempBook(unittest.TestCase):
                 z.writestr(entry, data)
         return path
 
+    def _run(self, src, candidate, fixes, before, after, write_candidate=True):
+        """process_book wiring: real files for the probe, mocked oracle counts."""
+        work = self._path("work")
+        work.mkdir(exist_ok=True)
+
+        def fake_repair(epub, dst, flags=None):
+            if write_candidate:
+                shutil.copyfile(candidate, dst)
+            return RepairReport(fixes=fixes)
+
+        with (
+            mock.patch("bindery.cli.repair_epub", side_effect=fake_repair),
+            mock.patch("bindery.cli.run_epubcheck", side_effect=[before, after]),
+        ):
+            return process_book(src, work, validate=True)
+
     def _fan_book(self, splits=3):
         """The issue #10 shape: fan-conversion filenames with raw spaces and
         manifest ids carrying commas and brackets (invalid XML names)."""
@@ -233,23 +249,6 @@ class RawSpaceManifestRepairTests(_TempBook):
 
 
 class SpineVetoTests(_TempBook):
-    """process_book wiring: real files for the probe, mocked oracle counts."""
-
-    def _run(self, src, candidate, fixes, before, after, write_candidate=True):
-        work = self._path("work")
-        work.mkdir(exist_ok=True)
-
-        def fake_repair(epub, dst, flags=None):
-            if write_candidate:
-                shutil.copyfile(candidate, dst)
-            return RepairReport(fixes=fixes)
-
-        with (
-            mock.patch("bindery.cli.repair_epub", side_effect=fake_repair),
-            mock.patch("bindery.cli.run_epubcheck", side_effect=[before, after]),
-        ):
-            return process_book(src, work, validate=True)
-
     def test_spine_collapse_rejects_improving_counts(self):
         # The issue's verdict shape: 0f/17e/8w -> 0f/10e/0w measures as a
         # gain while the spine has been pruned to the title page. The veto
@@ -647,6 +646,46 @@ class FluxFixtureRegressionTests(_TempBook):
         self.assertIsNotNone(resolution)
         self.assertEqual(resolution.dangles, 0)
         self.assertEqual(resolution.total, 32)
+
+
+class DelimsBarPrecedenceTests(_TempBook):
+    """issue #68: the refs_delim_encoded bar ran last and unconditionally, so
+    a fired no_worse bar's rejection (a strip's measured error rise) was
+    overwritten to accept. The bar keeps its sanctioned override of the
+    gate's own error-rise rejection (the missing-file mask promotion,
+    issue #26) but never a strip bar's."""
+
+    def _copy(self, src, name):
+        dst = self._path(name)
+        shutil.copyfile(src, dst)
+        return dst
+
+    def test_delims_never_overwrites_a_no_worse_rejection(self):
+        src = self._fan_book()
+        o = self._run(
+            src,
+            self._copy(src, "candidate.epub"),
+            {"stripped_pagination": 1, "refs_delim_encoded": 1},
+            CheckResult(0, 3, 0),
+            CheckResult(0, 6, 0),
+        )
+        # errors regressed on a fatal-free book: the strip bar's no_worse
+        # rejection stands; the delims bar's unmasking license covers only
+        # the gate's own error-rise rejection
+        self.assertEqual(o.status, "reject")
+
+    def test_delims_still_overrides_the_gate_error_rise(self):
+        # the issue #26 promotion intact: no strip fired, the gate itself
+        # rejected the error rise, and the delims bar accepts the unmasking
+        src = self._fan_book()
+        o = self._run(
+            src,
+            self._copy(src, "candidate2.epub"),
+            {"refs_delim_encoded": 1},
+            CheckResult(0, 3, 0),
+            CheckResult(0, 6, 0),
+        )
+        self.assertEqual(o.status, "accept")
 
 
 if __name__ == "__main__":

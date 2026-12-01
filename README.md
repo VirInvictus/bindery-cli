@@ -418,7 +418,7 @@ refusals are in [docs/repairs.md](docs/repairs.md).
 | Command | 0 | 1 | 2 | 3 |
 |---|---|---|---|---|
 | `repair` | clean, probed, or written (a partial repair writes its output too) | trouble: gate-rejected, epubcheck failure, unreadable input, or a usage problem | never | |
-| `library` | clean | usage problem | any book rejected, errored, unreadable, or partial | |
+| `library` | clean | usage problem | any book rejected, errored, unreadable, or partial; a no-change book whose sweep measurement found errors or fatals (a finding no repair targets is reported, not passed as clean) | |
 | `audit` | clean | findings | usage or environment error | findings, and the `--json` or `--tag` write failed |
 | `observe` | artifact written | usage problem | the census failed mid-run | |
 | `run phase1` | clean | usage problem | any book flagged, rejected, partial, errored, or unreadable | |

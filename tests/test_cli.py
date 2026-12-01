@@ -19,7 +19,14 @@ from pathlib import Path
 from unittest import mock
 
 from bindery import cli
-from bindery.cli import _load_audit, _phase1_decisions, build_parser, main, process_book
+from bindery.cli import (
+    _load_audit,
+    _phase1_decisions,
+    _phase1_status,
+    build_parser,
+    main,
+    process_book,
+)
 from bindery.epub import RepairFlags, RepairReport
 from bindery.validate import CheckResult, OracleTimeout
 
@@ -669,6 +676,111 @@ class TestLibraryExitCode(unittest.TestCase):
                 rc = main(["library", td])
         self.assertEqual(rc, 2)
         self.assertIn("REJECT", out.getvalue())
+
+
+class TestNoChangeMeasuredResiduals(unittest.TestCase):
+    """issue #62: a sweep candidate whose findings no bindery fix targets
+    used to report nochange with null before/after counts and a clean exit,
+    telling the operator an unsupported finding was absent. The sweep's
+    measurement rides the outcome now: counts in the JSON, a trouble exit,
+    bytes untouched."""
+
+    NOEDIT_DOC = (
+        '<?xml version="1.0"?>'
+        '<html xmlns="http://www.w3.org/1999/xhtml"><head><title>t</title></head>'
+        '<body><p foo="bar">Text.</p></body></html>'
+    )
+
+    def _noedit_book(self, path: Path) -> bytes:
+        with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as z:
+            z.writestr("mimetype", "application/epub+zip")
+            z.writestr(
+                "META-INF/container.xml",
+                '<container><rootfiles><rootfile full-path="content.opf" '
+                'media-type="application/oebps-package+xml"/></rootfiles></container>',
+            )
+            z.writestr(
+                "content.opf",
+                '<package xmlns="http://www.idpf.org/2007/opf" unique-identifier="id">'
+                '<metadata xmlns:dc="http://purl.org/dc/elements/1.1/">'
+                '<dc:identifier id="id">u</dc:identifier></metadata>'
+                '<manifest><item id="c1" href="c1.xhtml" '
+                'media-type="application/xhtml+xml"/></manifest>'
+                '<spine><itemref idref="c1"/></spine></package>',
+            )
+            z.writestr("c1.xhtml", self.NOEDIT_DOC)
+        return path.read_bytes()
+
+    def test_nochange_candidate_with_residuals_is_trouble(self):
+        with tempfile.TemporaryDirectory() as td:
+            book = Path(td) / "book.epub"
+            original = self._noedit_book(book)
+            out, err = io.StringIO(), io.StringIO()
+            with (
+                mock.patch("bindery.cli.epubcheck_available", return_value=True),
+                mock.patch(
+                    "bindery.cli.run_epubcheck", return_value=CheckResult(0, 2, 1)
+                ),
+                redirect_stdout(out),
+                redirect_stderr(err),
+            ):
+                rc = main(
+                    [
+                        "library",
+                        td,
+                        "--sweep",
+                        "--apply",
+                        "--json",
+                        str(Path(td) / "r.json"),
+                    ]
+                )
+            self.assertEqual(rc, 2)
+            payload = json.loads((Path(td) / "r.json").read_text())
+            rec = payload["books"][0]
+            self.assertEqual(rec["status"], "nochange")
+            self.assertEqual(rec["before"], {"fatals": 0, "errors": 2, "warnings": 1})
+            self.assertEqual(rec["after"], rec["before"])
+            self.assertFalse(rec["applied"])
+            # no-edit outcome: the bytes on disk are the sweep's input bytes
+            self.assertEqual(book.read_bytes(), original)
+
+    def test_phase1_names_a_measured_residual_problem(self):
+        # phase1 drives the same sweep, so its vocabulary must agree with
+        # the trouble exit: a clean-labeled batch that still exits 2 would
+        # name nothing. A measured residual is problem; a warning-only or
+        # countless nochange stays clean.
+        rec = {
+            "status": "nochange",
+            "before": {"fatals": 0, "errors": 2, "warnings": 1},
+        }
+        self.assertEqual(_phase1_status(None, rec), "problem")
+        warn_only = {
+            "status": "nochange",
+            "before": {"fatals": 0, "errors": 0, "warnings": 5},
+        }
+        self.assertEqual(_phase1_status(None, warn_only), "clean")
+        unmeasured = {"status": "nochange", "before": None}
+        self.assertEqual(_phase1_status(None, unmeasured), "clean")
+
+    def test_clean_sweep_still_exits_zero(self):
+        with tempfile.TemporaryDirectory() as td:
+            book = Path(td) / "book.epub"
+            self._noedit_book(book)
+            out, err = io.StringIO(), io.StringIO()
+            with (
+                mock.patch("bindery.cli.epubcheck_available", return_value=True),
+                mock.patch(
+                    "bindery.cli.run_epubcheck", return_value=CheckResult(0, 0, 0)
+                ),
+                redirect_stdout(out),
+                redirect_stderr(err),
+            ):
+                rc = main(
+                    ["library", td, "--sweep", "--json", str(Path(td) / "r.json")]
+                )
+            self.assertEqual(rc, 0)
+            payload = json.loads((Path(td) / "r.json").read_text())
+            self.assertEqual(payload["books"], [])
 
 
 class TestLimitIsLazy(unittest.TestCase):

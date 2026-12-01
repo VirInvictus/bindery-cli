@@ -2617,6 +2617,212 @@ def ncx_uid_mismatch(src: Path) -> bool:
         return False
 
 
+@dataclass
+class _ContentFixCtx:
+    """The book-level inputs the content-doc fix pipeline reads.
+
+    Everything here is a whole-book property computed once before the
+    archive loop (`repair_epub`): the package version the doctype fix
+    targets, the stylesheet-derived protected tag sets, the pagination
+    census, the stub and rename maps, and the two existence sets the
+    reference rewrites and the prune consult. One object, built once, so
+    the pipeline and the anchor pre-pass run on provably identical inputs.
+    """
+
+    pkg_major: int
+    book_css_tags: frozenset[str]
+    downgrade_css_tags: frozenset[str]
+    runheads: set[str]
+    delete_layer: bool
+    internal_numbering: list[bool]
+    stub_hrefs: frozenset[str]
+    space_renames: dict[str, str]
+    space_resolved: dict[str, str]
+    present: frozenset[str]
+    anchor_present: frozenset[str]
+
+
+def _content_fix_pipeline(
+    text: str,
+    flags: RepairFlags,
+    ctx: _ContentFixCtx,
+    doc_index: int,
+    src_doc_dir: str,
+    out_doc_dir: str,
+) -> tuple[str, dict[str, int], int]:
+    """Run every opt-in content-doc fix, in the order `repair_epub` applies
+    them, and return (text, per-doc fix counts, watermark refusals).
+
+    This function is THE content-doc chain, single-sourced: the archive loop
+    and the --strip-anchors id pre-pass both call it, so the pre-pass
+    snapshot can never drift from the documents the anchor pass actually
+    sees (issue #68: the old pre-pass replicated a seven-transform subset by
+    hand, and five later transforms -- the two unwraps' siblings, the
+    watermark and pagination strips, the structural repairs -- could move or
+    delete an id the snapshot still counted alive). A new content-doc fix
+    joins this chain exactly once, and both consumers pick it up.
+
+    Ordering invariants live here and only here: the unterminated-attr fix
+    precedes every tag-shape reader, the XML-structural pair precedes
+    --reserialize, the rename rewrite precedes the encodes (issue #49, whose
+    existence checks read the renamed layout), the prune reads the
+    stub-subtracted `anchor_present` on that same layout, and pagination
+    reads its per-document verdict through `doc_index`.
+    """
+    counts: dict[str, int] = {}
+    refused = 0
+    text, counts = apply_transforms(text, HTML_TRANSFORMS)
+    if flags.cdata_terminator:
+        text, n = fix_cdata_terminator(text)
+        if n:
+            counts["fix_cdata_terminator"] = n
+    if flags.comment_double_hyphens:
+        text, n = fix_comment_double_hyphen(text)
+        if n:
+            counts["fix_comment_double_hyphen"] = n
+    if flags.strip_stub_docs and ctx.stub_hrefs:
+        # the EPUB3 nav toc: drop li entries linking a stub doc
+        text, n = strip_nav_stub_items(text, src_doc_dir, ctx.stub_hrefs)
+        if n:
+            counts["stub_nav_items_dropped"] = n
+    if flags.escape_entities:
+        text, n = escape_unknown_entities(text)
+        if n:
+            counts["escape_unknown_entities"] = n
+    # The unterminated-attr repair runs before every tag-shape
+    # reader below it: an attribute value open to the tag's own
+    # `>` makes the quote-aware start-tag matchers swallow
+    # markup into one pseudo-tag, which would feed the attribute
+    # scrub and the stray-close walk a lie.
+    if flags.unterminated_attr:
+        text, n = fix_unterminated_attr(text)
+        if n:
+            counts["fix_unterminated_attr"] = n
+    if flags.strip_attrs:
+        text, n = strip_invalid_attributes(text)
+        if n:
+            counts["stripped_invalid_attrs"] = n
+    if flags.img_alt:
+        text, n = add_img_alt(text)
+        if n:
+            counts["img_alt_added"] = n
+    # The XML-structural pair runs before --reserialize so the
+    # html5lib rebuild only sees documents still broken after the
+    # narrow repairs had their turn.
+    if flags.stray_close:
+        text, n = fix_stray_close(text)
+        if n:
+            counts["fix_stray_close"] = n
+    if flags.misnested_inline:
+        text, n = fix_misnested_inline(text)
+        if n:
+            counts["fix_misnested_inline"] = n
+    if flags.reserialize:
+        text, n = reserialize_if_broken(text)
+        if n:
+            counts["reserialized"] = n
+    if flags.strip_epub3_attrs:
+        text, n = strip_epub3_attributes(text)
+        if n:
+            counts["epub3_attrs_stripped"] = n
+    if flags.presentational_attrs:
+        text, n = strip_presentational_attrs(text)
+        if n:
+            counts["presentational_attrs_stripped"] = n
+    if flags.downgrade_epub3:
+        protected = ctx.downgrade_css_tags | style_block_tags(
+            text, tags=tuple(EPUB3_DOWNGRADE_TAGS)
+        )
+        text, n = downgrade_epub3_tags(text, protected_tags=protected)
+        if n:
+            counts["epub3_tags_downgraded"] = n
+    if flags.empty_body:
+        text, n = fix_empty_body(text)
+        if n:
+            counts["fix_empty_body"] = n
+    if flags.missing_title:
+        text, n = fix_missing_title(text)
+        if n:
+            counts["fix_missing_title"] = n
+    if flags.double_colon_tags:
+        text, n = fix_double_colon_tags(text)
+        if n:
+            counts["double_colon_tags_escaped"] = n
+    if flags.doctype:
+        text, n = fix_doctype(text, ctx.pkg_major)
+        if n:
+            counts["doctype_normalized"] = n
+    if flags.id_colons:
+        text, n = fix_id_colons(text)
+        if n:
+            counts["fix_id_colons"] = n
+    if flags.duplicate_ids:
+        text, n = fix_duplicate_ids(text)
+        if n:
+            counts["fix_duplicate_ids"] = n
+    if flags.block_in_inline:
+        text, n = unwrap_block_in_inline(text)
+        if n:
+            counts["unwrap_block_in_inline"] = n
+    if flags.invalid_value:
+        text, n = strip_invalid_value(text)
+        if n:
+            counts["strip_invalid_value"] = n
+    if flags.illegal_tags:
+        protected = ctx.book_css_tags | style_block_tags(text)
+        text, n = unwrap_illegal_tags(text, protected_tags=protected)
+        if n:
+            counts["unwrap_illegal_tags"] = n
+    if flags.strip_watermarks:
+        text, n, refused = strip_watermark_html(text)
+        if n:
+            counts["stripped_watermarks"] = n
+    if flags.strip_brokentags:
+        text, n = strip_broken_tags(text)
+        if n:
+            counts["stripped_broken_tags"] = n
+    if flags.strip_pagination:
+        text, n = strip_pagination_doc(
+            text,
+            ctx.runheads,
+            ctx.delete_layer,
+            internal_numbering=ctx.internal_numbering[doc_index],
+        )
+        if n:
+            counts["stripped_pagination"] = n
+    if ctx.space_renames:
+        text, n = rewrite_space_renames(
+            text, src_doc_dir, out_doc_dir, ctx.space_resolved
+        )
+        if n:
+            counts["renamed_refs_rewritten"] = n
+    # The encodes run after the rewrite (issue #49), on the
+    # output-layout spellings with the output directory: see the
+    # NCX branch note.
+    if flags.encode_ref_brackets:
+        text, n = encode_bracket_refs(text, out_doc_dir, ctx.present)
+        if n:
+            counts["bracket_refs_encoded"] = n
+    if flags.encode_ref_delims:
+        text, n = encode_delim_refs(text, out_doc_dir, ctx.present)
+        if n:
+            counts["refs_delim_encoded"] = n
+    if flags.prune_missing:
+        # the anchor view (stub docs subtracted): a link into a
+        # doc this same run is about to drop reads as absent,
+        # never as a live reference (the Goldfinger class)
+        text, pcounts = prune_missing_resources_doc(
+            text, out_doc_dir, ctx.anchor_present
+        )
+        if pcounts:
+            counts.update(pcounts)
+    if flags.url_spaces:
+        text, n = encode_url_spaces(text)
+        if n:
+            counts["url_spaces_encoded"] = n
+    return text, counts, refused
+
+
 def repair_epub(
     src: Path,
     dst: Path,
@@ -3069,45 +3275,66 @@ def repair_epub(
             for n in stub_hrefs
         }
         anchor_present = present - stub_renamed
-        anchor_present_src = present_src - stub_hrefs
+        # One book-level ctx, built once: the anchor pre-pass and the
+        # archive loop's content branch run THE SAME pipeline on it, so the
+        # id snapshot can never drift from the documents the anchor pass
+        # actually sees (issue #68).
+        fix_ctx = _ContentFixCtx(
+            pkg_major=pkg_major,
+            book_css_tags=book_css_tags,
+            downgrade_css_tags=downgrade_css_tags,
+            runheads=runheads,
+            delete_layer=delete_layer,
+            internal_numbering=internal_numbering,
+            stub_hrefs=stub_hrefs,
+            space_renames=space_renames,
+            space_resolved=space_resolved,
+            present=present,
+            anchor_present=anchor_present,
+        )
         if flags.strip_anchors:
             for i in zin.infolist():
-                if i.filename.lower().endswith(CONTENT_SUFFIXES):
-                    # The id sets must describe the documents as they will look when
-                    # the anchor pass runs, so replicate every transform ahead of it
-                    # that can move or delete an id or a fragment: the core pass,
-                    # --reserialize, the --fix-id-colons rename, the two unwraps
-                    # (they delete elements, ids included), and the resource prune.
-                    # Checking the fragments the anchor pass sees against ids that
-                    # any of those steps removed would leave the references dangling.
-                    t, _ = apply_transforms(
-                        zin.read(i).decode("utf-8", "replace"), HTML_TRANSFORMS
+                # The suffix gate first: a non-content entry (an image, a
+                # font) is skipped without decompressing it, the same
+                # discipline the doc_index construction uses for its sniff.
+                if not i.filename.lower().endswith(CONTENT_SUFFIXES):
+                    continue
+                raw = zin.read(i)
+                # The same dispatch the copy loop takes: a non-HTML .xml
+                # sidecar never receives the HTML transforms (issue #55),
+                # in the simulation just as in the loop.
+                if not _is_content_doc(i.filename, raw):
+                    continue
+                out_name = space_renames.get(i.filename, i.filename)
+                try:
+                    text_i = raw.decode("utf-8")
+                except UnicodeDecodeError:
+                    # The copy loop passes a non-UTF-8 document through
+                    # byte-for-byte: untransformed, never anchor-stripped.
+                    # Its as-written ids are what the output carries, so
+                    # the snapshot reads them off the same lossy decode the
+                    # byte-for-byte copy represents -- simulating the
+                    # pipeline over replacement-decoded text would describe
+                    # a document the output never becomes.
+                    ids_by_doc[_norm_path(out_name)] = frozenset(
+                        m.group(2)
+                        for m in _ANCHOR_ID_RE.finditer(raw.decode("utf-8", "replace"))
                     )
-                    if flags.reserialize:
-                        t, _ = reserialize_if_broken(t)
-                    if flags.id_colons:
-                        t, _ = fix_id_colons(t)
-                    if flags.duplicate_ids:
-                        t, _ = fix_duplicate_ids(t)
-                    if flags.block_in_inline:
-                        t, _ = unwrap_block_in_inline(t)
-                    if flags.illegal_tags:
-                        t, _ = unwrap_illegal_tags(
-                            t, protected_tags=book_css_tags | style_block_tags(t)
-                        )
-                    if flags.prune_missing:
-                        t, _ = prune_missing_resources_doc(
-                            t,
-                            posixpath.dirname(i.filename),
-                            anchor_present_src if space_renames else anchor_present,
-                        )
-                    ids_by_doc[
-                        _norm_path(space_renames.get(i.filename, i.filename))
-                    ] = frozenset(m.group(2) for m in _ANCHOR_ID_RE.finditer(t))
-        # a dropped stub doc's id set must not survive into the fragment
-        # cleaners: a link naming dropped-doc#frag reads against ids the
-        # drop is about to remove
-        if stub_hrefs:
+                    continue
+                # The pipeline IS the chain the anchor pass will see: the
+                # id sets are read off the actual post-transform documents,
+                # not a hand-replicated subset of the fixes.
+                t, _, _ = _content_fix_pipeline(
+                    text_i,
+                    flags,
+                    fix_ctx,
+                    doc_index_by_name[i.filename],
+                    posixpath.dirname(i.filename),
+                    posixpath.dirname(out_name),
+                )
+                ids_by_doc[_norm_path(out_name)] = frozenset(
+                    m.group(2) for m in _ANCHOR_ID_RE.finditer(t)
+                )
             ids_by_doc = {k: v for k, v in ids_by_doc.items() if k not in stub_renamed}
 
         # The mimetype content is an OCF constant, so adding a missing entry and
@@ -3609,167 +3836,16 @@ def repair_epub(
             elif _is_content_doc(name, data):
                 # the strip's book-level lists are keyed by archive name, so
                 # the lookup is exact however many entries the loop skipped
-                doc_index = doc_index_by_name[name]
-                text, counts = apply_transforms(text, HTML_TRANSFORMS)
-                if flags.cdata_terminator:
-                    text, n = fix_cdata_terminator(text)
-                    if n:
-                        counts["fix_cdata_terminator"] = n
-                if flags.comment_double_hyphens:
-                    text, n = fix_comment_double_hyphen(text)
-                    if n:
-                        counts["fix_comment_double_hyphen"] = n
-                if flags.strip_stub_docs and stub_hrefs:
-                    # the EPUB3 nav toc: drop li entries linking a stub doc
-                    text, n = strip_nav_stub_items(
-                        text, posixpath.dirname(name), stub_hrefs
-                    )
-                    if n:
-                        counts["stub_nav_items_dropped"] = n
-                if flags.escape_entities:
-                    text, n = escape_unknown_entities(text)
-                    if n:
-                        counts["escape_unknown_entities"] = n
-                # The unterminated-attr repair runs before every tag-shape
-                # reader below it: an attribute value open to the tag's own
-                # `>` makes the quote-aware start-tag matchers swallow
-                # markup into one pseudo-tag, which would feed the attribute
-                # scrub and the stray-close walk a lie.
-                if flags.unterminated_attr:
-                    text, n = fix_unterminated_attr(text)
-                    if n:
-                        counts["fix_unterminated_attr"] = n
-                if flags.strip_attrs:
-                    text, n = strip_invalid_attributes(text)
-                    if n:
-                        counts["stripped_invalid_attrs"] = n
-                if flags.img_alt:
-                    text, n = add_img_alt(text)
-                    if n:
-                        counts["img_alt_added"] = n
-                # The XML-structural pair runs before --reserialize so the
-                # html5lib rebuild only sees documents still broken after the
-                # narrow repairs had their turn.
-                if flags.stray_close:
-                    text, n = fix_stray_close(text)
-                    if n:
-                        counts["fix_stray_close"] = n
-                if flags.misnested_inline:
-                    text, n = fix_misnested_inline(text)
-                    if n:
-                        counts["fix_misnested_inline"] = n
-                if flags.reserialize:
-                    text, n = reserialize_if_broken(text)
-                    if n:
-                        counts["reserialized"] = n
-                if flags.strip_epub3_attrs:
-                    text, n = strip_epub3_attributes(text)
-                    if n:
-                        counts["epub3_attrs_stripped"] = n
-                if flags.presentational_attrs:
-                    text, n = strip_presentational_attrs(text)
-                    if n:
-                        counts["presentational_attrs_stripped"] = n
-                if flags.downgrade_epub3:
-                    protected = downgrade_css_tags | style_block_tags(
-                        text, tags=tuple(EPUB3_DOWNGRADE_TAGS)
-                    )
-                    text, n = downgrade_epub3_tags(text, protected_tags=protected)
-                    if n:
-                        counts["epub3_tags_downgraded"] = n
-                if flags.empty_body:
-                    text, n = fix_empty_body(text)
-                    if n:
-                        counts["fix_empty_body"] = n
-                if flags.missing_title:
-                    text, n = fix_missing_title(text)
-                    if n:
-                        counts["fix_missing_title"] = n
-                if flags.double_colon_tags:
-                    text, n = fix_double_colon_tags(text)
-                    if n:
-                        counts["double_colon_tags_escaped"] = n
-                if flags.doctype:
-                    text, n = fix_doctype(text, pkg_major)
-                    if n:
-                        counts["doctype_normalized"] = n
-                if flags.id_colons:
-                    text, n = fix_id_colons(text)
-                    if n:
-                        counts["fix_id_colons"] = n
-                if flags.duplicate_ids:
-                    text, n = fix_duplicate_ids(text)
-                    if n:
-                        counts["fix_duplicate_ids"] = n
-                if flags.block_in_inline:
-                    text, n = unwrap_block_in_inline(text)
-                    if n:
-                        counts["unwrap_block_in_inline"] = n
-                if flags.invalid_value:
-                    text, n = strip_invalid_value(text)
-                    if n:
-                        counts["strip_invalid_value"] = n
-                if flags.illegal_tags:
-                    protected = book_css_tags | style_block_tags(text)
-                    text, n = unwrap_illegal_tags(text, protected_tags=protected)
-                    if n:
-                        counts["unwrap_illegal_tags"] = n
-                if flags.strip_watermarks:
-                    text, n, refused = strip_watermark_html(text)
-                    if n:
-                        counts["stripped_watermarks"] = n
-                    if refused:
-                        report.watermark_refusals += refused
-                if flags.strip_brokentags:
-                    text, n = strip_broken_tags(text)
-                    if n:
-                        counts["stripped_broken_tags"] = n
-                if flags.strip_pagination:
-                    text, n = strip_pagination_doc(
-                        text,
-                        runheads,
-                        delete_layer,
-                        internal_numbering=internal_numbering[doc_index],
-                    )
-                    if n:
-                        counts["stripped_pagination"] = n
-                if space_renames:
-                    text, n = rewrite_space_renames(
-                        text,
-                        posixpath.dirname(name),
-                        posixpath.dirname(out_item.filename),
-                        space_resolved,
-                    )
-                    if n:
-                        counts["renamed_refs_rewritten"] = n
-                # The encodes run after the rewrite (issue #49), on the
-                # output-layout spellings with the output directory: see the
-                # NCX branch note.
-                if flags.encode_ref_brackets:
-                    text, n = encode_bracket_refs(
-                        text, posixpath.dirname(out_item.filename), present
-                    )
-                    if n:
-                        counts["bracket_refs_encoded"] = n
-                if flags.encode_ref_delims:
-                    text, n = encode_delim_refs(
-                        text, posixpath.dirname(out_item.filename), present
-                    )
-                    if n:
-                        counts["refs_delim_encoded"] = n
-                if flags.prune_missing:
-                    # the anchor view (stub docs subtracted): a link into a
-                    # doc this same run is about to drop reads as absent,
-                    # never as a live reference (the Goldfinger class)
-                    text, pcounts = prune_missing_resources_doc(
-                        text, posixpath.dirname(out_item.filename), anchor_present
-                    )
-                    if pcounts:
-                        counts.update(pcounts)
-                if flags.url_spaces:
-                    text, n = encode_url_spaces(text)
-                    if n:
-                        counts["url_spaces_encoded"] = n
+                text, counts, refused = _content_fix_pipeline(
+                    text,
+                    flags,
+                    fix_ctx,
+                    doc_index_by_name[name],
+                    posixpath.dirname(name),
+                    posixpath.dirname(out_item.filename),
+                )
+                if refused:
+                    report.watermark_refusals += refused
                 # The anchor pass runs last: its id snapshot describes the
                 # document as every earlier fix leaves it, so a fix that
                 # deletes an id (the unwraps, the resource prunes) can no
