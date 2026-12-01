@@ -42,7 +42,7 @@ section is gone from AGENTS.md because there is nothing left to list.
   text; anything else is refused and counted for manual repair, exactly like
   an oversized match.
 
-Suite: 1075 tests.
+Suite: 1076 tests.
 
 ## v1.2.11 (2026-11-30)
 
