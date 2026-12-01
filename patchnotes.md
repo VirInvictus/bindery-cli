@@ -6,7 +6,7 @@
 
 The last batch of the sweep's matching-integrity work closes every defect the
 v1.2.9 documentation pass had filed as a known limitation (#39, #40, #41) and
-three more of the same class the sweep found (#47, #48). The Known limitations
+two more of the same class the sweep found (#47, #48). The Known limitations
 section is gone from AGENTS.md because there is nothing left to list.
 
 - **Rewrites land inside real start tags only (#47).** Three opt-in transforms

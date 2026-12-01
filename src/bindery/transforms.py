@@ -850,10 +850,11 @@ def fix_double_colon_tags(s: str) -> tuple[str, int]:
     (`std::vector<std::string>`) leaves the innermost pseudo-tag for the
     next pass -- the sub runs until stable (capped), and the trailing
     `>`s of a fully-escaped nesting stay raw, which is legal text. The
-    `[^>]*?` tail crosses a nested `<` on purpose and stops at the first
-    `>`: a `<b::c` with no closing `>` anywhere would run to the next
-    tag's end -- the same single-class runaway shape every tag matcher
-    here documents, and the gate rejects any escape that measures worse.
+    tempered tail crosses a nested `<` on purpose and stops at the
+    construct's own closing bracket, raw `>` or entity-escaped `&gt;`,
+    within the 120-character budget: a runaway tail can neither reach the
+    next real tag's end nor escape it (issue #39), and the gate rejects
+    any escape that measures worse.
     """
     count = 0
 
@@ -1312,7 +1313,10 @@ def _rename_duplicate_ids(s: str) -> tuple[str, int]:
         for name, q, val, _a, _b, vs, ve in walk_attrs(tag.group(0), 1):
             if not q:
                 continue
-            if name.lower() == "id" and ":" not in name:
+            # exact spelling: XML attribute names are case-sensitive, and the
+            # pre-walker regex had no IGNORECASE, so ID="x" was never an id
+            # anchor and must not become a duplicate seed (review of 43c8595)
+            if name == "id":
                 id_tags.append((tag.start(), val, vs, ve))
                 break
     counts: dict[str, int] = {}

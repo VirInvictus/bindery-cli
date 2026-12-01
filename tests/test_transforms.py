@@ -1912,6 +1912,15 @@ class TestScopeConfinedRewrites(unittest.TestCase):
         self.assertIn('id="c1_2"', out)
         self.assertIn("title=\"see id='c1' here\"", out)
 
+    def test_uppercase_id_is_not_a_duplicate_seed(self):
+        # XML attribute names are case-sensitive: ID="x" is a different
+        # attribute, not an id anchor, and reading it as one renamed the
+        # real id while its #x references deliberately never follow
+        doc = '<html><body><div ID="x">a</div><div id="x">b</div></body></html>'
+        out, n = fix_duplicate_ids(doc)
+        self.assertEqual(n, 0)
+        self.assertIn('id="x"', out)
+
     def test_strip_invalid_value_ignores_quoted_value_phantoms(self):
         doc = (
             "<html><body>"
