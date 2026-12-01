@@ -301,3 +301,33 @@ class TestRemoval(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestAnchoredFallbackStampText(unittest.TestCase):
+    """Issue #40: the tag-free fallback required only a short body; a
+    sentence that merely sat inside a stamp href died with it. The body must
+    now carry the stamp's own text."""
+
+    def test_short_non_stamp_body_is_refused(self):
+        html = (
+            "<p>Intro paragraph.</p>"
+            '<a href="https://oceanofpdf.com/free">our long review of this '
+            "book written by the editor</a>"
+            "<p>More prose.</p>"
+        )
+        out, removed, refusals = strip_watermark_html(html)
+        self.assertEqual(removed, 0)
+        self.assertEqual(refusals, 1)
+        self.assertIn("our long review of this book", out)
+
+    def test_short_body_carrying_the_stamp_is_still_deleted(self):
+        html = (
+            "<p>Intro paragraph.</p>"
+            '<a href="https://oceanofpdf.com/free">Downloaded from '
+            "OceanofPDF.com</a>"
+            "<p>More prose.</p>"
+        )
+        out, removed, refusals = strip_watermark_html(html)
+        self.assertEqual(removed, 1)
+        self.assertEqual(refusals, 0)
+        self.assertNotIn("OceanofPDF.com", out)

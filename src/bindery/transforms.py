@@ -536,29 +536,70 @@ def strip_attrs_in_start_tags(s: str, attr_re: re.Pattern[str]) -> tuple[str, in
 
 @_outside_protected
 def strip_invalid_value(s: str) -> tuple[str, int]:
-    """Strip misplaced `value="..."` attributes from non-form elements.
+    r"""Strip misplaced `value="..."` attributes from non-form elements.
 
     Opt-in (--strip-invalid-value): deleting attributes goes beyond making markup
     parseable, so it is never part of the core pass.
-    """
+
+    The attribute is found by the sequential walker inside real start tags
+    (issue #47): the old whole-document regex's `(\s+[^>]*\b)?` prefix read a
+    `value="..."` spelled inside another attribute's quoted value
+    (`<a title='see value="x" here'>`) as the element's attribute and deleted
+    the tooltip text."""
     count = 0
+    out: list[str] = []
+    last = 0
+    for tag_m in _START_TAG_RE.finditer(s):
+        tag = tag_m.group(0)
+        name_m = re.match(r"<([a-zA-Z][\w:.-]*)", tag)
+        if name_m is None or name_m.group(1).lower() not in _VALUE_STRIP_TAGS:
+            continue
+        drops = []
+        for name, q, _val, a, b, _vs, _ve in walk_attrs(tag, 1):
+            if q and name.lower() == "value":
+                drops.append((a, b))
+        if not drops:
+            continue
+        new = tag
+        for a, b in sorted(drops, reverse=True):
+            # remove the whitespace run immediately before the attribute too
+            i = a - 1
+            while i >= 0 and new[i] in " \t\r\n":
+                i -= 1
+            new = new[: i + 1] + new[b:]
+            count += 1
+        out.append(s[last : tag_m.start()])
+        out.append(new)
+        last = tag_m.end()
+    out.append(s[last:])
+    return "".join(out), count
 
-    def repl(m: re.Match) -> str:
-        nonlocal count
-        count += 1
-        tag = m.group(1)
-        before = m.group(2) or ""
-        after = m.group(4) or ""
-        return f"<{tag} {before}{after}>"
 
-    s, n = re.subn(
-        r"<(div|span|p|a|img|h[1-6]|ul|li|meta|table|tr|td|th)"
-        r'(\s+[^>]*\b)?(?<![\w:.-])value\s*=\s*(["\'][^"\']*["\'])([^>]*)>',
-        repl,
-        s,
-        flags=re.IGNORECASE,
-    )
-    return s, n
+# The element whitelist --strip-invalid-value drops the attribute from (the
+# old regex's tag alternation, as a set: a prefix like `<divider` must not
+# read as `<div`).
+_VALUE_STRIP_TAGS = frozenset(
+    {
+        "div",
+        "span",
+        "p",
+        "a",
+        "img",
+        "h1",
+        "h2",
+        "h3",
+        "h4",
+        "h5",
+        "h6",
+        "ul",
+        "li",
+        "meta",
+        "table",
+        "tr",
+        "td",
+        "th",
+    }
+)
 
 
 # The tags --unwrap-illegal-tags removes wherever they appear. A tag name that any
@@ -719,9 +760,38 @@ def fix_missing_title(s: str) -> tuple[str, int]:
             return s[: head_m.start()] + filled + s[head_m.end() :], n
         # nothing empty in the head; fall through to the checks below
     else:
-        s, n = re.subn(
-            r"<title\b[^>]*/>|<title\b[^>]*>\s*</title>", repl, s, flags=re.IGNORECASE
+        # Issue #41: the headless document keeps the document-wide fill, but
+        # an empty <title> inside <svg> is still the image's accessibility
+        # name; only closed svg spans are skipped, so an unclosed svg is
+        # left to the gate (the fill behaving as before there is the older,
+        # documented shape for a document that is not valid XHTML anyway).
+        svg_spans = [
+            m.span()
+            for m in re.finditer(r"<svg\b[^>]*>.*?</svg>", s, re.IGNORECASE | re.DOTALL)
+        ]
+        pieces: list[str] = []
+        last = 0
+        n = 0
+        for a, b in svg_spans:
+            filled, k = re.subn(
+                r"<title\b[^>]*/>|<title\b[^>]*>\s*</title>",
+                repl,
+                s[last:a],
+                flags=re.IGNORECASE,
+            )
+            pieces.append(filled)
+            n += k
+            pieces.append(s[a:b])
+            last = b
+        filled, k = re.subn(
+            r"<title\b[^>]*/>|<title\b[^>]*>\s*</title>",
+            repl,
+            s[last:],
+            flags=re.IGNORECASE,
         )
+        pieces.append(filled)
+        n += k
+        s = "".join(pieces)
         if n > 0:
             return s, n
 
@@ -757,7 +827,14 @@ _EXTERNAL_TARGET_RE = re.compile(r"^(?:[a-zA-Z][\w+.-]*:|//)")
 # the lazy tail to the next REAL tag's `>` and swallow prose plus markup
 # into display text, damage the gate cannot always see. Real code
 # constructs are short; the bound keeps any failure local.
-_DOUBLE_COLON_TAG_RE = re.compile(r"</?[A-Za-z_][\w.-]*(?:::[\w.-]+)+[^>]{0,120}?>")
+# The tail stops at the construct's own closing bracket, raw `>` or
+# entity-escaped `&gt;` (issue #39): a tempered class refuses to pass a
+# `&gt;`, so an escaped-bracket construct can no longer run its tail to
+# the next REAL tag's `>` and escape that tag too. The v0.62.2 120-char
+# runaway budget stays, possessive per the matcher rules.
+_DOUBLE_COLON_TAG_RE = re.compile(
+    r"</?[A-Za-z_][\w.-]*(?:::[\w.-]+)+(?:(?!&gt;)[^>]){0,120}+(?:>|&gt;)"
+)
 
 
 @_outside_protected
@@ -786,8 +863,13 @@ def fix_double_colon_tags(s: str) -> tuple[str, int]:
         body = m.group(0)
         # body[0] is the leading `<` (and the `/` of a closing construct
         # stays): escape both ends, plus any raw & or nested < the tail
-        # crossed
-        return "&lt;" + body[1:-1].replace("&", "&amp;").replace("<", "&lt;") + "&gt;"
+        # crossed. An entity-escaped closing bracket (issue #39) is kept
+        # verbatim: the match ends at the `&gt;`, and stripping one
+        # character would leave a dangling `g`.
+        tail = 4 if body.endswith("&gt;") else 1
+        return (
+            "&lt;" + body[1:-tail].replace("&", "&amp;").replace("<", "&lt;") + "&gt;"
+        )
 
     for _ in range(16):
         s, n = _DOUBLE_COLON_TAG_RE.subn(repl, s)
@@ -857,63 +939,64 @@ def fix_id_colons(s: str) -> tuple[str, int]:
     (`id_` + sanitized), so both halves of a book agree. A fragment is
     normalized by the same function when its target is internal, so the two
     sides stay in sync whatever the defect was.
+
+    Both passes walk real start tags and processing instructions with the
+    sequential attribute walker (issue #47): the old whole-document `id=`
+    and `href=` regexes rewrote prose and code samples (`id="sec:1"`
+    quoted in a paragraph, `id="0-hero"` inside an escaped `<code>` demo)
+    and read a phantom `id='c1'` inside another attribute's quoted value as
+    the element's id. Only the bare `id` attribute is matched (`xml:id`
+    keeps its own reference graph); the href pass keeps its optional
+    namespace prefix (`xlink:href`).
     """
     count = 0
+    edits: list[tuple[int, int, str]] = []
 
-    def repl_id(m: re.Match) -> str:
-        nonlocal count
-        if not _is_invalid_ncname(m.group(3)):
-            return m.group(0)  # a valid NCName: no rename, no phantom count
-        count += 1
-        return m.group(1) + m.group(2) + _ncname_rename(m.group(3)) + m.group(4)
+    for tag_m in _START_TAG_OR_PI_RE.finditer(s):
+        tag = tag_m.group(0)
+        base = tag_m.start()
+        walk_from = 2 if tag.startswith("<?") else 1
+        for name, q, val, _a, _b, vs, ve in walk_attrs(tag, walk_from):
+            if not q:
+                continue
+            local = name.rpartition(":")[2].lower()
+            if local == "id" and ":" not in name:
+                if not _is_invalid_ncname(val):
+                    continue
+                count += 1
+                edits.append(
+                    (
+                        base + vs,
+                        base + ve,
+                        _ncname_rename(val),
+                    )
+                )
+            elif local == "href":
+                hash_at = val.find("#")
+                if hash_at < 0:
+                    continue
+                prefix, frag = val[:hash_at], val[hash_at + 1 :]
+                # the escaped-fragment refusal (see fix_ncx_src_fragments): a
+                # percent-escape or an entity reference names its target under
+                # decoding, not NCName spelling
+                if (
+                    _EXTERNAL_TARGET_RE.match(prefix)
+                    or not _is_invalid_ncname(frag)
+                    or "%" in frag
+                    or "&" in frag
+                ):
+                    continue
+                count += 1
+                edits.append(
+                    (base + vs, base + ve, prefix + "#" + _ncname_rename(frag))
+                )
 
-    s, _ = re.subn(
-        # the tempered value charset (issue #3's shape): an apostrophe
-        # inside a double-quoted id (`id="Lisey's_story"`) is XML-legal and
-        # NCName-invalid, and a `[^"']+` value can never hold it
-        r'\b(?<![\w:.-])(id\s*=\s*)(["\'])((?:(?!\2).)+)(\2)',
-        repl_id,
-        s,
-        flags=re.IGNORECASE,
-    )
-
-    def repl_href(m: re.Match) -> str:
-        nonlocal count
-        frag = m.group(4)
-        # the escaped-fragment refusal (see fix_ncx_src_fragments): a
-        # percent-escape or an entity reference names its target under
-        # decoding, not NCName spelling
-        if (
-            _EXTERNAL_TARGET_RE.match(m.group(3))
-            or not _is_invalid_ncname(frag)
-            or "%" in frag
-            or "&" in frag
-        ):
-            return m.group(0)
-        count += 1
-        return (
-            m.group(1)
-            + m.group(2)
-            + m.group(3)
-            + "#"
-            + _ncname_rename(frag)
-            + m.group(2)
-        )
-
-    s, n2 = re.subn(
-        # the tempered-quote idiom (issue #28, the in-document half): the old
-        # `[^"']+` fragment class truncated an apostrophe-bearing fragment at
-        # the apostrophe (`href="c1.xhtml#Lisey's_story"` read as the valid
-        # fragment `Lisey` and never translated while the id it named did).
-        # Whitespace-anchored with the optional namespace prefix (the house
-        # _HREF_ATTR_RE shape, keeping `xlink:href`): a bare `\b` fired right
-        # after the hyphen of `data-href`.
-        r'((?:^|\s)(?:[\w.-]+:)?href\s*=\s*)(["\'])([^"#]*?)#((?:(?!\2).)+)\2',
-        repl_href,
-        s,
-        flags=re.IGNORECASE,
-    )
-    return s, count
+    if not edits:
+        return s, 0
+    out = s
+    for a, b, rep in sorted(edits, reverse=True):
+        out = out[:a] + rep + out[b:]
+    return out, count
 
 
 @_outside_protected
@@ -934,9 +1017,7 @@ def fix_ncx_src_fragments(ncx: str) -> tuple[str, int]:
     """
     count = 0
 
-    def repl(m: re.Match) -> str:
-        nonlocal count
-        frag = m.group(4)
+    def repl_fragment(prefix: str, frag: str) -> str | None:
         # An escaped fragment names its target under decoding, not NCName
         # spelling: a percent-escape (`#caf%C3%A9` naming id="café") or an
         # entity reference (`#caf&eacute;`, `#&#x44E;`) renamed here would
@@ -944,35 +1025,50 @@ def fix_ncx_src_fragments(ncx: str) -> tuple[str, int]:
         # cleaners' decode match (issue #29's input class, against #28's
         # rename). The refs_delim_encoded entity-refusal precedent.
         if (
-            _EXTERNAL_TARGET_RE.match(m.group(3))
+            _EXTERNAL_TARGET_RE.match(prefix)
             or not _is_invalid_ncname(frag)
             or "%" in frag
             or "&" in frag
         ):
-            return m.group(0)
-        count += 1
-        return (
-            m.group(1)
-            + m.group(2)
-            + m.group(3)
-            + "#"
-            + _ncname_rename(frag)
-            + m.group(2)
-        )
+            return None
+        return _ncname_rename(frag)
 
-    ncx, _ = re.subn(
-        # the tempered-quote idiom (issue #28): a double-quoted src may carry
-        # an apostrophe (`src="chap.xhtml#Lisey's_story"`), and the old
-        # `[^"']+` fragment class ended the match there, leaving the
-        # apostrophe-bearing fragment untranslated. Whitespace-anchored with
-        # the optional namespace prefix (the house _NCX_CONTENT_SRC_RE
-        # shape): a bare `\b` fired right after the hyphen of `data-src`.
-        r'((?:^|\s)(?:[\w.-]+:)?src\s*=\s*)(["\'])([^"#]*?)#((?:(?!\2).)+)\2',
-        repl,
-        ncx,
-        flags=re.IGNORECASE,
-    )
+    ncx, count = _rewrite_src_attrs(ncx, count, repl_value=repl_fragment)
     return ncx, count
+
+
+def _rewrite_src_attrs(s: str, count: int, repl_value) -> tuple[str, int]:
+    """Shared body of the fragment-rewriting passes: walk real start tags
+    with the sequential attribute walker (issue #47; the old whole-document
+    `src=`/`href=` regex read a value spelled inside another attribute's
+    quoted value), keep the optional namespace prefix, and translate the
+    fragment of every internal reference the caller's predicate accepts.
+    `repl_value(prefix, frag)` returns the replacement fragment or None to
+    keep it."""
+    edits: list[tuple[int, int, str]] = []
+    for tag_m in _START_TAG_OR_PI_RE.finditer(s):
+        tag = tag_m.group(0)
+        base = tag_m.start()
+        walk_from = 2 if tag.startswith("<?") else 1
+        for name, q, val, _a, _b, vs, ve in walk_attrs(tag, walk_from):
+            if not q:
+                continue
+            if name.rpartition(":")[2].lower() != "src":
+                continue
+            hash_at = val.find("#")
+            if hash_at < 0:
+                continue
+            new_frag = repl_value(val[:hash_at], val[hash_at + 1 :])
+            if new_frag is None:
+                continue
+            count += 1
+            edits.append((base + vs, base + ve, val[:hash_at] + "#" + new_frag))
+    if not edits:
+        return s, count
+    out = s
+    for a, b, rep in sorted(edits, reverse=True):
+        out = out[:a] + rep + out[b:]
+    return out, count
 
 
 # A src/href attribute with a quoted value. A raw space can only survive inside
@@ -1003,6 +1099,54 @@ _START_TAG_OR_PI_RE = re.compile(
     r"""<\?[\w.-]+(?:"[^"]*"|'[^']*'|\?(?!>)|[^?])*+\?>"""
     r"""|<[a-zA-Z][\w:.-]*(?:"[^"]*"|'[^']*'|[^>])*+>"""
 )
+
+# One attribute of a start tag or processing instruction, consumed
+# SEQUENTIALLY: walk_attrs resumes where the previous attribute ended, so a
+# name= spelled inside another attribute's quoted value is never read as an
+# attribute (issue #47's corruption class: `title="see id='c1' here"` renamed
+# a phantom id, and a `value="x"` inside a title deleted tooltip text). The
+# value is the tempered-quote idiom for the quoted branch and a bare class
+# for the unquoted one; every loop is possessive per the matcher rules.
+_ATTR_STEP_RE = re.compile(
+    r"""(?P<name>[\w:.-]++)\s*+=\s*+"""
+    r"""(?:(?P<q>["'])(?P<qval>(?:(?!(?P=q)).)*+)(?P=q)|(?P<bval>[^\s>]++))"""
+)
+
+_ATTR_WS_RE = re.compile(r"\s+")
+
+
+def walk_attrs(tag: str, start: int):
+    """Yield (name, quote, value, attr_start, attr_end, val_start, val_end)
+    for every REAL attribute of one start tag or processing instruction,
+    offsets into `tag`. `start` is 1 for a tag (past the `<`) and 2 for a
+    processing instruction (past the `<?`). Consumption is sequential, so
+    only top-level attributes are ever yielded; a malformed region advances
+    one character and re-syncs at the next whitespace, which costs edits
+    (conservative), never correctness. Unquoted values carry quote ""."""
+    i = start
+    n = len(tag)
+    while i < n:
+        ws = _ATTR_WS_RE.match(tag, i)
+        if ws is not None:
+            i = ws.end()
+        if i >= n:
+            break
+        c = tag[i]
+        if c in ">/?":
+            break
+        m = _ATTR_STEP_RE.match(tag, i)
+        if m is None:
+            i += 1
+            continue
+        q = m.group("q")
+        if q:
+            vs, ve = m.start("qval"), m.end("qval")
+            val = m.group("qval")
+        else:
+            vs = ve = 0
+            val = m.group("bval")
+        yield m.group("name"), q or "", val, m.start(), m.end(), vs, ve
+        i = m.end()
 
 
 def encode_url_spaces(s: str) -> tuple[str, int]:
@@ -1135,7 +1279,6 @@ _SVG_TAG_RE = re.compile(r"""<[a-zA-Z][\w:.-]*(?:"[^"]*"|'[^']*'|[^>])*+>""")
 # matches right after a hyphen or colon, so `data-id="c1"` read as THE id,
 # the real `id="c1"` became a "duplicate" and was renamed away from the
 # fragments pointing at it.
-_SVG_ID_ATTR_RE = re.compile(r"""(\b(?<![\w:.-])id\s*=\s*)(["'])((?:(?!\2).)*+)(\2)""")
 
 
 def _rename_duplicate_ids(s: str) -> tuple[str, int]:
@@ -1158,16 +1301,24 @@ def _rename_duplicate_ids(s: str) -> tuple[str, int]:
     def hidden(pos: int) -> bool:
         return any(a <= pos < b for a, b in protected)
 
+    # The id attribute is found by the sequential walker (issue #47): the
+    # old in-tag regex search read an id= spelled inside another attribute's
+    # quoted value (`title="see id='c1' here"`) as the element's id, renamed
+    # the phantom, and shifted the real duplicates' suffixes.
     id_tags = []
     for tag in _SVG_TAG_RE.finditer(s):
-        m = _SVG_ID_ATTR_RE.search(tag.group(0))
-        if m is not None and not hidden(tag.start()):
-            id_tags.append((tag.start(), m))
+        if hidden(tag.start()):
+            continue
+        for name, q, val, _a, _b, vs, ve in walk_attrs(tag.group(0), 1):
+            if not q:
+                continue
+            if name.lower() == "id" and ":" not in name:
+                id_tags.append((tag.start(), val, vs, ve))
+                break
     counts: dict[str, int] = {}
-    taken = {m.group(3) for _, m in id_tags}
-    renames: list[tuple[int, re.Match, str]] = []
-    for pos, m in id_tags:
-        v = m.group(3)
+    taken = {v for _, v, _, _ in id_tags}
+    renames: list[tuple[int, int, int, str]] = []
+    for pos, v, vs, ve in id_tags:
         if not v:
             continue
         n = counts.get(v, 0) + 1
@@ -1178,12 +1329,12 @@ def _rename_duplicate_ids(s: str) -> tuple[str, int]:
         while new in taken:
             new = "_" + new
         taken.add(new)
-        renames.append((pos, m, new))
+        renames.append((pos, vs, ve, new))
     if not renames:
         return s, 0
     out = s
-    for pos, m, new in sorted(renames, reverse=True):
-        out = out[: pos + m.start(3)] + new + out[pos + m.end(3) :]
+    for pos, vs, ve, new in sorted(renames, reverse=True):
+        out = out[: pos + vs] + new + out[pos + ve :]
     return out, len(renames)
 
 
@@ -1316,15 +1467,21 @@ def fix_stray_close(s: str) -> tuple[str, int]:
             continue
         if m.group(1) is not None:  # start tag
             name = m.group(1).lower()
+            attrs = m.group(2)
+            # the self-closing check runs FIRST (issue #48): `<script
+            # src="a.js"/>` is a legal XML empty element with no closing tag
+            # to find, and reading it as an unclosed raw-text element made
+            # the scan leap to a later </script> (skipping every start tag
+            # between, so their closers read "stray" and were deleted) or
+            # abandon the scan outright
+            if attrs.rstrip().endswith("/") or name in _VOID_NAMES:
+                pos = m.end()
+                continue
             if name in _RAW_TEXT_TAGS:
                 end = re.search(rf"</{m.group(1)}\s*>", s[m.end() :], re.IGNORECASE)
                 pos = m.end() + (end.end() if end else 0)
                 if not end:
                     break
-                continue
-            attrs = m.group(2)
-            if attrs.rstrip().endswith("/") or name in _VOID_NAMES:
-                pos = m.end()
                 continue
             stack.append(name)
         else:  # end tag

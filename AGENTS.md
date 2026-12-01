@@ -101,8 +101,11 @@ The rules that bite. Each states the rule and the one reason behind it.
   `data-class`, `data-fallback`, `data-toc`, `data-content`, `data-name`,
   `data-version`, and `data-type` have each been mistaken for the real attribute.
 - **Anchor id sets include `xml:id`.** `ids_by_doc` collects through
-  `_ANCHOR_ID_RE`, and the id matchers (`_ITEM_ID_RE`, `_XML_ID_RE`,
-  `_SVG_ID_ATTR_RE`) carry the `(?<![\w:.-])` lookbehind. epubcheck resolves
+  `_ANCHOR_ID_RE`, and the id matchers (`_ITEM_ID_RE`, `_XML_ID_RE`) carry the
+  `(?<![\w:.-])` lookbehind. In-tag attribute reads go through `walk_attrs`
+  (the sequential attribute walker, issue #47): a name spelled inside another
+  attribute's quoted value is never an attribute, and a whole-document
+  attribute regex never runs over display text. epubcheck resolves
   fragments against `xml:id`, so dropping it from the anchor set would strip links
   the oracle never flagged. A `data-id` is not an id: counting one renamed real ids
   away from their fragments. OPF edge attributes (`fallback`, `media-overlay`,
@@ -316,20 +319,6 @@ The rules that bite. Each states the rule and the one reason behind it.
   `testzip()`-verifies its output. Load it in tests through the
   `tests/test_plugin.py` stubs (the `calibre` namespace in `sys.modules`, a two-dir
   `__path__`), which is the shape of Calibre's zipplugin loader.
-
-## Known limitations
-
-Open defects where the code does less than its rule promises. The documentation
-states the real behavior; remove a line here, and its "known limitation" sentence in
-the flag table and spec, when the fix lands.
-
-- **#39 `--fix-double-colon-tags`** can escape the next real tag. When the
-  pseudo-tag's own closing bracket is entity-escaped, the match's tail runs to the
-  next raw `>`. The result parses, so the gate can accept it.
-- **#40 `--strip-watermarks`** deletes an inline stamp link whenever its body is
-  tag-free and at most 120 characters, whatever the text says.
-- **#41 `--fix-missing-title`** fills an empty SVG `<title>` in a document that has
-  no `<head>` (the head scoping only applies when a head exists).
 
 ## Layout
 

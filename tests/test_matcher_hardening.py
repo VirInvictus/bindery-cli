@@ -220,3 +220,26 @@ class LazyMatcherDisjointBranch(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class AttrWalkerSpin(unittest.TestCase):
+    """The sequential attribute walker (#47): _ATTR_STEP_RE is the one new
+    matching surface; a failing candidate over an apostrophe-rich run must
+    fail fast, and a quoted value must never read as an attribute."""
+
+    def test_spin_shape_fails_fast(self):
+        doc = "<p class='broken " + _apostrophe_run() + "and still no closer"
+        signal.alarm(20)
+        try:
+            list(transforms.walk_attrs(doc, 1))
+        finally:
+            signal.alarm(0)
+
+    def test_quoted_value_is_never_an_attribute(self):
+        tag = '<a title="see id=\'c1\' here" id="c1">'
+        found = [
+            (name.lower(), val)
+            for name, q, val, *_ in transforms.walk_attrs(tag, 1)
+            if q
+        ]
+        self.assertEqual(found, [("title", "see id='c1' here"), ("id", "c1")])

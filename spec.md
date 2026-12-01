@@ -162,11 +162,10 @@ passes), and a fully escaped nesting's trailing `>`s stay raw, which is legal
 text. CDATA sections and comments are never rewritten. The normal gate
 applies.
 
-Known limitation: the match's tail runs from the name to the first raw `>`,
-at most 120 characters away. When a pseudo-tag's own closing bracket is
-entity-escaped (`&gt;`), the tail reaches past it to the next tag's `>`, and
-that real tag is escaped with the pseudo-tag. The result parses, so the gate
-can accept it.
+The tail runs from the name to the construct's OWN closing bracket, at
+most 120 characters away: a raw `>` terminates it, and an entity-escaped
+bracket (`&gt;`) terminates it too, so a following real tag is never
+escaped with the pseudo-tag (issue #39's runaway).
 
 ### Opt-in: reserialize (`--reserialize`)
 
@@ -196,9 +195,10 @@ part of the default pipeline:
   demands; bare character data never satisfies it. Adds visible content, hence
   opt-in like `--add-img-alt`.
 - **`--fix-missing-title`**: inject `<title>Unknown</title>` when the head has no usable
-  title. When the document has a `<head>`, the fill is scoped to it, so an SVG
-  `<title>` (visible text) is never filled. Known limitation: a document with
-  no `<head>` is filled document-wide, empty SVG titles included.
+  title. When the document has a `<head>`, the fill is scoped to it; a document
+  with no `<head>` keeps the document-wide fill but skips every closed SVG span,
+  so an SVG `<title>` (visible text: the image's accessibility name) is never
+  filled under either shape (issue #41's headless gap is closed).
 - **`--fix-id-colons`**: any `id` value that cannot be an XML NCName and its
   matching internal fragment reference are renamed with the deterministic
   same invalid-name check and `id_`+sanitized scheme as the manifest half (`id_`
@@ -217,13 +217,19 @@ part of the default pipeline:
   (`#caf%C3%A9`) or an entity reference (`#caf&eacute;`, `#&#x44E;`)) is
   refused outright: it names its target under decoding, not NCName spelling,
   and renaming the encoded form would manufacture a target that exists
-  nowhere. The matchers are whitespace-anchored with the optional namespace
-  prefix (`xlink:href` covered, `data-href`/`data-src` out of scope).
+  nowhere. Both passes walk real start tags and processing instructions with
+  the sequential attribute walker, so prose and code samples quoting
+  `id="X:Y"` are display text and an `id=` spelled inside another attribute's
+  quoted value is never an attribute; only the bare `id` is in scope and the
+  optional namespace prefix stays (`xlink:href` covered,
+  `data-href`/`data-src` out of scope).
 - **`--unwrap-block-in-inline`**: drop a `<span>` that illegally wraps a
   `<div>/<p>/<blockquote>`, keeping the block element and its text.
 - **`--strip-invalid-value`**: remove misplaced `value="..."` attributes from non-form
-  elements. The attribute name is matched with a lookbehind, so a `data-value`
-  is arbitrary data and survives.
+  elements. The attribute is found by the sequential walker inside real start
+  tags, so a `data-value` is arbitrary data that survives and a `value=`
+  spelled inside another attribute's quoted value is display text (#47's
+  phantom-deletion class).
 - **`--fix-page-map`**: normalize legacy page-map markup: drop the non-standard
   `page-map="..."` attribute from the OPF `<spine>` and add `class="pages"` to
   classless NCX `<pageList>` elements (epubcheck rejects both; older HarperCollins /
@@ -436,7 +442,9 @@ EPUB 2 declaration).
   document order (prefixed with `_` until the name is free). Internal
   `xlink:href="#x"` / `url(#x)` references are deliberately never rewritten: they
   already resolve to the first definition under every reader's first-match lookup, so
-  first-keeps-id preserves exactly what rendered. Scope is standalone `.svg` entries
+  first-keeps-id preserves exactly what rendered. The id attribute is read by the
+  sequential walker, so an `id=` inside another attribute's quoted value is never a
+  duplicate seed. Scope is standalone `.svg` entries
   only; duplicate ids in the content documents themselves are the separate
   `--fix-duplicate-ids` flag.
 - **`--fix-duplicate-ids`**: the same first-keeps-name rename for duplicate `id`
@@ -476,8 +484,11 @@ EPUB 2 declaration).
   'body must be terminated by the matching end-tag'). The rule is deliberately narrower
   than a nesting repair: a close is removed only when NOTHING by that name is open, so
   a merely mis-nested pair (`<div><span></div></span>`) is left exactly as written
-  (its `</span>` still has an open frame and is never misread as stray). Self-closed
-  and void starts open no frame; raw-text elements (`script`, `style`) are skipped to
+  (its `</span>` still has an open frame and is never misread as stray). The
+  self-closing check runs before the raw-text skip, so a self-closed
+  `<script src="a.js"/>` opens no frame and never sends the walk leaping to a
+  later `</script>` (issue #48: the leap deleted the closers of every start tag
+  between, `</body>` included); raw-text elements (`script`, `style`) are skipped to
   their end tag so JS/CSS text is never read as markup; the walk stops at an unclosed
   comment or CDATA opener, where the parser stops reading markup too.
 - **`--fix-unterminated-attr`**: close an attribute value left open to the tag's own
@@ -646,8 +657,9 @@ Since this removes visible text from the reading experience, it is lossy by desi
 ### Opt-in, lossy: watermark strip (`--strip-watermarks`)
 Strips known producer and redistributor watermarks out of EPUBs (e.g. OceanofPDF.com, ABC Amber LIT Converter). The removal is a balanced-element surgery rather than regex slicing: it locates the stamp and deletes the outermost wrapper whose *entire visible text* is the watermark, ensuring prose that merely mentions the URL is preserved. Also drops known zero-byte marker files. When the stamp link sits inline (no clean wrapper), the bare `<a>` element may be
 deleted only when the match demonstrably holds nothing but the stamp: a tag-free
-body no longer than a stamp, or a body whose visible text is exactly the
-watermark. An anchored match larger than that (an unclosed stamp `<a>` that
+body no longer than a stamp that carries the stamp's own text (issue #40: a short
+sentence that merely sat inside a stamp href is display text and is refused), or a
+body whose visible text is exactly the watermark. An anchored match larger than that (an unclosed stamp `<a>` that
 swallowed prose out to the next unrelated `</a>`) is refused: nothing is removed,
 the refusal is counted (`watermark_refusals`) and reported for manual repair, and
 `run phase1` surfaces it as a `manual_watermark_repair` decision. Like other lossy operations, this is verified via `no_worse`.

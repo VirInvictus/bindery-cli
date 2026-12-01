@@ -219,13 +219,15 @@ def _anchored_fallback_safe(m: re.Match[str], wm: Watermark) -> bool:
     real prose to the next unrelated </a>; deleting that match takes the prose
     with it, and the no-regression bar cannot see lost text. The fallback may
     only fire when the match demonstrably holds nothing but the stamp: a
-    tag-free body no longer than a stamp, or a body whose visible text is
-    exactly the watermark. Anything larger is left for manual repair."""
+    tag-free body no longer than a stamp that CARRIES THE STAMP'S OWN TEXT
+    (issue #40: a short sentence that merely sat inside a stamp href died
+    with it under the length-only rule), or a body whose visible text is
+    exactly the watermark. Anything else is left for manual repair."""
     body = m.group(1)
     if _OTHER_ANCHOR.search(body):
         return False
     if "<" not in body:
-        return len(_norm(body)) <= _MAX_STAMP_TEXT
+        return len(_norm(body)) <= _MAX_STAMP_TEXT and wm.text_sig in _norm(body)
     return bool(wm.pure.fullmatch(_norm(body)))
 
 

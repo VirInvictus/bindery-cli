@@ -1,5 +1,49 @@
 # bindery-cli Patch Notes
 
+## v1.2.12 (2026-11-30)
+
+### The known-limitations release: five rewrites stop leaving their scope
+
+The last batch of the sweep's matching-integrity work closes every defect the
+v1.2.9 documentation pass had filed as a known limitation (#39, #40, #41) and
+three more of the same class the sweep found (#47, #48). The Known limitations
+section is gone from AGENTS.md because there is nothing left to list.
+
+- **Rewrites land inside real start tags only (#47).** Three opt-in transforms
+  matched attributes over whole-document text: `--fix-id-colons` renamed the
+  `id="sec:1"` quoted in a paragraph of prose and inside escaped code samples;
+  `--fix-duplicate-ids` (and the SVG half) read an `id='c1'` spelled inside
+  another attribute's quoted value as the element's id and renamed the
+  phantom; `--strip-invalid-value` deleted a `value="x"` that lived inside a
+  tooltip. All three now find attributes with one sequential walker
+  (`walk_attrs`), which consumes a tag's attributes in order and can never
+  read inside a preceding quoted value. The NCX `content src` half of
+  `--fix-id-colons` uses the same walker.
+- **A self-closed script no longer derails the stray-close scan (#48).**
+  `fix_stray_close` checked the raw-text rule before the self-closing rule,
+  so a legal `<script src="a.js"/>` sent the walk leaping to a later
+  `</script>`: every start tag in between was never pushed, and their
+  closers (a real `</body>` included) were deleted as stray. The
+  self-closing check runs first now.
+- **The double-colon match stops at its own escaped bracket (#39).** The
+  tail ran to the first raw `>`, so a pseudo-tag whose closing bracket was
+  entity-escaped (`<b::c ...&gt;`) ran past it and escaped the next real tag
+  too. The tail now terminates at the construct's own bracket, raw or
+  escaped, and keeps the 120-character runaway budget.
+- **A headless document keeps its SVG titles (#41).** The empty-title fill
+  was scoped to the `<head>` only when a head existed; a document without
+  one was filled document-wide, and an empty SVG `<title>` (the image's
+  accessibility name) received "Unknown". The no-head path still fills
+  document-wide but skips every closed SVG span.
+- **The watermark fallback demands the stamp's own text (#40).** The inline
+  fallback deleted any tag-free body of at most 120 normalized characters
+  when the href looked like a stamp, so a short sentence that merely sat
+  inside a stamp link died with it. The body must now carry the stamp's own
+  text; anything else is refused and counted for manual repair, exactly like
+  an oversized match.
+
+Suite: 1075 tests.
+
 ## v1.2.11 (2026-11-30)
 
 ### The audit battery's library mode tells the truth about unreadable books

@@ -138,10 +138,9 @@ the text the author wrote, and real markup is unreachable because the double
 colon lives in the name grammar itself. A nested template is escaped over
 successive passes until the result is stable (at most 16 passes).
 
-Known limitation: the text after the name runs to the first raw `>` up to 120
-characters away. When the pseudo-tag's own closing bracket is entity-escaped
-(`&gt;`), everything up to that next `>` is escaped with it, real markup
-included.
+The text after the name runs to the construct's own closing bracket, raw `>` or
+entity-escaped `&gt;`, up to 120 characters away: a following real tag is never
+escaped with the pseudo-tag.
 
 ## Structural repairs: markup and nesting
 
@@ -182,10 +181,10 @@ inject &lt;title&gt;Unknown&lt;/title&gt; when the head has none.
 Inject a `<title>Unknown</title>` fallback when the head has no usable title:
 an empty `<title/>` is filled in, and an absent tag is added to the head.
 
-The fill is scoped to the `<head>` when the document has one, so an SVG
-`<title>` (visible text: the image's accessibility name) is never filled there.
-Known limitation: a document with no `<head>` is filled document-wide, and an
-empty SVG `<title>` in such a document receives the fallback too.
+The fill is scoped to the `<head>` when the document has one; a document with
+no `<head>` keeps the document-wide fill but skips every closed SVG span, so an
+SVG `<title>` (visible text: the image's accessibility name) is never filled
+under either shape.
 
 ### `--fix-id-colons`
 
@@ -739,10 +738,10 @@ that merely mentions the URL is preserved.
 
 When the stamp link sits inline, the bare `<a>` element is deleted under one of
 two conditions: it is the only `<a>` in the match and its body is tag-free text
-no longer than a stamp (120 normalized characters), whatever that text says; or
-its visible text is exactly the watermark. Anything larger, such as an unclosed
-stamp anchor that swallowed prose, is refused, counted, and reported for manual
-repair rather than deleted.
+no longer than a stamp (120 normalized characters) that carries the stamp's own
+text; or its visible text is exactly the watermark. Anything larger, such as an
+unclosed stamp anchor that swallowed prose, is refused, counted, and reported
+for manual repair rather than deleted.
 
 ### `--strip-stub-docs`
 

@@ -32,10 +32,12 @@ The plugin vendors the core and never gates (the epubcheck latency ruling).
 | The 1.0 milestone | v1.0.0, v0.64.0 | The stability contract in spec.md, and the shell repair `--prune-dead-spine` |
 | 1.1 | v1.1.0, v1.1.1 | `--encode-ref-delims`; the fragment-sync and lookbehind audit batch |
 | 1.2 | v1.2.0-v1.2.10 | `--strip-dead-font-faces`; the half-spine veto; the epubcheck 5.4 census fix; the cover analyzer's OPF-relative resolution; the pagination strip's prose-flow and internal-numbering guards; prune cascades that no longer manufacture rejected errors; the docs pass (one generated flag reference); the backup ring's copy-first trim, the equal no-write, the observe harness contract |
-| The issue sweep | v1.2.11 | The audit battery's library-mode archive collection is verdict-driven (a DRM-encrypted or broken-obfuscated-font book prints, fails the run, and takes the tag), the shell advisory unpacks its four-element row, a size-refused entry surfaces in the archive verdict instead of reading as empty text, and the DTD refusal scan covers the whole blob in ASCII and UTF-16 |
+| The issue sweep | v1.2.11-v1.2.12 | The audit battery's library-mode archive collection is verdict-driven (a DRM-encrypted or broken-obfuscated-font book prints, fails the run, and takes the tag), the shell advisory unpacks its four-element row, a size-refused entry surfaces in the archive verdict instead of reading as empty text, and the DTD refusal scan covers the whole blob in ASCII and UTF-16; the matching-integrity batch confines id/value/href rewrites to real start tags (the sequential attribute walker), stops the double-colon match at an escaped bracket, keeps a headless document's SVG titles, and requires the stamp's own text in the watermark fallback, closing all four documented known limitations |
 
-Open defects are tracked as GitHub issues (#39 to #41), each stated as a known
-limitation in the documentation until it is fixed.
+No open defects: the four documented known limitations (#39 to #42) were all
+fixed by the 2026-11-30 issue sweep (v1.2.10 and v1.2.12), and their
+known-limitation wording left the flag reference, spec, and README with the
+fixes.
 
 ## Open work
 

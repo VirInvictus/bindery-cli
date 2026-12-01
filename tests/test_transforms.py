@@ -1871,3 +1871,87 @@ class TestIssue28EscapedFragmentRefusal(unittest.TestCase):
         out, n = fix_id_colons(doc)
         self.assertEqual(n, 2)
         self.assertIn('xlink:href="c1.xhtml#id_0-tgt"', out)
+
+
+class TestScopeConfinedRewrites(unittest.TestCase):
+    """The 2026-11-30 sweep's matching-integrity batch (#39, #41, #47, #48):
+    rewrites land inside real start tags only, a quoted value never reads as
+    an attribute, and an escaped bracket terminates the pseudo-tag match."""
+
+    def test_id_colon_leaves_prose_and_quoted_values_alone(self):
+        doc = (
+            "<html><body>"
+            '<p>the attribute id="sec:1" appears in prose</p>'
+            '<pre><code>&lt;a id="0-hero"&gt;</code></pre>'
+            '<a title="see id=\'c1\' here" href="#sec:1">x</a>'
+            '<p id="sec:1">real</p>'
+            "</body></html>"
+        )
+        out, n = fix_id_colons(doc)
+        # the real id renamed, and the real internal fragment synced with it
+        self.assertIn('<p id="sec_1">real</p>', out)
+        self.assertIn('href="#sec_1"', out)
+        self.assertEqual(n, 2)
+        # the phantom shapes are untouched: prose, an escaped code sample,
+        # and an id spelled inside another attribute's quoted value
+        self.assertIn('the attribute id="sec:1" appears in prose', out)
+        self.assertIn('id="0-hero"', out)
+        self.assertIn("title=\"see id='c1' here\"", out)
+
+    def test_duplicate_id_rename_ignores_quoted_value_phantoms(self):
+        doc = (
+            "<html><body>"
+            '<div id="c1">first</div>'
+            "<div title=\"see id='c1' here\">second</div>"
+            '<div id="c1">third</div>'
+            "</body></html>"
+        )
+        out, n = fix_duplicate_ids(doc)
+        # only the second REAL occurrence renames; the phantom never counts
+        self.assertEqual(n, 1)
+        self.assertIn('id="c1_2"', out)
+        self.assertIn("title=\"see id='c1' here\"", out)
+
+    def test_strip_invalid_value_ignores_quoted_value_phantoms(self):
+        doc = (
+            "<html><body>"
+            '<a title=\'see value="x" here\' href="c1.xhtml">t</a>'
+            '<div value="x">drop</div>'
+            '<div class="c" value="y">kept class</div>'
+            "</body></html>"
+        )
+        out, n = strip_invalid_value(doc)
+        self.assertEqual(n, 2)
+        self.assertIn("title='see value=\"x\" here'", out)
+        self.assertIn("<div>drop</div>", out)
+        self.assertIn('<div class="c">kept class</div>', out)
+
+    def test_stray_close_survives_a_self_closing_script(self):
+        doc = (
+            '<html><head><script src="a.js"/></head>'
+            "<body><p>x</p>"
+            "<script>var a = 1;</script>"
+            "</body></html>"
+        )
+        out, n = fix_stray_close(doc)
+        self.assertEqual(n, 0)
+        self.assertIn("</body>", out)
+
+    def test_double_colon_escaped_bracket_stops_at_the_entity(self):
+        doc = "<p>template <b::c ends&gt; real <em>emphasis</em> stays</p>"
+        out, n = fix_double_colon_tags(doc)
+        # the construct terminates at its own escaped bracket; the real tag
+        # after it is never reached, so the emphasis survives untouched
+        self.assertEqual(n, 1)
+        self.assertIn("&lt;b::c ends&gt;", out)
+        self.assertIn("<em>emphasis</em>", out)
+
+    def test_headless_svg_title_is_not_filled(self):
+        doc = "<html><body><svg><title/></svg><p>prose</p></body></html>"
+        out, n = fix_missing_title(doc)
+        self.assertEqual(n, 0)
+        self.assertIn("<svg><title/></svg>", out)
+        # a headless document without svg keeps the document-wide fill
+        out2, n2 = fix_missing_title("<html><body><title/></body></html>")
+        self.assertEqual(n2, 1)
+        self.assertIn("<title>Unknown</title>", out2)
