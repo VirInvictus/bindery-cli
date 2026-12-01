@@ -5190,3 +5190,125 @@ class TestPaginationIndexByContentName(unittest.TestCase):
             # the first canto kept its verse numbers: its own flagged verdict
             # was read, not the container entry's
             self.assertIn("<p>3</p>", canto1)
+
+
+class TestRenameComposition(unittest.TestCase):
+    """Issue #49: the delimiter/bracket encodes ran before the space-rename
+    rewrite while being handed the POST-rename existence set, the stub
+    subtraction mixed source-spelling stubs into renamed sets, and the
+    undeclared census read source references against renamed names. Under
+    --encode-url-spaces co-firing, each produced a broken reference or a
+    missed repair."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.src = Path(self.tmp.name) / "in.epub"
+        self.dst = Path(self.tmp.name) / "out.epub"
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_delim_encode_composes_with_the_rename(self):
+        # the entry carries BOTH a space and a raw #: the rename rewrites the
+        # manifest href to the underscore spelling, and the delim encode then
+        # encodes the # against the renamed layout. The old order encoded the
+        # space around an unrewritten reference and broke it.
+        opf = (
+            '<?xml version="1.0"?><package '
+            'xmlns="http://www.idpf.org/2007/opf" unique-identifier="b">'
+            '<metadata xmlns:dc="http://purl.org/dc/elements/1.1/">'
+            '<dc:identifier id="b">u</dc:identifier></metadata>'
+            '<manifest><item id="c1" href="Ch #01.xhtml" '
+            'media-type="application/xhtml+xml"/></manifest>'
+            '<spine><itemref idref="c1"/></spine></package>'
+        )
+        with zipfile.ZipFile(self.src, "w") as z:
+            z.writestr("mimetype", "application/epub+zip")
+            z.writestr("OEBPS/Ch #01.xhtml", "<html><body><p>x</p></body></html>")
+            z.writestr("OEBPS/content.opf", opf)
+        repair_epub(
+            self.src,
+            self.dst,
+            RepairFlags(url_spaces=True, encode_ref_delims=True),
+        )
+        with zipfile.ZipFile(self.dst) as z:
+            self.assertIn("OEBPS/Ch_#01.xhtml", z.namelist())
+            opf_out = z.read("OEBPS/content.opf").decode()
+        self.assertIn('href="Ch_%2301.xhtml"', opf_out)
+
+    def test_stub_subtraction_uses_renamed_spellings(self):
+        # the dropped stub's name carries a space: the prune's existence set
+        # subtracts the renamed spellings, so the surviving link into the
+        # dropped stub is pruned instead of dangling
+        stub_body = "<html><body><p>content unavailable</p></body></html>"
+        real = (
+            '<html xmlns="http://www.w3.org/1999/xhtml"><body>'
+            "<p>the quick brown fox jumped over the lazy dog and kept running "
+            "for many miles across the wide green fields under a bright sky.</p>"
+            '<a href="stub 1.xhtml">gone</a>'
+            "</body></html>"
+        )
+        opf = (
+            '<?xml version="1.0"?><package '
+            'xmlns="http://www.idpf.org/2007/opf" unique-identifier="b">'
+            '<metadata xmlns:dc="http://purl.org/dc/elements/1.1/">'
+            '<dc:identifier id="b">u</dc:identifier></metadata>'
+            "<manifest>"
+            '<item id="s1" href="stub 1.xhtml" media-type="application/xhtml+xml"/>'
+            '<item id="s2" href="stub 2.xhtml" media-type="application/xhtml+xml"/>'
+            '<item id="s3" href="stub 3.xhtml" media-type="application/xhtml+xml"/>'
+            '<item id="r" href="real.xhtml" media-type="application/xhtml+xml"/>'
+            '</manifest><spine><itemref idref="s1"/><itemref idref="s2"/>'
+            '<itemref idref="s3"/><itemref idref="r"/></spine></package>'
+        )
+        with zipfile.ZipFile(self.src, "w") as z:
+            z.writestr("mimetype", "application/epub+zip")
+            z.writestr("OEBPS/stub 1.xhtml", stub_body)
+            z.writestr("OEBPS/stub 2.xhtml", stub_body)
+            z.writestr("OEBPS/stub 3.xhtml", stub_body)
+            z.writestr("OEBPS/real.xhtml", real)
+            z.writestr("OEBPS/content.opf", opf)
+        report = repair_epub(
+            self.src,
+            self.dst,
+            RepairFlags(strip_stub_docs=True, prune_missing=True, url_spaces=True),
+        )
+        self.assertEqual(report.fixes.get("stub_docs_dropped"), 3)
+        with zipfile.ZipFile(self.dst) as z:
+            self.assertNotIn("OEBPS/stub 1.xhtml", z.namelist())
+            real_out = z.read("OEBPS/real.xhtml").decode()
+        self.assertNotIn('href="stub', real_out)
+
+    def test_undeclared_census_reads_the_source_layout(self):
+        # the referenced-but-undeclared image sits under a raw-space name and
+        # the reference spells it percent-encoded (the legal spelling; a raw
+        # space in a reference is the encode family's own repair target):
+        # the census must consult the pre-rename layout -- with URL decoding
+        # for the encoded spelling -- or the file reads absent and the
+        # declaration never fires
+        opf = (
+            '<?xml version="1.0"?><package '
+            'xmlns="http://www.idpf.org/2007/opf" unique-identifier="b">'
+            '<metadata xmlns:dc="http://purl.org/dc/elements/1.1/">'
+            '<dc:identifier id="b">u</dc:identifier></metadata>'
+            '<manifest><item id="c1" href="c1.xhtml" '
+            'media-type="application/xhtml+xml"/></manifest>'
+            '<spine><itemref idref="c1"/></spine></package>'
+        )
+        content = (
+            '<html xmlns="http://www.w3.org/1999/xhtml"><body>'
+            '<img src="img%201.jpg" alt="i"/></body></html>'
+        )
+        with zipfile.ZipFile(self.src, "w") as z:
+            z.writestr("mimetype", "application/epub+zip")
+            z.writestr("OEBPS/img 1.jpg", b"\xff\xd8\xffBINARY")
+            z.writestr("OEBPS/c1.xhtml", content)
+            z.writestr("OEBPS/content.opf", opf)
+        repair_epub(
+            self.src,
+            self.dst,
+            RepairFlags(declare_missing=True, url_spaces=True),
+        )
+        with zipfile.ZipFile(self.dst) as z:
+            opf_out = z.read("OEBPS/content.opf").decode()
+        self.assertIn("img_1.jpg", opf_out)

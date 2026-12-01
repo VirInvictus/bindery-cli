@@ -1304,15 +1304,38 @@ def _encode_ref_path(path: str) -> str:
     return path.replace("[", "%5B").replace("]", "%5D")
 
 
+def _resolve_rename_target(
+    value: str, lookup_dir: str, resolved_map: dict[str, str]
+) -> tuple[str, str] | None:
+    """Resolve one reference against the renamed-entry map, returning
+    (resolved source name, fragment). The fragment is split first (URL
+    semantics); when the split base misses the map and the value carries a
+    `#`, the whole value is retried as a path: a raw `#` can belong to the
+    FILENAME (`Ch #01.xhtml` under --encode-url-spaces, issue #49's
+    composition), and the split read a phantom fragment that defeated the
+    rewrite, leaving the later encodes to encode the space around an
+    unrewritten reference."""
+    resolved = _resolve_href(lookup_dir, value)
+    fragment = value.partition("#")[2]
+    if resolved is not None and resolved in resolved_map:
+        return resolved, fragment
+    if fragment:
+        decoded = _decode_numeric_refs(_xml_unescape(value, _XML_ATTR_ENTITIES))
+        if decoded and not _URL_SCHEME_RE.match(decoded):
+            whole = _norm_path(posixpath.join(lookup_dir, decoded))
+            if whole in resolved_map:
+                return whole, ""
+    return None
+
+
 def _rewrite_rename_ref(
     m: re.Match, lookup_dir: str, out_dir: str, resolved_map: dict[str, str]
 ) -> str:
-    value = m.group(3)
-    resolved = _resolve_href(lookup_dir, value)
-    if resolved is None or resolved not in resolved_map:
+    hit = _resolve_rename_target(m.group(3), lookup_dir, resolved_map)
+    if hit is None:
         return m.group(0)
+    resolved, fragment = hit
     target = resolved_map[resolved]
-    fragment = value.partition("#")[2]
     new_value = _encode_ref_path(posixpath.relpath(target, out_dir or ".")) + (
         f"#{fragment}" if fragment else ""
     )
@@ -1363,10 +1386,10 @@ def rewrite_space_renames_css(
 
     def sub_quoted(m: re.Match) -> str:
         nonlocal count
-        resolved = _resolve_href(lookup_dir, m.group(3))
-        if resolved is None or resolved not in resolved_map:
+        hit = _resolve_rename_target(m.group(3), lookup_dir, resolved_map)
+        if hit is None:
             return m.group(0)
-        fragment = m.group(3).partition("#")[2]
+        resolved, fragment = hit
         new_value = _encode_ref_path(
             posixpath.relpath(resolved_map[resolved], out_dir or ".")
         ) + (f"#{fragment}" if fragment else "")
@@ -1375,11 +1398,11 @@ def rewrite_space_renames_css(
 
     def sub_bare(m: re.Match) -> str:
         nonlocal count
-        resolved = _resolve_href(lookup_dir, m.group(2))
-        if resolved is None or resolved not in resolved_map:
+        hit = _resolve_rename_target(m.group(2), lookup_dir, resolved_map)
+        if hit is None:
             return m.group(0)
         new_value = _encode_ref_path(
-            posixpath.relpath(resolved_map[resolved], out_dir or ".")
+            posixpath.relpath(resolved_map[hit[0]], out_dir or ".")
         )
         count += 1
         return m.group(1) + new_value + m.group(3)
@@ -1550,8 +1573,18 @@ def _collect_undeclared_urls(
         if not ref or "#" in ref or " " in ref or _URL_SCHEME_RE.match(ref):
             continue
         resolved = _resolve_href(doc_dir, ref)
-        if resolved is not None and resolved in present and resolved not in declared:
+        if resolved is None or resolved in declared:
+            continue
+        if resolved in present:
             out.add(resolved)
+            continue
+        # A percent-encoded spelling of a raw-space entry (issue #49): URL
+        # semantics decode the reference, so the decoded form is the target
+        # the book carries. Deterministic decoding, not a guess; the raw-
+        # space REFERENCE itself stays skipped.
+        decoded = _norm_path(unquote(resolved))
+        if decoded != resolved and decoded in present:
+            out.add(decoded)
     return out
 
 
@@ -1576,8 +1609,13 @@ def collect_undeclared_resources(
         if not ref or "#" in ref or " " in ref or _URL_SCHEME_RE.match(ref):
             return None
         resolved = _resolve_href(doc_dir, ref)
-        if resolved is not None and resolved in present and resolved not in declared:
+        if resolved is None or resolved in declared:
+            return None
+        if resolved in present:
             return resolved
+        decoded = _norm_path(unquote(resolved))
+        if decoded != resolved and decoded in present:
+            return decoded
         return None
 
     targets: set[str] = set()
@@ -2902,7 +2940,14 @@ def repair_epub(
         # once like the prune's existence set.
         undeclared: frozenset[str] = frozenset()
         if flags.declare_missing and opf_text is not None:
-            undeclared = collect_undeclared_resources(zin, opf_text, opf_dir, present)
+            # The census reads the archive's raw source references (the
+            # declared items it writes are later rewritten by the co-firing
+            # rename half), so the existence set is the pre-rename layout
+            # (issue #49): a raw-space file read absent against the renamed
+            # `present` and its declaration never fired.
+            undeclared = collect_undeclared_resources(
+                zin, opf_text, opf_dir, present_src if space_renames else present
+            )
         # --prune-dead-spine: the shell signature, computed once like the
         # prune's existence set. Dead = manifest CONTENT items whose href
         # file the archive does not carry; the flag only fires at the
@@ -2990,7 +3035,13 @@ def repair_epub(
         # rename/encode passes keep the full sets deliberately: they read
         # the SOURCE layout by design (the #10/v1.2.2 layout rule), and a
         # stub doc's file exists there.
-        anchor_present = present - stub_hrefs
+        # The subtraction reads the layout each set is written in (issue
+        # #49): `present` and the ids_by_doc keys carry the RENAMED
+        # spellings, so the stub set must be renamed to match -- a dropped
+        # stub under a raw-space name otherwise survives the subtraction and
+        # its dangling links read live.
+        stub_renamed = {space_renames.get(n, n) for n in stub_hrefs}
+        anchor_present = present - stub_renamed
         anchor_present_src = present_src - stub_hrefs
         if flags.strip_anchors:
             for i in zin.infolist():
@@ -3030,7 +3081,7 @@ def repair_epub(
         # cleaners: a link naming dropped-doc#frag reads against ids the
         # drop is about to remove
         if stub_hrefs:
-            ids_by_doc = {k: v for k, v in ids_by_doc.items() if k not in stub_hrefs}
+            ids_by_doc = {k: v for k, v in ids_by_doc.items() if k not in stub_renamed}
 
         # The mimetype content is an OCF constant, so adding a missing entry and
         # normalizing wrong or whitespace-padded content is deterministic and
@@ -3200,16 +3251,6 @@ def repair_epub(
                     text, n = fix_pagelist_class(text)
                     if n:
                         counts["pagelist_class_added"] = n
-                if flags.encode_ref_brackets:
-                    text, n = encode_bracket_refs(
-                        text, posixpath.dirname(name), present
-                    )
-                    if n:
-                        counts["bracket_refs_encoded"] = n
-                if flags.encode_ref_delims:
-                    text, n = encode_delim_refs(text, posixpath.dirname(name), present)
-                    if n:
-                        counts["refs_delim_encoded"] = n
                 if space_renames:
                     text, n = rewrite_space_renames(
                         text,
@@ -3219,6 +3260,23 @@ def repair_epub(
                     )
                     if n:
                         counts["renamed_refs_rewritten"] = n
+                # The encodes run after the rewrite (issue #49): their
+                # existence checks read `present` (the renamed layout), so
+                # the references they judge must already be written in that
+                # layout, and their lookups must resolve against the output
+                # directory spelling.
+                if flags.encode_ref_brackets:
+                    text, n = encode_bracket_refs(
+                        text, posixpath.dirname(out_item.filename), present
+                    )
+                    if n:
+                        counts["bracket_refs_encoded"] = n
+                if flags.encode_ref_delims:
+                    text, n = encode_delim_refs(
+                        text, posixpath.dirname(out_item.filename), present
+                    )
+                    if n:
+                        counts["refs_delim_encoded"] = n
                 if flags.url_spaces:
                     text, n = encode_url_spaces(text)
                     if n:
@@ -3459,22 +3517,6 @@ def repair_epub(
                     if n:
                         report.add({"fix_comment_double_hyphen": n})
                         opf_changed = True
-                if flags.encode_ref_brackets:
-                    text, n = encode_bracket_refs(
-                        text, posixpath.dirname(name), present
-                    )
-                    if n:
-                        report.add({"bracket_refs_encoded": n})
-                        opf_changed = True
-                if flags.encode_ref_delims:
-                    # The manifest href is the primary damaged surface for
-                    # this class (issue #26: all 36 body-doc items defeat
-                    # their own resolution at the OPF), so the encode runs
-                    # here on the same terms as the brackets sibling.
-                    text, n = encode_delim_refs(text, posixpath.dirname(name), present)
-                    if n:
-                        report.add({"refs_delim_encoded": n})
-                        opf_changed = True
                 if space_renames:
                     text, n = rewrite_space_renames(
                         text,
@@ -3484,6 +3526,27 @@ def repair_epub(
                     )
                     if n:
                         report.add({"renamed_refs_rewritten": n})
+                        opf_changed = True
+                # The encodes run after the rewrite (issue #49), on the
+                # output-layout spellings with the output directory: see the
+                # NCX branch note.
+                if flags.encode_ref_brackets:
+                    text, n = encode_bracket_refs(
+                        text, posixpath.dirname(out_item.filename), present
+                    )
+                    if n:
+                        report.add({"bracket_refs_encoded": n})
+                        opf_changed = True
+                if flags.encode_ref_delims:
+                    # The manifest href is the primary damaged surface for
+                    # this class (issue #26: all 36 body-doc items defeat
+                    # their own resolution at the OPF), so the encode runs
+                    # here on the same terms as the brackets sibling.
+                    text, n = encode_delim_refs(
+                        text, posixpath.dirname(out_item.filename), present
+                    )
+                    if n:
+                        report.add({"refs_delim_encoded": n})
                         opf_changed = True
                 if flags.url_spaces:
                     text, n = encode_url_spaces(text)
@@ -3633,16 +3696,6 @@ def repair_epub(
                     )
                     if n:
                         counts["stripped_pagination"] = n
-                if flags.encode_ref_brackets:
-                    text, n = encode_bracket_refs(
-                        text, posixpath.dirname(name), present
-                    )
-                    if n:
-                        counts["bracket_refs_encoded"] = n
-                if flags.encode_ref_delims:
-                    text, n = encode_delim_refs(text, posixpath.dirname(name), present)
-                    if n:
-                        counts["refs_delim_encoded"] = n
                 if space_renames:
                     text, n = rewrite_space_renames(
                         text,
@@ -3652,6 +3705,21 @@ def repair_epub(
                     )
                     if n:
                         counts["renamed_refs_rewritten"] = n
+                # The encodes run after the rewrite (issue #49), on the
+                # output-layout spellings with the output directory: see the
+                # NCX branch note.
+                if flags.encode_ref_brackets:
+                    text, n = encode_bracket_refs(
+                        text, posixpath.dirname(out_item.filename), present
+                    )
+                    if n:
+                        counts["bracket_refs_encoded"] = n
+                if flags.encode_ref_delims:
+                    text, n = encode_delim_refs(
+                        text, posixpath.dirname(out_item.filename), present
+                    )
+                    if n:
+                        counts["refs_delim_encoded"] = n
                 if flags.prune_missing:
                     # the anchor view (stub docs subtracted): a link into a
                     # doc this same run is about to drop reads as absent,
@@ -3735,20 +3803,6 @@ def repair_epub(
                     if n:
                         report.add({"dead_font_faces_stripped": n})
                         report.files_changed += 1
-                if flags.encode_ref_brackets:
-                    text, n = encode_bracket_refs_css(
-                        text, posixpath.dirname(name), present
-                    )
-                    if n:
-                        report.add({"bracket_refs_encoded": n})
-                        report.files_changed += 1
-                if flags.encode_ref_delims:
-                    text, n = encode_delim_refs_css(
-                        text, posixpath.dirname(name), present
-                    )
-                    if n:
-                        report.add({"refs_delim_encoded": n})
-                        report.files_changed += 1
                 if space_renames:
                     text, n = rewrite_space_renames_css(
                         text,
@@ -3758,9 +3812,24 @@ def repair_epub(
                     )
                     if n:
                         report.add({"renamed_refs_rewritten": n})
-                    data = text.encode("utf-8")
-                elif data is not None:
-                    data = text.encode("utf-8")
+                # The encodes run after the rewrite (issue #49), on the
+                # output-layout spellings with the output directory: see the
+                # NCX branch note.
+                if flags.encode_ref_brackets:
+                    text, n = encode_bracket_refs_css(
+                        text, posixpath.dirname(out_item.filename), present
+                    )
+                    if n:
+                        report.add({"bracket_refs_encoded": n})
+                        report.files_changed += 1
+                if flags.encode_ref_delims:
+                    text, n = encode_delim_refs_css(
+                        text, posixpath.dirname(out_item.filename), present
+                    )
+                    if n:
+                        report.add({"refs_delim_encoded": n})
+                        report.files_changed += 1
+                data = text.encode("utf-8")
 
             zout.writestr(out_item, data, compress_type=item.compress_type)
 

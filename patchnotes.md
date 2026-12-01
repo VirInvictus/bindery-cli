@@ -1,5 +1,38 @@
 # bindery-cli Patch Notes
 
+## v1.2.14 (2026-11-30)
+
+### The rename composition: one layout, checked where it is written
+
+Issue #49's three defects were all the same disease: a pass reading one
+layout while holding the other's existence set, under `--encode-url-spaces`
+co-firing with the delimiter, bracket, stub, and declaration passes.
+
+- **The encodes run after the rewrite.** The delimiter and bracket encodes
+  ran before the space-rename rewrite while checking the renamed layout, so
+  an entry named `Ch #01.xhtml` was never delimiter-encoded (its raw-space
+  spelling missed the renamed set), the rewrite then missed it too (the raw
+  `#` split a phantom fragment), and the space encode broke the reference
+  against the renamed entry. The encodes now run after the rewrite in all
+  four branches (NCX, OPF, content, CSS), resolving against the output
+  directory, and the rewrite itself retries the whole reference as a path
+  when the fragment split misses: the reference ends up
+  `Ch_%2301.xhtml` beside the entry `Ch_#01.xhtml`, and epubcheck agrees.
+- **The stub subtraction reads renamed spellings.** `anchor_present` and the
+  ids-by-document map carry the renamed layout, but the dropped-stub set was
+  subtracted in source spelling, so a stub named `stub 1.xhtml` survived the
+  subtraction and its dangling links read live. The subtraction renames the
+  set to match.
+- **The undeclared census reads the pre-rename layout, with URL decoding.**
+  The census inspects the archive's source references, so its existence set
+  is the source layout; a percent-encoded reference (`img%201.jpg`) denotes
+  the raw-space file by URL semantics and is now declared. The raw-space
+  reference itself stays skipped: that is the encode family's repair target,
+  never a guess.
+
+Suite: 1086 tests.
+
+
 ## v1.2.13 (2026-11-30)
 
 ### Foreign content stays foreign, and the strip reads documents by name
