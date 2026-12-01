@@ -3,6 +3,7 @@ artifact build with its keep-root-clean output guard, and (toolchain-gated)
 the embedded census harness. Read-only by contract: nothing here touches a
 scanned tree."""
 
+import io
 import json
 import shutil
 import tempfile
@@ -13,6 +14,7 @@ from unittest import mock
 
 from bindery.observe import (
     SCHEMA,
+    CensusHarnessError,
     CensusRecord,
     _resolve_output_path,
     build_trend,
@@ -192,7 +194,7 @@ class TestOutputGuard(unittest.TestCase):
             self.assertEqual(out.suffix, ".observe")
 
 
-def _preview_payload_stub(root, workers):
+def _preview_payload_stub(root, workers, limit=None):
     return {
         "mode": "dry-run",
         "candidates": 2,
@@ -356,10 +358,114 @@ class TestRunObserve(unittest.TestCase):
         rc = self._run()
         self.assertEqual(rc, 1)
 
+    def test_harness_failure_is_exit_2_and_writes_no_artifact(self):
+        # issue #53: a crashed census JVM used to surface as exit 0 with an
+        # all-unreadable artifact; the harness-failure contract is exit 2
+        # and no artifact.
+        args = mock.Mock(
+            path=str(self.root),
+            output=str(self.out),
+            against=None,
+            workers=1,
+            limit=None,
+            no_preview=True,
+        )
+        with (
+            mock.patch(
+                "bindery.observe.run_census",
+                side_effect=CensusHarnessError(
+                    "the census harness exited 1 mid-run (boom)"
+                ),
+            ),
+            mock.patch("bindery.observe._epubcheck_version", return_value="5.3.0-test"),
+        ):
+            rc = run_observe(args)
+        self.assertEqual(rc, 2)
+        self.assertFalse(self.out.exists())
+
+    def test_preview_passes_the_limit_through(self):
+        # issue #53: --limit bounded the census but the preview swept the
+        # whole library; a sampled observe must sample both passes.
+        seen = {}
+
+        def _fake_sweep(argv):
+            seen["argv"] = argv
+            return {"mode": "sweep", "candidates": [], "summary": {}, "books": []}, 0
+
+        args = mock.Mock(
+            path=str(self.root),
+            output=str(self.out),
+            against=None,
+            workers=1,
+            limit=2,
+            no_preview=False,
+        )
+        with (
+            mock.patch("bindery.observe.run_census", return_value=list(self.records)),
+            mock.patch("bindery.cli._repair_sweep", side_effect=_fake_sweep),
+            mock.patch("bindery.observe._epubcheck_version", return_value="5.3.0-test"),
+        ):
+            rc = run_observe(args)
+        self.assertEqual(rc, 0)
+        self.assertIn("--limit=2", seen["argv"])
+
     def test_output_inside_root_is_refused(self):
         rc = self._run(output=str(self.root / "x.observe"))
         self.assertEqual(rc, 1)
         self.assertFalse((self.root / "x.observe").exists())
+
+
+class TestCensusHarnessFailure(unittest.TestCase):
+    """Issue #53, at the run_census level: a nonzero JVM exit must raise
+    instead of backfilling every missing book as unreadable; a zero exit
+    with short answers keeps the after-the-fact report."""
+
+    @staticmethod
+    def _fake_proc(returncode, lines):
+        class _FakeProc:
+            def __init__(self):
+                self.stdin = io.StringIO()
+                self.stdout = io.StringIO("\n".join(lines) + "\n")
+                self.returncode = returncode
+
+            def kill(self):
+                pass
+
+            def wait(self, timeout=None):
+                return self.returncode
+
+        return _FakeProc()
+
+    def _run_census(self, returncode, lines, paths):
+        with (
+            mock.patch(
+                "bindery.observe._find_epubcheck_jar", return_value=Path("x.jar")
+            ),
+            mock.patch(
+                "bindery.observe.subprocess.Popen",
+                return_value=self._fake_proc(returncode, lines),
+            ),
+        ):
+            return run_census(paths)
+
+    def test_nonzero_exit_raises_instead_of_backfilling(self):
+        line = f"1,0,0 ||| RSC-005 ||| {Path('/lib').resolve() / 'a.epub'}"
+        with self.assertRaises(CensusHarnessError):
+            self._run_census(1, [line], ["/lib/a.epub", "/lib/b.epub"])
+
+    def test_timeout_budget_raises_like_any_harness_failure(self):
+        # a watchdog kill surfaces as a nonzero exit, not a valid census
+        line = f"0,0,0 |||  ||| {Path('/lib').resolve() / 'a.epub'}"
+        with self.assertRaises(CensusHarnessError):
+            self._run_census(-9, [line], ["/lib/a.epub", "/lib/b.epub"])
+
+    def test_zero_exit_backfills_only_the_missing(self):
+        line = f"1,0,0 ||| RSC-005 ||| {Path('/lib').resolve() / 'a.epub'}"
+        records = self._run_census(0, [line], ["/lib/a.epub", "/lib/b.epub"])
+        self.assertEqual(len(records), 2)
+        answered = {r.path: r for r in records}
+        ghost = next(r for p, r in answered.items() if p.endswith("b.epub"))
+        self.assertTrue(ghost.unreadable)
 
 
 @unittest.skipUnless(

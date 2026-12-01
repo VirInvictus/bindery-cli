@@ -883,8 +883,10 @@ Backups are opt-in and are taken before any replacement:
   a scratch name and renamed into place, so an interrupted copy cannot leave a
   truncated file at the backup name.
 - `--backup-keep N` (minimum 2) bounds the rotation to at most N backup files per
-  book; the author original `.bak` is never deleted. Without it the rotation grows
-  unbounded.
+  book; the author original `.bak` is never deleted, and a book holding more than
+  N backups from earlier runs trims down to the cap. The new backup is copied
+  before any rotation move, so a failed copy leaves every existing backup in
+  place. Without `--backup-keep` the rotation grows unbounded.
 
 `--json FILE` writes a machine-readable report of the run (per-book `status`,
 `applied`, before/after counts, the fix breakdown, summary totals), and
@@ -1125,9 +1127,9 @@ a DST the verb is a probe: the gate runs and the record carries the
 projection (`output` null, `applied` false), and nothing is written
 anywhere, so probing a file in a vetted tree cannot litter it with a
 `(repaired).epub` sibling. A probe that would be partial still exits 0,
-with `status` carrying the verdict. Known limitation: the form with a DST has
-no `equal` branch, so a candidate that changed bytes without changing the
-epubcheck counts is written to DST too, reported as `repaired`.
+with `status` carrying the verdict. An `equal` result (the gate measured
+no gain) is written by neither form: the probe never writes, and the DST
+form reports the measurement and stops.
 
 ## The Calibre plugin (Bindery Repair)
 

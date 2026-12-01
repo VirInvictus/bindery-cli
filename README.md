@@ -172,8 +172,8 @@ command needs the Python 3.14 stack.
 ## Repairing a book
 
 Repair one book to a new file. The gate runs, and an accepted repair is written to
-the output path. One known limitation: a result that changes the book's bytes
-without changing its epubcheck counts is written too. Without an output path the
+the output path; a result the gate measures as no gain is reported and nothing is
+written. Without an output path the
 command is a probe: the gate still
 runs, the report says what would change, and nothing is written.
 

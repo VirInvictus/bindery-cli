@@ -1,5 +1,40 @@
 # bindery-cli Patch Notes
 
+## v1.2.10 (2026-11-30)
+
+### The backup ring copies first, an equal repair writes nothing, and a failed census refuses
+
+Three correctness fixes from the issue sweep, each in a surface that guards the
+library. Also riding this release: two doc commits that landed on main after
+v1.2.9 (a test pinning the patchnotes entry shape and the flag inventory in the
+prose docs, and a short CONTRIBUTING.md).
+
+- **The backup ring copies before it rotates (#56).** `make_backup` deleted the
+  oldest rotating backup before copying the new bytes, so a disk-full during the
+  copy destroyed a backup and wrote nothing. And `--backup-keep N` could not
+  trim a book that already held more backups than the cap: it removed one file
+  per run and let the set stay over the cap forever. The copy now runs first, so
+  a failed copy leaves every existing backup in place; the rotation moves run
+  only after the new bytes are on disk; and a book over the cap trims down to
+  it. The author original `.bak` is still never touched by the cap.
+- **An `equal` repair writes nothing (#42).** The rescue form (`repair SRC DST`)
+  had no `equal` branch, so a candidate that changed bytes without changing the
+  epubcheck counts was written and reported as `repaired`. The probe form and
+  the library sweep already write and apply nothing on equal; the DST form now
+  does the same, printing the measurement and exiting 0. This closes one of the
+  four documented known limitations; #39, #40, and #41 remain.
+- **A failed observe census refuses instead of lying (#53).** A crashed or
+  misconfigured census JVM surfaced as exit 0 with a valid-looking artifact
+  claiming every book unreadable: `run_census` backfilled every missing answer
+  before the partial-census guard could fire, and its `timeout_s` only bounded
+  the wait after the stream had already ended. A nonzero JVM exit now raises,
+  and `run_observe` prints the JVM's own diagnostic tail and exits 2, the
+  documented harness-failure contract. The time budget now bounds the census
+  while it streams (a watchdog kills a hung JVM), and the repair preview honors
+  `--limit` the same way the census does.
+
+Suite: 1061 tests.
+
 ## v1.2.9 (2026-11-24)
 
 ### The docs pass: one flag reference, a spec without history, a README that is the manual

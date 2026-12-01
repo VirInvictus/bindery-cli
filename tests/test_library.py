@@ -162,6 +162,44 @@ class TestAtomicReplace(unittest.TestCase):
             ],
         )
 
+    def test_backup_keep_trims_preexisting_backups_to_the_cap(self):
+        # issue #56: a book that accumulated more than keep backups under
+        # earlier unlimited runs never shrank; the cap must trim down to it
+        def bak_names():
+            return sorted(p.name for p in self.d.iterdir() if ".bak" in p.name)
+
+        make_backup(self.target, None)  # .bak = OLD CONTENT
+        for content in ("V2", "V3", "V4", "V5"):
+            self.target.write_bytes(content.encode())
+            make_backup(self.target, None)
+        self.assertEqual(len(bak_names()), 5)
+        self.target.write_bytes(b"V6")
+        make_backup(self.target, None, keep=3)
+        self.assertEqual(
+            bak_names(), ["book.epub.bak", "book.epub.bak2", "book.epub.bak3"]
+        )
+        # the author original is untouched and the ring holds the newest
+        self.assertEqual((self.d / "book.epub.bak").read_bytes(), b"OLD CONTENT")
+        self.assertEqual((self.d / "book.epub.bak2").read_bytes(), b"V5")
+        self.assertEqual((self.d / "book.epub.bak3").read_bytes(), b"V6")
+
+    def test_backup_failed_copy_leaves_every_backup_intact(self):
+        # issue #56: the rotation deleted the oldest backup before the copy,
+        # so a disk-full during the copy destroyed a backup and wrote nothing;
+        # the copy now runs first and a failure touches nothing on disk
+        make_backup(self.target, None)  # .bak = OLD CONTENT
+        self.target.write_bytes(b"V2")
+        make_backup(self.target, None)
+        before = {p.name: p.read_bytes() for p in self.d.iterdir()}
+        with mock.patch(
+            "bindery.library.shutil.copy2",
+            side_effect=OSError(28, "No space left on device"),
+        ):
+            with self.assertRaises(OSError):
+                make_backup(self.target, None, keep=2)
+        after = {p.name: p.read_bytes() for p in self.d.iterdir()}
+        self.assertEqual(before, after)
+
 
 def make_library(root: Path, dir_id: int = 1) -> Path:
     """A minimal real metadata.db plus one catalogued EPUB (book id 1).

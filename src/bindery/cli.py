@@ -1207,6 +1207,15 @@ def run_repair(args) -> int:
             )
             emit(base_record)
             return 0
+        if o.status == "equal":
+            # Issue #42: the gate measured no gain, so there is nothing to
+            # write. The probe and the library sweep already write and apply
+            # nothing on equal; this form was the odd one out.
+            print(
+                f"equal: {ba}{o.summary}\nnothing written: the gate measured no gain."
+            )
+            emit(base_record)
+            return 0
         # Copy the exact bytes the gate accepted. Re-repairing src here would silently
         # drop the opt-in flags (--fix-ids, --reserialize, --strip-bad-attrs) and write
         # a file that differs from the one epubcheck validated.
@@ -2450,9 +2459,8 @@ _REPAIRS_DOC_ACCEPTED: tuple[tuple[str, str], ...] = (
         "the candidate is applied only when it measurably improves the book: "
         "strictly fewer fatals on a book that had fatals, or strictly fewer "
         "errors on one that did not. A run with no measurable gain applies "
-        "nothing to a library and writes nothing on a probe. The single-file "
-        "form with an output path still writes such a candidate (a known "
-        "limitation).",
+        "nothing to a library, and no repair form writes it: the probe "
+        "never writes, and a DST run reports the measurement and stops.",
     ),
     (
         "`no_worse`",

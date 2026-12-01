@@ -31,9 +31,9 @@ The plugin vendors the core and never gates (the epubcheck latency ruling).
 | The observatory lane | v0.58.0-v0.63.1 | The private-ZipInfo write fix and three more dry-run repairs, the dangling-NCX prune, the oracle budget's entry term, `--fix-double-colon-tags`, `--strip-presentational-attrs`, `--encode-ref-brackets`, the `shell` analyzer |
 | The 1.0 milestone | v1.0.0, v0.64.0 | The stability contract in spec.md, and the shell repair `--prune-dead-spine` |
 | 1.1 | v1.1.0, v1.1.1 | `--encode-ref-delims`; the fragment-sync and lookbehind audit batch |
-| 1.2 | v1.2.0-v1.2.8 | `--strip-dead-font-faces`; the half-spine veto; the epubcheck 5.4 census fix; the cover analyzer's OPF-relative resolution; the pagination strip's prose-flow and internal-numbering guards; prune cascades that no longer manufacture rejected errors |
+| 1.2 | v1.2.0-v1.2.10 | `--strip-dead-font-faces`; the half-spine veto; the epubcheck 5.4 census fix; the cover analyzer's OPF-relative resolution; the pagination strip's prose-flow and internal-numbering guards; prune cascades that no longer manufacture rejected errors; the docs pass (one generated flag reference); the backup ring's copy-first trim, the equal no-write, the observe harness contract |
 
-Open defects are tracked as GitHub issues (#39 to #42), each stated as a known
+Open defects are tracked as GitHub issues (#39 to #41), each stated as a known
 limitation in the documentation until it is fixed.
 
 ## Open work

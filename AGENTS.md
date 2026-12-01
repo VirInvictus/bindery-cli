@@ -257,7 +257,8 @@ The rules that bite. Each states the rule and the one reason behind it.
   `library --apply --install-to-calibre`. `run phase3` reaches the second
   transitively.
 - The single-file verb without an output path is a probe: the gate runs and nothing
-  is written. Writing needs an explicit DST.
+  is written. Writing needs an explicit DST, and an `equal` result writes under no
+  form (the `equal` branch sits in `run_repair`, before the copy).
 - `library --workers N` parallelizes only the sweep's candidate pass, in windows of
   N consumed in order so `--limit` stays lazy. The repair phase is never parallel:
   it owns the shared workdir and the atomic-replacement contract.
@@ -283,7 +284,9 @@ The rules that bite. Each states the rule and the one reason behind it.
   `data.name`.
 - `make_backup` never overwrites the first backup, which is the only copy of the
   author original. Later ones rotate `.bak2`, `.bak3`, and so on. `--backup-keep N`
-  (minimum 2) bounds the rotation and never deletes the original `.bak`.
+  (minimum 2) bounds the rotation and never deletes the original `.bak`, and a
+  book over the cap trims down to it. The copy runs before any rotation move: a
+  failed copy leaves every existing backup in place.
 
 ### Plugin compatibility (plugin/, scripts/build_plugin.py)
 
@@ -318,8 +321,6 @@ the flag table and spec, when the fix lands.
   tag-free and at most 120 characters, whatever the text says.
 - **#41 `--fix-missing-title`** fills an empty SVG `<title>` in a document that has
   no `<head>` (the head scoping only applies when a head exists).
-- **#42 `repair SRC DST`** writes the output for an `equal` result too. `run_repair`
-  has no `equal` branch.
 
 ## Layout
 

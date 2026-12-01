@@ -48,40 +48,48 @@ def make_backup(epub: Path, backup_dir: Path | None, keep: int | None = None) ->
     --apply destroyed the only copy). Later backups rotate:
     book.epub.bak, book.epub.bak2, book.epub.bak3, ...
 
-    `keep` (--backup-keep, opt-in) bounds the rotation: when the `.bak2`+
-    count would exceed keep-1, the oldest rotation backup is dropped and the
-    newer ones shift down one name, so the new backup takes the highest name
-    and the set never grows past `keep` files per book. The original `.bak`
-    is never removed by the cap: it is the only copy of the author original.
+    `keep` (--backup-keep, opt-in) bounds the rotation: the original `.bak`
+    plus keep-1 rotation slots, and a book holding more than that from
+    earlier unlimited runs trims down to the cap (issue #56). The original
+    `.bak` is never removed by the cap: it is the only copy of the author
+    original. The new bytes are copied to a scratch name before any rotation
+    move, so a failed copy (disk full, interrupt) leaves every existing
+    backup in place (issue #56's delete-before-copy defect).
     """
     dst = backup_path(epub, backup_dir)
     dst.parent.mkdir(parents=True, exist_ok=True)
-    if keep is not None and keep >= 2:
-        existing: list[Path] = []
-        i = 2
-        while True:
-            candidate = dst.with_name(f"{dst.name}{i}")
-            if not candidate.exists():
-                break
-            existing.append(candidate)
-            i += 1
-        if len(existing) >= keep - 1:
-            existing[0].unlink(missing_ok=True)
-            for src_p, dst_p in zip(existing[1:], existing, strict=False):
-                os.replace(src_p, dst_p)
-    final = dst
-    n = 1
-    while final.exists():
-        n += 1
-        final = dst.with_name(dst.name + str(n))
-    # copy to a scratch name and os.replace into place: a disk-full or
-    # interrupt mid-copy must never leave a truncated file sitting at the
-    # final backup name (the .bak is the only copy of the author original),
-    # and a leftover .part is invisible to the rotation scan
-    tmp = final.with_name(final.name + ".part")
+    # The slot scan: slot 1 is `dst` itself (the author original), the
+    # rotation slots are dst2..dstN, contiguous by construction.
+    highest = 1 if dst.exists() else 0
+    while dst.with_name(dst.name + str(highest + 1)).exists():
+        highest += 1
+    cap = keep - 1 if keep is not None and keep >= 2 else None
+    excess = max(0, highest - cap) if cap is not None else 0
+    if highest == 0:
+        final = dst
+    elif excess:
+        final = dst.with_name(dst.name + str(highest - excess + 1))
+    else:
+        final = dst.with_name(dst.name + str(highest + 1))
+    # Copy first (issue #56): nothing existing moves until the new bytes are
+    # on disk; a disk-full or interrupt mid-copy must never leave a truncated
+    # file sitting at a backup name, and a leftover .part is invisible to the
+    # rotation scan. The shift consumes each source as it writes the slot
+    # below it, so a completed shift leaves no duplicates behind.
+    tmp = dst.with_name(dst.name + ".part")
     try:
         shutil.copy2(epub, tmp)
+        for i in range(2 + excess, highest + 1):
+            os.replace(
+                dst.with_name(dst.name + str(i)),
+                dst.with_name(dst.name + str(i - excess)),
+            )
         os.replace(tmp, final)
+        # Doomed slots the shift's destinations never reached (a big trim can
+        # leave more doomed slots than there are survivors to overwrite them)
+        # are deleted last, after the new bytes are already in place.
+        for i in range(highest - excess + 2, 2 + excess):
+            dst.with_name(dst.name + str(i)).unlink(missing_ok=True)
     except BaseException:
         tmp.unlink(missing_ok=True)
         raise

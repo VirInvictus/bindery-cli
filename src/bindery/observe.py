@@ -31,6 +31,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from collections import Counter
 from dataclasses import dataclass
@@ -273,6 +274,13 @@ def parse_census_line(line: str) -> CensusRecord | None:
     )
 
 
+class CensusHarnessError(RuntimeError):
+    """The census JVM exited nonzero (a crash, a bad classpath, or the time
+    budget spent): its answers are incomplete by construction, so the census
+    is refused instead of backfilled into a valid-looking all-unreadable
+    artifact (issue #53)."""
+
+
 def run_census(paths: list[str], timeout_s: int = 3600) -> list[CensusRecord]:
     """One warm JVM, one validation per book, counts and codes in one pass.
 
@@ -280,7 +288,11 @@ def run_census(paths: list[str], timeout_s: int = 3600) -> list[CensusRecord]:
     330, the FastDaemon shape), so there is no javac step and no javac/java
     version skew. Every input path must come back as a line: a book the JVM
     cannot read arrives as the sentinel record, and a book that produced no
-    line at all is reported after the fact rather than dropped.
+    line at all is reported after the fact rather than dropped. A JVM that
+    exits nonzero raises CensusHarnessError instead of backfilling: the
+    missing answers would read as a whole library of unreadable books
+    (issue #53). `timeout_s` bounds the whole census, streaming included, so
+    a hung JVM cannot outwait it.
     """
     jar = _find_epubcheck_jar()
     if jar is None:
@@ -290,32 +302,57 @@ def run_census(paths: list[str], timeout_s: int = 3600) -> list[CensusRecord]:
         java_file = Path(td) / "ObserveSweep.java"
         java_file.write_text(_OBSERVE_JAVA)
         cp = f".:{jar}:{jar.parent / 'lib' / '*'}"
-        proc = subprocess.Popen(
-            ["java", "-cp", cp, str(java_file)],
-            cwd=td,
-            stdin=subprocess.PIPE,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.DEVNULL,
-            text=True,
-        )
-        assert proc.stdin is not None and proc.stdout is not None
-        proc.stdin.write("\n".join(paths) + "\n")
-        proc.stdin.close()
-        try:
-            for raw in proc.stdout:
-                line = raw.strip()
-                if not line:
-                    continue
-                rec = parse_census_line(line)
-                if rec is not None:
-                    records.append(rec)
-        finally:
-            proc.stdout.close()
-            try:
-                proc.wait(timeout=timeout_s)
-            except subprocess.TimeoutExpired:
+        # stderr goes to a temp file (a PIPE would deadlock on a chatty JVM)
+        # so a harness failure can carry the JVM's own diagnostic tail.
+        with tempfile.TemporaryFile(mode="w+", suffix=".stderr") as errf:
+            proc = subprocess.Popen(
+                ["java", "-cp", cp, str(java_file)],
+                cwd=td,
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                stderr=errf,
+                text=True,
+            )
+            assert proc.stdin is not None and proc.stdout is not None
+            proc.stdin.write("\n".join(paths) + "\n")
+            proc.stdin.close()
+            timed_out: list[bool] = []
+
+            def _kill_on_budget() -> None:
+                timed_out.append(True)
                 proc.kill()
-                proc.wait()
+
+            watchdog = threading.Timer(timeout_s, _kill_on_budget)
+            watchdog.daemon = True
+            watchdog.start()
+            try:
+                for raw in proc.stdout:
+                    line = raw.strip()
+                    if not line:
+                        continue
+                    rec = parse_census_line(line)
+                    if rec is not None:
+                        records.append(rec)
+            finally:
+                watchdog.cancel()
+                proc.stdout.close()
+                try:
+                    proc.wait(timeout=60)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+                    proc.wait()
+            if proc.returncode != 0:
+                errf.seek(0)
+                tail = [ln.strip() for ln in errf if ln.strip()]
+                detail = tail[-1] if tail else "no diagnostic output"
+                if timed_out:
+                    raise CensusHarnessError(
+                        f"the census harness exceeded its {timeout_s}s budget "
+                        f"(last diagnostic: {detail})"
+                    )
+                raise CensusHarnessError(
+                    f"the census harness exited {proc.returncode} mid-run ({detail})"
+                )
     answered = {r.path for r in records}
     missing = [
         p for p in paths if p not in answered and str(Path(p).resolve()) not in answered
@@ -475,13 +512,18 @@ def _epubcheck_version() -> str | None:
     return text[0].strip() if text else None
 
 
-def _preview_payload(root: Path, workers: int) -> tuple[dict, int]:
+def _preview_payload(
+    root: Path, workers: int, limit: int | None = None
+) -> tuple[dict, int]:
     """The gated repair preview: the shipped library runner, dry-run, default
     flag set, in-process (the run phase1 pattern). No --apply, no backup, no
-    --install-to-calibre: the preview measures, it never writes."""
+    --install-to-calibre: the preview measures, it never writes. A census
+    `--limit` samples the preview the same way (issue #53)."""
     from .cli import _repair_sweep
 
     argv = ["library", str(root), "--sweep", "--quiet", f"--workers={workers}"]
+    if limit:
+        argv.append(f"--limit={limit}")
     return _repair_sweep(argv)
 
 
@@ -554,6 +596,11 @@ def run_observe(args) -> int:
     print(f"[observe] census: {len(paths)} book(s) under {root}", file=sys.stderr)
     try:
         records = run_census(paths)
+    except CensusHarnessError as e:
+        # The harness-failure exit contract: the census is refused rather
+        # than written as an all-unreadable artifact (issue #53).
+        print(f"error: {e}", file=sys.stderr)
+        return 2
     except RuntimeError as e:
         print(f"error: {e}", file=sys.stderr)
         return 1
@@ -615,7 +662,9 @@ def run_observe(args) -> int:
             "[observe] repair preview: dry-run sweep over the default flag set",
             file=sys.stderr,
         )
-        payload, _rc = _preview_payload(root, getattr(args, "workers", 1) or 1)
+        payload, _rc = _preview_payload(
+            root, getattr(args, "workers", 1) or 1, getattr(args, "limit", None)
+        )
         artifact["preview"] = {
             "mode": payload.get("mode"),
             "candidates": payload.get("candidates"),

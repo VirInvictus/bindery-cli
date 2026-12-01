@@ -35,8 +35,8 @@ each exists, and spec.md is the contract.
 - **`gate` (the default)**: the candidate is applied only when it measurably
 improves the book: strictly fewer fatals on a book that had fatals, or strictly
 fewer errors on one that did not. A run with no measurable gain applies nothing
-to a library and writes nothing on a probe. The single-file form with an output
-path still writes such a candidate (a known limitation).
+to a library, and no repair form writes it: the probe never writes, and a DST
+run reports the measurement and stops.
 
 - **`no_worse`**: `--fix-cover`, `--encode-url-spaces`, `--fix-media-types`,
 and the four lossy strips are accepted when the result is not worse (no net-new

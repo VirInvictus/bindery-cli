@@ -283,6 +283,31 @@ class TestRepairProbeForm(unittest.TestCase):
         self.assertIn("equal:", out.getvalue())
         self.assertIn("probe: nothing written", out.getvalue())
 
+    def test_equal_dst_writes_nothing(self):
+        # issue #42: a DST run whose gate result is equal wrote the output
+        # anyway; the probe and the library sweep write nothing on equal,
+        # and the explicit-destination form was the odd one out.
+        with tempfile.TemporaryDirectory() as td:
+            src = Path(td) / "in.epub"
+            dst = Path(td) / "out.epub"
+            build(src)
+            report = RepairReport(fixes={"fix_named_entities": 1})
+            out = io.StringIO()
+            with (
+                mock.patch("bindery.cli.repair_epub", return_value=report),
+                mock.patch(
+                    "bindery.cli.run_epubcheck",
+                    side_effect=[CheckResult(0, 0, 0), CheckResult(0, 0, 0)],
+                ),
+                redirect_stdout(out),
+            ):
+                rc = main(["repair", str(src), str(dst)])
+            leftovers = sorted(p.name for p in Path(td).iterdir())
+        self.assertEqual(rc, 0)
+        self.assertEqual(leftovers, ["in.epub"])
+        self.assertIn("equal:", out.getvalue())
+        self.assertIn("nothing written", out.getvalue())
+
     def test_partial_probe_reports_and_writes_nothing(self):
         # A probe that would be partial is still exit 0 (the verb's own
         # contract: partial is the record's status, not a failure); the
