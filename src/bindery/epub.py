@@ -1575,16 +1575,8 @@ def _collect_undeclared_urls(
         resolved = _resolve_href(doc_dir, ref)
         if resolved is None or resolved in declared:
             continue
-        if resolved in present:
+        if resolved is not None and resolved in present:
             out.add(resolved)
-            continue
-        # A percent-encoded spelling of a raw-space entry (issue #49): URL
-        # semantics decode the reference, so the decoded form is the target
-        # the book carries. Deterministic decoding, not a guess; the raw-
-        # space REFERENCE itself stays skipped.
-        decoded = _norm_path(unquote(resolved))
-        if decoded != resolved and decoded in present:
-            out.add(decoded)
     return out
 
 
@@ -1609,13 +1601,8 @@ def collect_undeclared_resources(
         if not ref or "#" in ref or " " in ref or _URL_SCHEME_RE.match(ref):
             return None
         resolved = _resolve_href(doc_dir, ref)
-        if resolved is None or resolved in declared:
-            return None
-        if resolved in present:
+        if resolved is not None and resolved in present and resolved not in declared:
             return resolved
-        decoded = _norm_path(unquote(resolved))
-        if decoded != resolved and decoded in present:
-            return decoded
         return None
 
     targets: set[str] = set()
@@ -3036,11 +3023,17 @@ def repair_epub(
         # the SOURCE layout by design (the #10/v1.2.2 layout rule), and a
         # stub doc's file exists there.
         # The subtraction reads the layout each set is written in (issue
-        # #49): `present` and the ids_by_doc keys carry the RENAMED
-        # spellings, so the stub set must be renamed to match -- a dropped
-        # stub under a raw-space name otherwise survives the subtraction and
-        # its dangling links read live.
-        stub_renamed = {space_renames.get(n, n) for n in stub_hrefs}
+        # #49): `present` and the ids_by_doc keys carry the normalized
+        # RENAMED spellings, so the stub set is renamed through
+        # space_resolved (normalized source keys) and normalized to match --
+        # a dropped stub under a raw-space name otherwise survives the
+        # subtraction and its dangling links read live.
+        # a renamed stub: normalized ONCE from its raw target; an unrenamed
+        # stub stays identity (no re-decode of an already-normalized name)
+        stub_renamed = {
+            _norm_path(space_resolved[n]) if n in space_resolved else n
+            for n in stub_hrefs
+        }
         anchor_present = present - stub_renamed
         anchor_present_src = present_src - stub_hrefs
         if flags.strip_anchors:

@@ -397,7 +397,12 @@ EPUB 2 declaration).
   comments, CDATA, or text: a book that teaches HTML carries `href="a b.htm"` in
   its display text, and a bare attribute regex pairs the phantom quote with the
   next real markup quote, corrupting that tag. Scope stays fixed to the space
-  character: extend only with a named epubcheck finding. The delimiter and bracket encodes run after the rename rewrite and resolve against the output layout, so an entry carrying both a space and a raw `#` composes cleanly: the reference is rewritten to the renamed spelling, then the `#` is percent-encoded (`Ch #01.xhtml` -> entry `Ch_#01.xhtml`, reference `Ch_%2301.xhtml`). The rename rewrite tries the whole reference as a path when the fragment split misses, and the undeclared-resource census reads the pre-rename layout, accepting the percent-encoded spelling of a raw-space file (the raw-space reference itself stays skipped: that is the encode family's repair target, never a guess).
+  character: extend only with a named epubcheck finding. The delimiter and bracket encodes run after the rename rewrite and resolve against the output layout, so an entry carrying both a space and a raw `#` composes cleanly: the reference is rewritten to the renamed spelling, then the `#` is percent-encoded (`Ch #01.xhtml` -> entry `Ch_#01.xhtml`, reference `Ch_%2301.xhtml`).  The rename rewrite tries the whole reference as a path when the
+    fragment split misses, and the undeclared-resource census reads the
+    pre-rename layout, so a percent-encoded reference to a raw-space file
+    resolves and declares (the raw-space reference itself stays skipped:
+    that is the encode family's repair target, never a guess; membership
+    compares percent-decoded spellings on both sides, never twice).
 - **`--fix-container`**: generate `META-INF/container.xml` at the located OPF when the
   container is missing, unparseable, or names a file the archive does not contain. This is the
   gateway defect: epubcheck stays fatal while the OPF is unfindable, so no other repair can be

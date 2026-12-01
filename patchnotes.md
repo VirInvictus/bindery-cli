@@ -23,14 +23,15 @@ co-firing with the delimiter, bracket, stub, and declaration passes.
   subtracted in source spelling, so a stub named `stub 1.xhtml` survived the
   subtraction and its dangling links read live. The subtraction renames the
   set to match.
-- **The undeclared census reads the pre-rename layout, with URL decoding.**
-  The census inspects the archive's source references, so its existence set
-  is the source layout; a percent-encoded reference (`img%201.jpg`) denotes
-  the raw-space file by URL semantics and is now declared. The raw-space
-  reference itself stays skipped: that is the encode family's repair target,
-  never a guess.
+- **The undeclared census reads the pre-rename layout.** The census
+  inspects the archive's source references, so its existence set is the
+  source layout: a percent-encoded reference (`img%201.jpg`) now resolves
+  against the raw-space entry it denotes and the declaration fires. The
+  raw-space reference itself stays skipped: that is the encode family's
+  repair target, never a guess, and membership compares percent-decoded
+  spellings on both sides, never twice.
 
-Suite: 1086 tests.
+Suite: 1087 tests.
 
 
 ## v1.2.13 (2026-11-30)

@@ -5213,19 +5213,29 @@ class TestRenameComposition(unittest.TestCase):
         # manifest href to the underscore spelling, and the delim encode then
         # encodes the # against the renamed layout. The old order encoded the
         # space around an unrewritten reference and broke it.
+        ncx = (
+            '<?xml version="1.0"?>'
+            '<ncx xmlns="http://www.daisy.org/z3986/2005/ncx/"><head>'
+            '<meta name="dtb:uid" content="u"/></head>'
+            '<navMap><navPoint id="n1" playOrder="1">'
+            "<navLabel><text>C</text></navLabel>"
+            '<content src="Ch #01.xhtml"/></navPoint></navMap></ncx>'
+        )
         opf = (
             '<?xml version="1.0"?><package '
             'xmlns="http://www.idpf.org/2007/opf" unique-identifier="b">'
             '<metadata xmlns:dc="http://purl.org/dc/elements/1.1/">'
             '<dc:identifier id="b">u</dc:identifier></metadata>'
             '<manifest><item id="c1" href="Ch #01.xhtml" '
-            'media-type="application/xhtml+xml"/></manifest>'
-            '<spine><itemref idref="c1"/></spine></package>'
+            'media-type="application/xhtml+xml"/>'
+            '<item id="ncx" href="toc.ncx" media-type="application/x-dtbncx+xml"/>'
+            '</manifest><spine toc="ncx"><itemref idref="c1"/></spine></package>'
         )
         with zipfile.ZipFile(self.src, "w") as z:
             z.writestr("mimetype", "application/epub+zip")
             z.writestr("OEBPS/Ch #01.xhtml", "<html><body><p>x</p></body></html>")
             z.writestr("OEBPS/content.opf", opf)
+            z.writestr("OEBPS/toc.ncx", ncx)
         repair_epub(
             self.src,
             self.dst,
@@ -5234,7 +5244,43 @@ class TestRenameComposition(unittest.TestCase):
         with zipfile.ZipFile(self.dst) as z:
             self.assertIn("OEBPS/Ch_#01.xhtml", z.namelist())
             opf_out = z.read("OEBPS/content.opf").decode()
+            ncx_out = z.read("OEBPS/toc.ncx").decode()
+        # the OPF and NCX relocations both compose: the reference is
+        # rewritten to the renamed spelling, then the # is encoded
         self.assertIn('href="Ch_%2301.xhtml"', opf_out)
+        self.assertIn('src="Ch_%2301.xhtml"', ncx_out)
+
+    def test_css_delim_encode_composes_with_the_rename(self):
+        css = "p { background-image: url(Ch #01.xhtml); }"
+        opf = (
+            '<?xml version="1.0"?><package '
+            'xmlns="http://www.idpf.org/2007/opf" unique-identifier="b">'
+            '<metadata xmlns:dc="http://purl.org/dc/elements/1.1/">'
+            '<dc:identifier id="b">u</dc:identifier></metadata>'
+            '<manifest><item id="c1" href="c1.xhtml" '
+            'media-type="application/xhtml+xml"/>'
+            '<item id="css" href="s.css" media-type="text/css"/></manifest>'
+            '<spine><itemref idref="c1"/></spine></package>'
+        )
+        content = (
+            '<html xmlns="http://www.w3.org/1999/xhtml"><head>'
+            '<link rel="stylesheet" href="s.css"/></head>'
+            "<body><p>x</p></body></html>"
+        )
+        with zipfile.ZipFile(self.src, "w") as z:
+            z.writestr("mimetype", "application/epub+zip")
+            z.writestr("OEBPS/Ch #01.xhtml", "<html><body><p>x</p></body></html>")
+            z.writestr("OEBPS/s.css", css)
+            z.writestr("OEBPS/c1.xhtml", content)
+            z.writestr("OEBPS/content.opf", opf)
+        repair_epub(
+            self.src,
+            self.dst,
+            RepairFlags(url_spaces=True, encode_ref_delims=True),
+        )
+        with zipfile.ZipFile(self.dst) as z:
+            css_out = z.read("OEBPS/s.css").decode()
+        self.assertIn("url(Ch_%2301.xhtml)", css_out)
 
     def test_stub_subtraction_uses_renamed_spellings(self):
         # the dropped stub's name carries a space: the prune's existence set
