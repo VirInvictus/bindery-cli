@@ -42,7 +42,10 @@ def _serialize(root) -> str:
     namespace error (issue #54: a broken XHTML page carrying inline SVG or
     MathML reserialized into XML every strict parser rejected). The recorded
     attributes are dropped: ElementTree re-emits the real declarations from
-    the element and attribute namespaces itself."""
+    the element and attribute namespaces itself. ET.register_namespace is
+    process-global: any later ET serialization in this interpreter spells
+    those four namespaces with these prefixes (no in-repo consumer today;
+    the plugin never enables --reserialize)."""
     for el in root.iter():
         for attr in [a for a in el.attrib if a.startswith(_XMLNS_NS)]:
             del el.attrib[attr]

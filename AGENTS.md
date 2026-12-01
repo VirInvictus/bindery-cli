@@ -126,9 +126,11 @@ The rules that bite. Each states the rule and the one reason behind it.
   receives the HTML transforms: the default `self_close_void` rewrote any
   sidecar element whose local name matches an HTML void tag into broken XML
   (issue #55). A `.xml` entry is content only when the manifest declares it
-  XHTML/HTML or its own bytes carry an `<html` root; `META-INF/` entries are
-  never content. The strip's collection and the copy loop's dispatch read
-  the same `_is_content_doc` closure, so their views cannot disagree.
+  XHTML/HTML or its own bytes carry an `<html` root in the first 2 KiB
+  (unmanifested carriers only; a longer prelude leaves the entry untransformed)
+  ; `META-INF/` entries are never content. The strip's collection and the copy
+  loop's dispatch read the same `_is_content_doc` closure, so their views
+  cannot disagree.
 - **CDATA and comments are never rewritten**, except comment bodies under the opt-in
   `--fix-comment-double-hyphen`. `_PROTECTED_RE` protects the Calibre
   `/*<![CDATA[*/ ... /*]]>*/` wrapper as one unit: a bare CDATA span ends inside the
@@ -171,8 +173,12 @@ The rules that bite. Each states the rule and the one reason behind it.
   `collect_internal_numbering` flags any document whose standalone-number values are
   25% or more shared with other documents, and the strip takes no numbers from a
   flagged document, because stanza and section numbering is text-shape-identical to
-  page numbers. epub.py passes the per-document verdict through a `content_idx`
-  counter aligned with the `htmls` list.
+  page numbers. epub.py passes the per-document verdict through a by-name
+  lookup (`doc_index_by_name`): a positional counter desynchronized on every
+  `continue` the copy loop takes before the content branch (a dropped stub, a
+  replaced container, a non-UTF-8 skip) and shifted the verdicts (issue #46,
+  found 2026-11-30: the shift defeated the #38 guard and stripped canto 1's
+  stanza numbers).
 - `--strip-watermarks` deletes the outermost wrapper whose entire visible text is
   the stamp. An inline stamp link with no wrapper is deleted only under the
   fallback's two conditions: it is the only `<a>` in the match and its body is

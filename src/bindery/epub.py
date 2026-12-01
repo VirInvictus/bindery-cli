@@ -2777,8 +2777,8 @@ def repair_epub(
         # counter -- three earlier `continue` branches (a dropped stub, a
         # replaced container, a non-UTF-8 skip) never advanced the counter,
         # so every later content document read a SHIFTED document's verdict
-        # and lost its own numbering. Duplicate names resolve first-wins,
-        # the zip's own read order. Only an .xml candidate's head is read
+        # and lost its own numbering. Duplicate names resolve first-wins (CPython's by-NAME reads resolve
+        # the LAST duplicate; first-wins keeps the map deterministic). Only an .xml candidate's head is read
         # here (the `<html` sniff); full text waits for the strip.
         doc_index_by_name: dict[str, int] = {}
         for i in zin.infolist():

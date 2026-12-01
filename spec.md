@@ -46,7 +46,7 @@ below are the contract, and both are unchanged.
 
 ## Transforms
 
-Applied to content documents (`.xhtml`, `.html`, `.htm`, `.xml`), in order:
+Applied to content documents: every `.xhtml`, `.html`, and `.htm` outside `META-INF/`, and a `.xml` entry only when the manifest declares it XHTML or HTML or its own first 2 KiB carry an `<html` root (a non-HTML `.xml` sidecar is never transformed, and a non-UTF-8 non-content entry is copied byte-for-byte without the `non_utf8_docs_skipped` count, which covers content entries only), in order:
 
 1. **strip_prolog_junk**: remove a BOM or stray characters before the first `<`.
    Leading *whitespace* counts as junk only when an XML declaration follows it, since
