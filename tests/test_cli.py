@@ -1213,6 +1213,57 @@ class TestLibraryIdScoping(unittest.TestCase):
                 )
         self.assertEqual(rc, 1)
 
+    def _run_with_id(self, raw_id: str) -> tuple[int, str, str]:
+        with tempfile.TemporaryDirectory() as td:
+            root = self._library(Path(td))
+            out, err = io.StringIO(), io.StringIO()
+            argv = ["library", str(root), "--id", raw_id, "--no-validate"]
+            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                rc = cli.run_library(build_parser().parse_args(argv))
+            return rc, out.getvalue(), err.getvalue()
+
+    def test_explicitly_empty_id_is_a_usage_error(self):
+        # issue #64: --id defaulted to "", so an explicitly empty value was
+        # indistinguishable from an omitted one and the scoped --apply
+        # silently expanded into the unscoped tree walk. Omission is the
+        # sentinel now; an explicit empty value exits before any candidate
+        # is measured, and the fixture's two books were never opened.
+        rc, out, err = self._run_with_id("")
+        self.assertEqual(rc, 1)
+        self.assertIn("--id names no book", err)
+        self.assertNotIn("candidates:", out)
+
+    def test_whitespace_only_id_is_a_usage_error(self):
+        rc, out, err = self._run_with_id("   ")
+        self.assertEqual(rc, 1)
+        self.assertIn("--id names no book", err)
+        self.assertNotIn("candidates:", out)
+
+    def test_comma_only_id_is_a_usage_error(self):
+        rc, out, err = self._run_with_id(",,,")
+        self.assertEqual(rc, 1)
+        self.assertIn("--id names no book", err)
+        self.assertNotIn("candidates:", out)
+
+    def test_empty_id_with_audit_still_conflicts(self):
+        # The empty value also bypassed the old truthiness conflict check.
+        with tempfile.TemporaryDirectory() as td:
+            root = self._library(Path(td))
+            err = io.StringIO()
+            argv = [
+                "library",
+                str(root),
+                "--id",
+                "",
+                "--audit",
+                "x.csv",
+                "--no-validate",
+            ]
+            with contextlib.redirect_stderr(err):
+                rc = cli.run_library(build_parser().parse_args(argv))
+        self.assertEqual(rc, 1)
+        self.assertIn("mutually exclusive", err.getvalue())
+
 
 class TestAuditIdCommaLists(unittest.TestCase):
     """audit --id 1,2 audits both books (phase 8: the audit and library

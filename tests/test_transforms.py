@@ -359,6 +359,26 @@ class TestPrologAndXmlns(unittest.TestCase):
         out, n = strip_prolog_junk("stray<html/>")
         self.assertEqual((out, n), ("<html/>", 1))
 
+    def test_text_after_inline_comment_survives(self):
+        # issue #58: the prolog rule ran on every outside-protected segment,
+        # so the text between a mid-document comment and the next tag was
+        # amputated as "prolog", and the gate accepted the loss whenever
+        # another document's repair let epubcheck pass the book. Prolog is
+        # only ever the bytes before the document's first markup.
+        s = "<html><body><p>keep <!-- note -->these words</p></body></html>"
+        self.assertEqual(strip_prolog_junk(s), (s, 0))
+
+    def test_text_after_cdata_survives(self):
+        s = "<html><body><p>keep <![CDATA[x < y]]>tail words</p></body></html>"
+        self.assertEqual(strip_prolog_junk(s), (s, 0))
+
+    def test_junk_before_a_leading_comment_still_stripped(self):
+        # The document may legally open with a comment: the comment's own `<`
+        # bounds the scan, and junk before it is still prolog junk. The
+        # comment itself is never touched.
+        out, n = strip_prolog_junk("stray<!-- c --><html/>")
+        self.assertEqual((out, n), ("<!-- c --><html/>", 1))
+
     def test_duplicate_xmlns_collapsed(self):
         s = '<html xmlns="http://www.w3.org/1999/xhtml" xmlns="http://www.w3.org/1999/xhtml"><body/></html>'
         out, n = drop_duplicate_xmlns(s)

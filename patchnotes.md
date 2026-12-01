@@ -1,5 +1,48 @@
 # bindery-cli Patch Notes
 
+## v1.3.1 (2026-12-01)
+
+### The default pass keeps its text, the scope flag keeps its scope, and backups keep their books
+
+Four correctness fixes from the 2026-12-01 issue sweep, three of them in
+paths that could touch bytes they should not.
+
+- **The prolog strip no longer deletes visible text (#58).** The prolog
+  transform ran its "remove bytes before the first `<`" rule on every span
+  between comments and CDATA sections, so the words between a mid-document
+  comment and the next tag were amputated as "prolog". A book with an
+  independent repairable error (a bare `&`) passed epubcheck after the loss
+  and could be applied. The scan is document-scoped now: prolog is only the
+  bytes before the document's first markup token, and a leading comment or
+  CDATA section counts as a token, never as junk.
+- **An explicitly empty `--id` is a usage error, never a whole-library apply
+  (#64).** The flag defaulted to `""`, so `--id ''` (an unset shell variable,
+  a generated argument) was indistinguishable from an omitted flag, and a
+  nominally scoped `--apply` silently expanded into the unscoped tree walk.
+  Omission is the sentinel now; an empty, whitespace-only, or comma-only
+  value exits 1 before any candidate is measured, and the empty value no
+  longer bypasses the `--id`/`--audit` conflict check.
+- **Backups are keyed by source file (#59).** The mirror key was the book
+  directory name alone, so two same-named books in different subtrees shared
+  one rotation, and re-backing either up could delete the other's only
+  original. Slots now live under
+  `DIR/<book directory>--<digest of the resolved source path>/`: same-named
+  books never share a rotation, a backup directory reused between input
+  roots cannot confuse originals, and a symlinked library root keeps the
+  same slots as its real path. Pre-1.3.1 layout directories are never
+  adopted or deleted; an original that lives only under an old-layout
+  directory must be recovered by hand.
+- **A case-variant stray can no longer rewrite a catalog row (#60).** The id
+  resolver's index keys are lowercased, so a stray EPUB whose name differed
+  only by case resolved to the catalogued book, and `--install-to-calibre`
+  wrote the stray's size over the catalogued row and queued the book for
+  OPF regeneration. A catalog write now requires the repaired file to BE
+  the catalogued file (samefile): two spellings of one file install
+  normally, a case-distinct stray gets the ordinary in-place repair, and
+  the row stands.
+
+Suite: 1111 tests.
+
 ## v1.3.0 (2026-11-30)
 
 ### The intake pipeline sees page scans, asks the right consent, and reads EPUB 3 identifiers

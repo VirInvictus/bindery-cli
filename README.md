@@ -217,7 +217,8 @@ bindery library ~/MyLibrary --id 5071,5072 --sweep --only all --apply --all --in
 - `--only {fatals,ncx,all}` restricts the candidate set. `fatals` needs `--sweep` or
   `--audit`; `ncx` targets the NCX-001 mismatch.
 - `--id IDS` limits the sweep to a comma-separated list of Calibre book ids from that
-  library.
+  library. Omit `--id` for the whole-library sweep; an explicitly empty value is an
+  error, never a silent fallback to the whole library.
 - `--sweep` selects candidates with a live epubcheck run and reuses each result as
   that book's "before" measurement, so no book is checked twice. `--audit CSV` takes
   the `fatals,errors,warnings,path` file a previous sweep produced instead. A CSV that
@@ -230,15 +231,17 @@ bindery library ~/MyLibrary --id 5071,5072 --sweep --only all --apply --all --in
   replaced, atomically (a temp file in the same directory, then a rename), with the
   file's mode preserved. `metadata.opf`, `cover.jpg`, and `metadata.db` are left for
   Calibre to reconcile.
-- `--backup DIR` mirrors originals there before replacing (`DIR/<book folder>/file.epub`);
-  `--backup-inplace` writes `file.epub.bak` beside each file instead. The first backup
-  of a book is never overwritten. `--backup-keep N` (minimum 2) bounds the rotation to
-  N backup files per book, so repeated applies cannot pile up backup files. The
-  first `.bak` is never deleted.
+- `--backup DIR` mirrors originals there before replacing, one directory per source
+  book (`DIR/<book folder>--<digest>/file.epub`, so two same-named books never share
+  backups); `--backup-inplace` writes `file.epub.bak` beside each file instead. The
+  first backup of a book is never overwritten. `--backup-keep N` (minimum 2) bounds
+  the rotation to N backup files per book, so repeated applies cannot pile up backup
+  files. The first `.bak` is never deleted.
 - `--install-to-calibre` registers the repaired EPUB as the book's format in
   `metadata.db` instead of only replacing the file, so Calibre's stored size stays
   truthful. The book id is resolved from the catalog; a file the catalog does not
-  know is saved in place and the catalog is left alone. This is refused with exit 1
+  know, or a file that only shares the catalogued EPUB's name (a case-variant stray),
+  is saved in place and the catalog is left alone. This is refused with exit 1
   while Calibre is running.
 - `--json FILE` writes a machine-readable report of the whole run, and
   `--manual-list FILE` writes the paths of every book that was not auto-repaired, one

@@ -311,7 +311,11 @@ The rules that bite. Each states the rule and the one reason behind it.
   author original. Later ones rotate `.bak2`, `.bak3`, and so on. `--backup-keep N`
   (minimum 2) bounds the rotation and never deletes the original `.bak`, and a
   book over the cap trims down to it. The copy runs before any rotation move: a
-  failed copy leaves every existing backup in place.
+  failed copy leaves every existing backup in place. Mirrored slots are keyed by
+  the resolved source path (`<book dir>--<digest>`), so two same-named books in
+  different subtrees never share a rotation and a symlinked root keeps the same
+  slots as its real path (issue #59); pre-1.3.1 layout directories are never
+  adopted or deleted.
 
 ### Plugin compatibility (plugin/, scripts/build_plugin.py)
 

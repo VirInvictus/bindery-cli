@@ -49,15 +49,19 @@ below are the contract, and both are unchanged.
 Applied to content documents: every `.xhtml`, `.html`, and `.htm` outside `META-INF/`, and a `.xml` entry only when the manifest declares it XHTML or HTML or its own first 2 KiB carry an `<html` root (a non-HTML `.xml` sidecar is never transformed, and a non-UTF-8 non-content entry is copied byte-for-byte without the `non_utf8_docs_skipped` count, which covers content entries only), in order:
 
 1. **strip_prolog_junk**: remove a BOM or stray characters before the first `<`.
-   Leading *whitespace* counts as junk only when an XML declaration follows it, since
-   a declaration must be the very first thing in the document; before a DOCTYPE or the
-   root element it is legal prolog whitespace and is left in place (stripping it would
-   count a fix on an undamaged document and force the archive rewrite's lossy
-   `decode("utf-8", "replace")` round-trip for no gain). Calibre's inline-CSS
-   wrapper `/*<![CDATA[*/ ... /*]]>*/` is protected as one unit: a bare CDATA span
-   ends inside the closing `/*]]>`, which leaves the trailing `*/` outside the
-   protection map for the prolog strip to amputate, truncating the CSS comment (one
-   CSS-008 "Premature end of file" per wrapped file).
+   The scan is document-scoped: prolog is only ever the bytes before the document's
+   first markup token, where a leading comment or CDATA section counts as a token
+   and is never junk; text after a mid-document comment or CDATA section is body
+   content and is never touched (issue #58). Leading *whitespace* counts as junk only
+   when an XML declaration follows it, since a declaration must be the very first
+   thing in the document; before a DOCTYPE or the root element it is legal prolog
+   whitespace and is left in place (stripping it would count a fix on an undamaged
+   document and force the archive rewrite's lossy `decode("utf-8", "replace")`
+   round-trip for no gain). Calibre's inline-CSS wrapper `/*<![CDATA[*/ ... /*]]>*/`
+   is protected as one unit: a bare CDATA span ends inside the closing `/*]]>`,
+   which leaves the trailing `*/` outside the protection map for the segment-applied
+   transforms to amputate, truncating the CSS comment (one CSS-008 "Premature end of
+   file" per wrapped file).
 2. **drop_duplicate_xmlns**: keep only the first `xmlns="..."` on the root `<html>`.
 3. **escape_bare_amp**: replace a `&` that does not start a valid entity or character
    reference with `&amp;`.
@@ -886,7 +890,15 @@ the improvement-demanding `gate` does not apply.
 ## Library replacement
 
 `bindery library` sweeps a Calibre library tree (`Author/Title (id)/Title - Author.epub`)
-and is a dry run by default: nothing is written without `--apply`.
+and is a dry run by default: nothing is written without `--apply`. `--id IDS` scopes
+the run to comma-separated Calibre book ids (resolved through cquarry's
+`get_format_path`; incompatible with `--audit`). An omitted `--id` is the tree walk;
+an explicitly empty, whitespace-only, or comma-only value is a usage error (exit 1)
+before any candidate is measured, never a fallback to the unscoped sweep. With
+`--install-to-calibre`, a catalog write happens only when the repaired file IS the
+book's catalogued EPUB: two spellings of one file (a symlink, or a case-variant
+name on a case-insensitive volume) install normally, while a case-distinct stray
+gets the ordinary in-place repair and the catalog row stands.
 
 The write contract, on `--apply`:
 
@@ -903,7 +915,15 @@ The write contract, on `--apply`:
 
 Backups are opt-in and are taken before any replacement:
 
-- `--backup DIR` mirrors originals one level deep, `DIR/<book directory>/file.epub`.
+- `--backup DIR` mirrors originals one level deep, keyed by the source file's
+  identity: `DIR/<book directory>--<digest of the resolved source path>/file.epub`.
+  The key is what makes rotation safe: two books whose book directory and filename
+  coincide (same-named books in different subtrees, or a backup directory reused
+  between input roots) own separate rotations, and one file reached through a
+  symlinked library root and by its real path shares one. Backups written by
+  releases before 1.3.1 (`DIR/<book directory>/file.epub`) are left in place, never
+  deleted, but new repairs no longer attach to them; an original that exists only
+  under an old-layout directory must be recovered by hand.
 - `--backup-inplace` writes `file.epub.bak` beside each replaced file.
 - The first backup of a book is the only copy of the author original, so it is never
   overwritten; later backups rotate (`.bak2`, `.bak3`, ...). Each backup is copied to

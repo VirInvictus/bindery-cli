@@ -500,6 +500,11 @@ def _unreadable_reason(e: Exception) -> str:
     return "unreadable"
 
 
+def _has_id_tokens(id_csv: str) -> bool:
+    """An explicit --id value must name at least one book."""
+    return any(part.strip() for part in id_csv.split(","))
+
+
 def _epubs_for_ids(root: Path, id_csv: str) -> list[Path] | None:
     """Resolve comma-separated Calibre book ids to EPUB paths via cquarry's
     get_format_path (the audit --id contract, sweep-shaped). Unresolvable ids
@@ -728,8 +733,21 @@ def run_library(args) -> int:
     if args.sweep and args.audit:
         print("error: --sweep and --audit are mutually exclusive", file=sys.stderr)
         return 1
-    if getattr(args, "id", "") and getattr(args, "audit", None):
+    id_csv = getattr(args, "id", None)
+    if id_csv is not None and getattr(args, "audit", None):
         print("error: --id and --audit are mutually exclusive", file=sys.stderr)
+        return 1
+    if id_csv is not None and not _has_id_tokens(id_csv):
+        # issue #64: --id defaulted to "", so `--id ''` (an unset shell
+        # variable, a generated argument) was indistinguishable from an
+        # omitted --id, and the scoped --apply silently expanded into the
+        # unscoped tree walk. Omission is the sentinel; an explicit value
+        # must name at least one book.
+        print(
+            "error: --id names no book; pass comma-separated Calibre book "
+            "ids, or omit --id for the unscoped tree walk",
+            file=sys.stderr,
+        )
         return 1
     if args.sweep and args.no_validate:
         print(
@@ -816,6 +834,8 @@ def run_library(args) -> int:
         )
 
     if args.id:
+        # Validated above: None (omitted) walks the tree, a token-bearing
+        # value scopes, and an explicit empty value already exited.
         scoped = _epubs_for_ids(root, args.id)
         if scoped is None:
             return 1
@@ -3075,11 +3095,13 @@ def build_parser() -> argparse.ArgumentParser:
     )
     cs.add_argument(
         "--id",
-        default="",
+        default=None,
         metavar="IDS",
         help="comma-separated Calibre book ids to scope the run to "
         "(resolved via cquarry's get_format_path; works without --sweep, "
-        "since ids replace the tree walk; mutually exclusive with --audit)",
+        "since ids replace the tree walk; mutually exclusive with --audit; "
+        "an explicitly empty value is a usage error, omit --id for the "
+        "tree walk)",
     )
     bk = lib.add_argument_group("backups")
     bk.add_argument("--backup", help="directory to mirror backups into before --apply")

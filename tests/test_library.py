@@ -91,10 +91,58 @@ class TestAtomicReplace(unittest.TestCase):
     def test_backup_mirrored_dir(self):
         bdir = self.d / "backups"
         dst = backup_path(self.target, bdir)
-        self.assertEqual(dst, bdir / self.target.parent.name / "book.epub")
+        # The directory keeps the book directory's name and appends the
+        # source path's digest: readable, and unique per source file.
+        self.assertTrue(dst.parent.name.startswith(f"{self.target.parent.name}--"))
+        self.assertEqual(dst.name, "book.epub")
         made = make_backup(self.target, bdir)
         self.assertTrue(made.exists())
         self.assertEqual(made.read_bytes(), b"OLD CONTENT")
+
+    def test_mirrored_rotation_is_source_keyed(self):
+        # issue #59: the old key (immediate parent + basename) gave two
+        # same-named books in different subtrees ONE rotation, so re-backing
+        # either up could delete the other's only original. Each source now
+        # owns its slots; a backup directory reused between input roots is
+        # equally safe (the key is the resolved source path).
+        bdir = self.d / "backups"
+        one = self.d / "incoming" / "Author One" / "Book" / "Book.epub"
+        two = self.d / "incoming" / "Author Two" / "Book" / "Book.epub"
+        one.parent.mkdir(parents=True, exist_ok=True)
+        two.parent.mkdir(parents=True, exist_ok=True)
+        one.write_bytes(b"first-original")
+        two.write_bytes(b"second-original")
+        self.assertNotEqual(
+            backup_path(one, bdir).parent, backup_path(two, bdir).parent
+        )
+        make_backup(one, bdir, keep=2)
+        make_backup(two, bdir, keep=2)
+        one.write_bytes(b"first-repaired")
+        make_backup(one, bdir, keep=2)
+        # three slots across two source-keyed directories: slot 1 of each
+        # source survives, and the rotation only advanced the first book's
+        slots = [p for p in bdir.rglob("*") if p.is_file() and ".part" not in p.name]
+        self.assertEqual(len(slots), 3)
+        originals = {p.read_bytes() for p in slots}
+        self.assertIn(b"first-original", originals)
+        self.assertIn(b"second-original", originals)
+        self.assertIn(b"first-repaired", originals)
+
+    def test_mirrored_rotation_follows_one_file_through_symlinks(self):
+        # resolve() keys the digest, so one file reached through a symlinked
+        # library root and by its real path shares one rotation instead of
+        # splitting it (and a second root's spelling of the same book keeps
+        # the same slots).
+        real_dir = self.d / "real"
+        real_dir.mkdir()
+        real = real_dir / "book.epub"
+        real.write_bytes(b"OLD CONTENT")
+        link_dir = self.d / "link"
+        link_dir.symlink_to(real_dir)
+        self.assertEqual(
+            backup_path(real, self.d / "b"),
+            backup_path(link_dir / "book.epub", self.d / "b"),
+        )
 
     def test_backup_leaves_no_scratch_part_file(self):
         # the copy lands via a .part scratch name + os.replace, so an
@@ -487,6 +535,96 @@ class TestInstallFormat(unittest.TestCase):
         self.assertEqual(stale.read_bytes(), b"REPAIRED")
         self.assertEqual(self._rows(root), [("EPUB", "Title - Author", 10)])
         self.assertIn("does not exist in metadata.db", err.getvalue())
+
+    def test_case_variant_stray_never_touches_the_row(self):
+        # issue #60: the resolver's index keys are lowercased, so a stray EPUB
+        # whose name differs only by case resolved to the catalogued book, and
+        # install_format wrote the stray's size over the catalogued row. On a
+        # case-sensitive filesystem the two files are distinct: the stray gets
+        # the ordinary in-place repair and the catalog row stands.
+        import contextlib
+        import io
+
+        root = make_library(Path(self.tmp.name) / "lib7", dir_id=1)
+        book_dir = root / "Author" / "Title (1)"
+        catalogued = book_dir / "Title - Author.epub"
+        stray = book_dir / "title - author.epub"
+        stray.write_bytes(b"x" * 99)
+        new = root / "repaired.epub"
+        new.write_bytes(b"REPAIRED")
+        self.assertFalse(stray.samefile(catalogued))
+        with contextlib.redirect_stderr(io.StringIO()) as err:
+            install_format(stray, new, CalibreIdResolver(root))
+        self.assertEqual(stray.read_bytes(), b"REPAIRED")
+        self.assertEqual(catalogued.read_bytes(), b"EPUB")
+        self.assertEqual(self._rows(root), [("EPUB", "Title - Author", 10)])
+        self.assertEqual(self._dirtied(root), [])
+        self.assertIn("distinct file", err.getvalue())
+
+    def test_case_variant_stray_through_the_guess_never_touches_the_row(self):
+        # issue #60 through the fallback: _verify_guess's name check was
+        # case-insensitive, so a case-variant stray passed it and the row
+        # took the stray's size. The write-side identity guard below the
+        # guess check is what refuses it now (samefile is the identity test).
+        import contextlib
+        import io
+        import os
+
+        root = make_library(Path(self.tmp.name) / "lib9", dir_id=1)
+        book_dir = root / "Author" / "Title (1)"
+        catalogued = book_dir / "Title - Author.epub"
+        stray = book_dir / "title - author.epub"
+        stray.write_bytes(b"y" * 55)
+        new = root / "repaired.epub"
+        new.write_bytes(b"REPAIRED")
+        env = {k: v for k, v in os.environ.items() if k != "CALIBRE_DBPATH"}
+        env["CALIBRE_DBPATH"] = str(root)
+        with mock.patch.dict(os.environ, env, clear=True):
+            with contextlib.redirect_stderr(io.StringIO()) as err:
+                install_format(stray, new)
+        self.assertEqual(stray.read_bytes(), b"REPAIRED")
+        self.assertEqual(catalogued.read_bytes(), b"EPUB")
+        self.assertEqual(self._rows(root), [("EPUB", "Title - Author", 10)])
+        self.assertEqual(self._dirtied(root), [])
+        self.assertIn("distinct file", err.getvalue())
+
+    def test_same_file_spelling_of_the_real_file_still_installs(self):
+        # A path that names the SAME file (a symlinked book directory, or a
+        # case-variant spelling on a case-insensitive volume) keeps
+        # installing: samefile is the identity test, not the name shape.
+        root = make_library(Path(self.tmp.name) / "lib8", dir_id=1)
+        book_dir = root / "Author" / "Title (1)"
+        catalogued = book_dir / "Title - Author.epub"
+        link_dir = root / "Author" / "link-to-book"
+        link_dir.symlink_to(book_dir, target_is_directory=True)
+        odd = link_dir / "Title - Author.epub"
+        self.assertTrue(odd.samefile(catalogued))
+        new = root / "repaired.epub"
+        new.write_bytes(b"REPAIRED")
+        install_format(odd, new, CalibreIdResolver(root))
+        self.assertEqual(catalogued.read_bytes(), b"REPAIRED")
+
+    def test_file_symlink_target_installs_through_the_catalogued_name(self):
+        # A target that IS a file symlink to the catalogued EPUB: placement
+        # goes through the catalogued path, so the repaired bytes land where
+        # the row points and the symlink survives as a symlink (replacing
+        # through the alias would swap the link for a regular file and leave
+        # the catalogued name holding the old bytes).
+        root = make_library(Path(self.tmp.name) / "lib10", dir_id=1)
+        book_dir = root / "Author" / "Title (1)"
+        catalogued = book_dir / "Title - Author.epub"
+        alias = book_dir / "alias.epub"
+        alias.symlink_to(catalogued)
+        new = root / "repaired.epub"
+        new.write_bytes(b"REPAIRED")
+        install_format(alias, new, CalibreIdResolver(root))
+        self.assertEqual(catalogued.read_bytes(), b"REPAIRED")
+        self.assertTrue(alias.is_symlink())
+        self.assertEqual(alias.read_bytes(), b"REPAIRED")
+        self.assertEqual(self._rows(root), [("EPUB", "Title - Author", 8)])
+        self.assertEqual(self._dirtied(root), [1])
+        self.assertEqual(self._rows(root), [("EPUB", "Title - Author", 8)])
+        self.assertEqual(self._dirtied(root), [1])
 
 
 if __name__ == "__main__":

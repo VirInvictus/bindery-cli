@@ -11,6 +11,7 @@ sync to reconcile. An optional backup is taken first.
 
 from __future__ import annotations
 
+import hashlib
 import os
 import re
 import shutil
@@ -35,18 +36,30 @@ def backup_path(epub: Path, backup_dir: Path | None) -> Path:
     """Where the backup of `epub` should go."""
     if backup_dir is None:
         return epub.with_suffix(epub.suffix + ".bak")
-    # One level of mirroring (book directory name) under backup_dir, enough to
-    # avoid name collisions: backup_dir/<book dir (id)>/file.epub.
-    return backup_dir / epub.parent.name / epub.name
+    # One mirroring level under backup_dir, keyed by the source file's
+    # identity: the resolved book directory keeps the layout readable, the
+    # resolved path digest separates distinct sources that share it. The old
+    # key (the book directory name alone) gave two same-named books in
+    # different subtrees one rotation, so re-backing either up could delete
+    # the other's only original (issue #59); a backup directory reused
+    # between input roots is equally safe now. Everything derives from
+    # resolve(), so a symlinked library root and its real path share one
+    # rotation instead of splitting it.
+    resolved = epub.resolve()
+    digest = hashlib.sha256(str(resolved).encode()).hexdigest()[:12]
+    return backup_dir / f"{resolved.parent.name}--{digest}" / resolved.name
 
 
 def make_backup(epub: Path, backup_dir: Path | None, keep: int | None = None) -> Path:
     """Back `epub` up, never overwriting an earlier backup.
 
-    The first backup of a book is the only copy of the author original, so a
-    second --apply must not clobber it (the 2026-09-08 finding: a second
-    --apply destroyed the only copy). Later backups rotate:
-    book.epub.bak, book.epub.bak2, book.epub.bak3, ...
+    The slots are per source file (backup_path's digest key), so rotation
+    can never mix two books' bytes: the first backup of a book is the only
+    copy of the author original, so a second --apply must not clobber it
+    (the 2026-09-08 finding: a second --apply destroyed the only copy; and
+    issue #59's same-named books in different subtrees, where the shared
+    rotation let one book's re-backup delete the other's original). Later
+    backups rotate: book.epub.bak, book.epub.bak2, book.epub.bak3, ...
 
     `keep` (--backup-keep, opt-in) bounds the rotation: the original `.bak`
     plus keep-1 rotation slots, and a book holding more than that from
@@ -195,6 +208,24 @@ class _UnverifiedBookId(Exception):
     metadata.db: the data row must never be updated from this file."""
 
 
+def _same_catalogued_file(target: Path, catalogued: Path) -> bool:
+    """True when `target` and `catalogued` name the same existing file.
+
+    Case-insensitive name equality is not identity: on a case-sensitive
+    filesystem a case-variant stray passes every name check, and the row
+    update then wrote the stray's size over the catalogued file's (issue #60,
+    the 2026-09-08 stray-size incident's cousin through the resolver's
+    case-folded index). A case-insensitive volume answers True for two
+    spellings of one file, so equivalent spellings keep working. Either path
+    missing answers False; the call sites decide whether that refuses or
+    proceeds (a missing catalogued file keeps the historical behavior).
+    """
+    try:
+        return os.path.samefile(target, catalogued)
+    except OSError:
+        return False
+
+
 def _verify_guess(book, row, target: Path, db_path: Path, book_id: int) -> None:
     """A guessed ``(id)`` directory fragment may only drive a data-row update
     when metadata.db agrees the target IS that book's EPUB: the book row must
@@ -213,6 +244,11 @@ def _verify_guess(book, row, target: Path, db_path: Path, book_id: int) -> None:
             f"{target.name} is not in book {book_id}'s catalogued directory"
         )
     if row is not None and target.name.lower() != (row["name"] + ".epub").lower():
+        # The name check is case-insensitive, so a case-variant stray passes
+        # it; identity is proven with samefile (issue #60).
+        catalogued = Path(db_path).parent / book["path"] / (row["name"] + ".epub")
+        if catalogued.exists() and _same_catalogued_file(target, catalogued):
+            return  # a case-variant spelling of the catalogued file itself
         raise _UnverifiedBookId(
             f"{target.name} is not the catalogued EPUB of book {book_id} "
             f"(data.name is {row['name']})"
@@ -310,7 +346,27 @@ def install_format(
                     f"book {calibre_id} has no row in metadata.db (stale catalog)"
                 )
             if row is not None:
-                atomic_replace(target, new_file)
+                # The resolver's index keys are lowercased, so the id match is
+                # name-shape evidence, not file identity: prove the target IS
+                # the catalogued file before its row is rewritten (issue #60).
+                catalogued = (
+                    Path(db_path).parent / book["path"] / (row["name"] + ".epub")
+                )
+                if catalogued.exists() and not _same_catalogued_file(
+                    target, catalogued
+                ):
+                    raise _UnverifiedBookId(
+                        f"{target.name} is a distinct file from book {calibre_id}'s "
+                        f"catalogued EPUB ({catalogued.name}); the row stands"
+                    )
+                # Identity proven: place through the catalogued path itself. A
+                # target spelled through a file symlink would otherwise have
+                # the symlink replaced by a regular file, leaving the
+                # catalogued name holding the old bytes under a truthful-size
+                # row; through its own name the bytes land where the row
+                # points. A missing catalogued file (broken library) keeps
+                # the historical placement through the target.
+                atomic_replace(catalogued if catalogued.exists() else target, new_file)
                 placed = True
                 # cquarry 1.17's set_format is the sanctioned remove+add;
                 # the explicit two-call batch this used to compose is

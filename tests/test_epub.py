@@ -952,6 +952,39 @@ class TestRepairEpub(unittest.TestCase):
         # the repaired book no longer has the mismatch
         self.assertFalse(ncx_uid_mismatch(self.dst))
 
+    def test_text_after_inline_comment_survives_the_repair(self):
+        # issue #58 end to end: the bare ampersand gives the default pass a
+        # real fatal to clear, and the prolog strip used to amputate the text
+        # after the mid-document comment in the same candidate, which epubcheck
+        # accepted (the closing markup still parses). The repaired chapter must
+        # carry the escaped ampersand AND the full sentence.
+        content = (
+            '<?xml version="1.0"?>'
+            '<html xmlns="http://www.w3.org/1999/xhtml"><head>'
+            "<title>t</title></head><body>"
+            "<p>Before & after <!-- editorial note -->the author's important "
+            "final words.</p></body></html>"
+        )
+        src = Path(self.tmp.name) / "comment.epub"
+        with zipfile.ZipFile(src, "w", zipfile.ZIP_DEFLATED) as z:
+            z.writestr("mimetype", "application/epub+zip")
+            z.writestr(
+                "META-INF/container.xml",
+                '<container><rootfiles><rootfile full-path="OEBPS/content.opf" '
+                'media-type="application/oebps-package+xml"/></rootfiles></container>',
+            )
+            z.writestr("OEBPS/content.opf", OPF)
+            z.writestr("OEBPS/toc.ncx", NCX_BAD)
+            z.writestr("OEBPS/c1.xhtml", content)
+        report = repair_epub(src, self.dst)
+        self.assertIn("escape_bare_amp", report.fixes)
+        self.assertNotIn("strip_prolog_junk", report.fixes)
+        with zipfile.ZipFile(self.dst) as z:
+            c = z.read("OEBPS/c1.xhtml").decode()
+        self.assertIn("&amp;", c)
+        self.assertIn("<!-- editorial note -->", c)
+        self.assertIn("the author's important final words.", c)
+
     def test_opf_located_via_container_xml(self):
         # A stray decoy .opf earlier in archive order must not win over the rootfile
         # declared in META-INF/container.xml: the wrong uid would be synced.

@@ -283,27 +283,44 @@ def escape_bare_amp(s: str) -> tuple[str, int]:
     return _BARE_AMP_RE.subn("&amp;", s)
 
 
-@_outside_protected
+def _first_prolog_markup_index(s: str) -> int | None:
+    """The character index where the document's prolog ends, or None when
+    there is no markup at all.
+
+    The first `<` bounds the prolog whatever it opens: plain markup ends the
+    search, and a comment or CDATA section opener ends it too, because an
+    opener necessarily precedes any `<` inside its body and a document may
+    legally open with a comment. The body itself never anchors the scan, and
+    the opener's index keeps the comment out of the junk that gets stripped.
+    """
+    i = s.find("<")
+    return None if i == -1 else i
+
+
 def strip_prolog_junk(s: str) -> tuple[str, int]:
     """Remove a BOM or stray bytes before the first `<` ("content not allowed in prolog").
+
+    The scan is document-scoped: prolog is only ever the bytes before the
+    document's first markup token, where a leading comment or CDATA section
+    counts as a token and is never junk. An earlier version ran that rule on
+    every outside-protected segment, so the text between a mid-document
+    comment and the next tag was amputated as "prolog" (issue #58), a loss
+    the gate accepted whenever another document's repair let epubcheck pass
+    the book.
 
     Leading whitespace is junk only when an XML declaration follows it (a declaration
     must be the very first thing in the document). Before a DOCTYPE or the root element
     it is legal prolog whitespace and is left alone: counting it as a fix marked the
     document changed, which forced repair_epub's decode("utf-8", "replace") round-trip
-    on a file that had nothing wrong with it. The protected-span wrapper keeps a
-    leading comment's contents out of the search.
+    on a file that had nothing wrong with it.
     """
-    stripped = s.lstrip("﻿ \t\r\n")
-    i = stripped.find("<")
-    if i > 0:
-        stripped = stripped[i:]
-    if stripped == s:
+    i = _first_prolog_markup_index(s)
+    if i is None or i == 0:
         return s, 0
-    removed = s[: len(s) - len(stripped)]
-    if not removed.strip(" \t\r\n") and not stripped.startswith("<?xml"):
+    removed = s[:i]
+    if not removed.strip(" \t\r\n") and not s[i:].startswith("<?xml"):
         return s, 0
-    return stripped, 1
+    return s[i:], 1
 
 
 @_outside_protected
