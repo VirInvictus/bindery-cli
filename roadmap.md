@@ -42,6 +42,12 @@ fixes.
 
 ## Open work
 
+- **Core architecture program** (proposed 2026-12-01 from issue #69): the
+  in-memory `EpubArchive` buffer, a single-source `RepairSpec` registry, the
+  staged `repair_epub` pipeline, the `audit`/`cli` decomposition, the plugin
+  validation dedup, and shared test factories, as one dedicated multi-release
+  program. Every vendored module is pinned byte-identical to the plugin, so each
+  slice ships alone with its drift tests. Not part of a routine issue sweep.
 - **The 2.0 program: the library updater** (planned 2026-11-20; the plan is the next
   section). Status: 2.0-A is partly done. epubcheck 5.4.0 is the default oracle and
   its baseline re-run is complete. Remaining in 2.0-A: the version census as a
