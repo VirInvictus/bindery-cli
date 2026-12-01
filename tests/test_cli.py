@@ -762,6 +762,51 @@ class TestNoChangeMeasuredResiduals(unittest.TestCase):
         unmeasured = {"status": "nochange", "before": None}
         self.assertEqual(_phase1_status(None, unmeasured), "clean")
 
+    def test_audit_csv_counts_are_the_before_measurement(self):
+        # issue #62's second half, found in the v1.3.2 bar-change dry run:
+        # the --audit CSV rows filtered candidates but never reached
+        # process_book, so every candidate re-measured its before live and a
+        # no-change book carried null counts on this door too. The CSV is
+        # the cached measurement now, and the no-change early return needs
+        # no oracle at all.
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td) / "lib"
+            root.mkdir()
+            book = root / "book.epub"
+            original = self._noedit_book(book)
+            csv_path = Path(td) / "census.csv"
+            csv_path.write_text(
+                f"fatals,errors,warnings,path\n0,2,1,{book.resolve()}\n"
+            )
+            out, err = io.StringIO(), io.StringIO()
+            with (
+                mock.patch(
+                    "bindery.cli.run_epubcheck",
+                    side_effect=AssertionError("the no-change path must not oracle"),
+                ),
+                redirect_stdout(out),
+                redirect_stderr(err),
+            ):
+                rc = main(
+                    [
+                        "library",
+                        str(root),
+                        "--audit",
+                        str(csv_path),
+                        "--apply",
+                        "--json",
+                        str(Path(td) / "r.json"),
+                    ]
+                )
+            self.assertEqual(rc, 2)
+            payload = json.loads((Path(td) / "r.json").read_text())
+            rec = payload["books"][0]
+            self.assertEqual(rec["status"], "nochange")
+            self.assertEqual(rec["before"], {"fatals": 0, "errors": 2, "warnings": 1})
+            self.assertEqual(rec["after"], rec["before"])
+            self.assertFalse(rec["applied"])
+            self.assertEqual(book.read_bytes(), original)
+
     def test_clean_sweep_still_exits_zero(self):
         with tempfile.TemporaryDirectory() as td:
             book = Path(td) / "book.epub"

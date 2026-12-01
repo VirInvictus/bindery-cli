@@ -878,6 +878,16 @@ def run_library(args) -> int:
         all_epubs = list(iter_epubs(root))
     audit_hits: list[Path] = []
     checks: dict[Path, CheckResult] = {}
+    if audit:
+        # The CSV's counts are the before measurements on this door, exactly
+        # as --sweep caches its own (issue #62's second half, found in the
+        # bar-change dry run: the audit rows filtered candidates but never
+        # reached process_book, so every candidate re-measured its before
+        # live and a no-change book carried nothing to report). The same
+        # resolved-path key _select matches on.
+        for p, (f, e, w) in audit.items():
+            checks[Path(p)] = CheckResult(f, e, w)
+
     workers = getattr(args, "workers", 1)
     if workers is None:
         workers = 1

@@ -41,13 +41,20 @@ them, but a sweep's throughput and two detectors' honesty were on the line.
   "dimensions unknown" in the fixed-layout width line. The marker scan now
   skips fill runs, stops at EOI/SOS, and skips stuffed bytes; a truncated
   PNG header answers unknown instead of a short-read height.
+- **The `--audit` CSV's counts are the before measurements (#62).** The
+  audit-CSV door filtered candidates with the CSV rows but never handed
+  their counts to the gate, so every candidate re-measured its before live
+  (double oracle work) and a no-change book on that door still carried null
+  counts. Found in this sweep's bar-change dry run over the real library,
+  and the no-change reporting verified against it: 20 residual books
+  surfaced with their census counts on this door.
 - **An out-of-range `--id` warns and skips (#65).** SQLite binds signed
   64-bit integers; Python's `int()` accepts wider decimals, and the
   binding's OverflowError aborted a whole scoped sweep with a traceback.
   The id now follows the same skip-and-warn policy as any other
   unresolvable id, and the rest of a mixed list stays eligible.
 
-Suite: 1129 tests.
+Suite: 1130 tests.
 
 ## v1.3.2 (2026-12-01)
 
