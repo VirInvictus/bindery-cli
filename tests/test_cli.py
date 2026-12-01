@@ -1334,6 +1334,30 @@ class TestLibraryIdScoping(unittest.TestCase):
                 rc = cli.run_library(build_parser().parse_args(argv))
             return rc, out.getvalue(), err.getvalue()
 
+    def test_out_of_range_id_warns_and_skips(self):
+        # issue #65: SQLite binds signed 64-bit integers; Python's int()
+        # accepts wider decimals, and the binding's OverflowError used to
+        # abort the whole scoped sweep with a traceback instead of the
+        # skip-and-warn policy every other bad id gets.
+        with tempfile.TemporaryDirectory() as td:
+            root = self._library(Path(td))
+            err = io.StringIO()
+            with contextlib.redirect_stderr(err):
+                scoped = cli._epubs_for_ids(root, "9223372036854775808")
+        self.assertEqual(scoped, [])
+        self.assertIn("out of range", err.getvalue())
+
+    def test_out_of_range_id_in_a_mixed_list_skips_only_itself(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = self._library(Path(td))
+            err = io.StringIO()
+            with contextlib.redirect_stderr(err):
+                scoped = cli._epubs_for_ids(
+                    root, "9223372036854775808,-9223372036854775809,1"
+                )
+        self.assertEqual(len(scoped), 1)
+        self.assertIn("out of range", err.getvalue())
+
     def test_explicitly_empty_id_is_a_usage_error(self):
         # issue #64: --id defaulted to "", so an explicitly empty value was
         # indistinguishable from an omitted one and the scoped --apply

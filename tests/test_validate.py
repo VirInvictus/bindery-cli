@@ -209,6 +209,36 @@ class FailureModes(unittest.TestCase):
             run_epubcheck(_BOOK, timeout=42)
         self.assertEqual(run.call_args.kwargs["timeout"], 42)
 
+    def test_daemon_timeout_spent_budget_leaves_one_subprocess_attempt(self) -> None:
+        # issue #63: daemon roundtrip (one full budget) + two subprocess
+        # attempts used to cost three budgets on one stuck book. The daemon
+        # timeout counts as the first attempt; the subprocess oracle runs
+        # once, and its timeout is final.
+        with mock.patch("bindery.validate._daemon_pool") as pool:
+            pool.check.return_value = None
+            pool.timed_out = True
+            with mock.patch(
+                "bindery.validate.subprocess.run",
+                side_effect=subprocess.TimeoutExpired(cmd="epubcheck", timeout=1),
+            ) as run:
+                with self.assertRaises(OracleTimeout):
+                    run_epubcheck(_BOOK)
+            self.assertEqual(run.call_count, 1)
+
+    def test_daemon_dead_answer_keeps_both_subprocess_attempts(self) -> None:
+        # a plain daemon dead-answer (start failure, EOF, unparsable) never
+        # spent the book's budget: the subprocess oracle keeps its retry
+        with mock.patch("bindery.validate._daemon_pool") as pool:
+            pool.check.return_value = None
+            pool.timed_out = False
+            with mock.patch(
+                "bindery.validate.subprocess.run",
+                side_effect=subprocess.TimeoutExpired(cmd="epubcheck", timeout=1),
+            ) as run:
+                with self.assertRaises(OracleTimeout):
+                    run_epubcheck(_BOOK)
+            self.assertEqual(run.call_count, 2)
+
 
 class ScaledTimeout(unittest.TestCase):
     """The size- and entry-scaled default budget (issues #15, #24): the
@@ -461,10 +491,31 @@ class DaemonPoolLogic(unittest.TestCase):
             inst._proc = None
             inst.check.return_value = None
             inst.succeeded = False
+            inst.timed_out = False
             pool = _DaemonPool(max_size=1)
             self.assertIsNone(pool.check(_BOOK))
             self.assertTrue(pool._exhausted)
             self.assertIsNone(pool.check(_BOOK))
+
+    def test_first_book_timeout_does_not_exhaust_the_pool(self) -> None:
+        # issue #63: a slow BOOK wedged the first daemon roundtrip; the pool
+        # used to flip _exhausted and cold-subprocess every later book in the
+        # sweep. A timeout names the book, not the toolchain: the pool stays
+        # armed and the next check spawns a fresh warm daemon.
+        with mock.patch("bindery.validate._EpubcheckDaemon") as daemon_cls:
+            inst = daemon_cls.return_value
+            inst.alive.return_value = False  # torn down after the timeout
+            inst._start.return_value = True
+            inst._proc = None
+            inst.check.return_value = None
+            inst.succeeded = False
+            inst.timed_out = True
+            pool = _DaemonPool(max_size=1)
+            self.assertIsNone(pool.check(_BOOK))
+            self.assertFalse(pool._exhausted)
+            self.assertTrue(pool.timed_out)  # run_epubcheck counts the budget
+            self.assertIsNone(pool.check(_BOOK))
+            self.assertEqual(inst._start.call_count, 2)  # a fresh daemon, not a give-up
 
     def test_alive_daemon_returns_to_the_idle_pool(self) -> None:
         with mock.patch("bindery.validate._EpubcheckDaemon") as daemon_cls:

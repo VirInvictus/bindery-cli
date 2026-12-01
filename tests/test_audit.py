@@ -2732,6 +2732,92 @@ class TestImagescan(unittest.TestCase):
         self.assertEqual(audit._image_dimensions(vp8x), (320, 300))
         self.assertEqual(audit._image_dimensions(vp8), (320, 600))
 
+    def test_responsive_viewport_carriers_are_not_fixed_layout(self):
+        # issue #71: the viewport check matched any meta name=viewport, so a
+        # reflowable book whose carrier docs carry the responsive
+        # `width=device-width` markup every HTML5 converter emits read as
+        # FIXED-LAYOUT with a low-res problem line. Responsive markup
+        # declares no layout.
+        meta = '<meta name="viewport" content="width=device-width,initial-scale=1"/>'
+        small_png = (
+            b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x01\xf5"
+            b"\x00\x00\x01\x2c\x08\x06\x00\x00\x00"
+            b"\xff\xff\xff\xffIEND"
+        )
+        carrier = (
+            '<html xmlns="http://www.w3.org/1999/xhtml"><head>' + meta + "</head>"
+            '<body><img src="img.png" alt="p"/></body></html>'
+        )
+        bodies = [carrier, carrier] + [self._text_page() for _ in range(8)]
+        with tempfile.TemporaryDirectory() as tmp:
+            p = self._epub(tmp, bodies, image_bytes=small_png)
+            book = audit.load_book(p)
+        r = audit.analyze_imagescan(book)
+        self.assertFalse(r["fixed_layout"])
+        problem, status, _lines = audit._imagescan_dir(r)
+        self.assertFalse(problem)
+        self.assertEqual(status, "OK")
+
+    def test_one_pixel_viewport_plate_is_not_fixed_layout(self):
+        # the same issue's second shape: a reflowable book with ONE image
+        # plate carrying a real pixel viewport (a converted cover) must not
+        # read as a fixed-layout book
+        meta = '<meta name="viewport" content="width=1200, height=1600"/>'
+        carrier = (
+            '<html xmlns="http://www.w3.org/1999/xhtml"><head>' + meta + "</head>"
+            '<body><img src="img.png" alt="p"/></body></html>'
+        )
+        bodies = [carrier] + [self._text_page() for _ in range(19)]
+        with tempfile.TemporaryDirectory() as tmp:
+            p = self._epub(tmp, bodies)
+            book = audit.load_book(p)
+        r = audit.analyze_imagescan(book)
+        self.assertFalse(r["fixed_layout"])
+
+    def test_pixel_viewport_carrier_dominance_is_fixed_layout(self):
+        # the legitimate spelling: a book whose carrier-dominated spine
+        # declares pixel viewports on every carrier page IS fixed layout,
+        # and stays advisory with the width line
+        meta = '<meta name="viewport" content="width=1200, height=1600"/>'
+        carrier = (
+            '<html xmlns="http://www.w3.org/1999/xhtml"><head>' + meta + "</head>"
+            '<body><img src="img.png" alt="p"/></body></html>'
+        )
+        bodies = [carrier for _ in range(8)] + [self._text_page()]
+        with tempfile.TemporaryDirectory() as tmp:
+            p = self._epub(tmp, bodies)
+            book = audit.load_book(p)
+        r = audit.analyze_imagescan(book)
+        self.assertTrue(r["fixed_layout"])
+        problem, status, lines = audit._imagescan_dir(r)
+        self.assertFalse(problem)
+        self.assertEqual(status, "FIXED-LAYOUT")
+
+    def test_jpeg_fill_bytes_before_a_marker(self):
+        # issue #61: legal 0xFF fill bytes before a marker (ITU-T T.81
+        # B.1.1.2) used to be read as the marker itself, misinterpreting the
+        # real segment length and leaping past the SOF header
+        base = b"\x00\x11\x08\x04\x00\x03\x00\x03\x01\x22\x00\x02\x11\x01\x03\x11\x01"
+        self.assertEqual(
+            audit._image_dimensions(b"\xff\xd8\xff\xc0" + base), (768, 1024)
+        )
+        self.assertEqual(
+            audit._image_dimensions(b"\xff\xd8\xff\xff\xc0" + base), (768, 1024)
+        )
+        self.assertEqual(
+            audit._image_dimensions(
+                b"\xff\xd8\xff\xe0\x00\x04\x00\x00\xff\xff\xc0" + base
+            ),
+            (768, 1024),
+        )
+
+    def test_truncated_png_header_is_none(self):
+        # the IHDR branch used to read a short-read height off a truncated
+        # header instead of answering None
+        self.assertIsNone(
+            audit._image_dimensions(b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00")
+        )
+
     def test_text_book_reads_ok(self):
         bodies = [self._text_page() for _ in range(9)]
         with tempfile.TemporaryDirectory() as tmp:

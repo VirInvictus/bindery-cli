@@ -241,6 +241,12 @@ class _EpubcheckDaemon:
         self._lock = threading.Lock()
         self._failed = False
         self.succeeded = False
+        # Set when this daemon's own roundtrip timed out: a slow BOOK, not a
+        # broken toolchain. The pool reads it to leave itself armed (issue
+        # #63: one huge first book used to disable warm daemons for the rest
+        # of the sweep), and run_epubcheck reads it to count the daemon's
+        # spent budget as the first attempt.
+        self.timed_out = False
         self.workdir = None
 
     def _start(self):
@@ -314,11 +320,21 @@ class _EpubcheckDaemon:
                 f, e, w = map(int, res.split(","))
                 self.succeeded = True
                 return CheckResult(f, e, w)
+            except TimeoutError:
+                # One slow BOOK wedged the roundtrip: tear this JVM down
+                # (its pipe state is unknown) and say so, but the toolchain
+                # itself is fine -- the pool re-arms and the next book gets
+                # a fresh warm daemon (issue #63; a first-book timeout used
+                # to exhaust the pool for the whole sweep).
+                self.stop()
+                self.timed_out = True
+                self._failed = True
+                return None
             except Exception:
-                # Wedged or dead (timeout included): tear down and mark it
-                # final rather than failing (or respawning) for the life of
-                # the process. The caller falls back to the subprocess
-                # oracle, which is slower but never wrong.
+                # Wedged or dead: tear down and mark it final rather than
+                # failing (or respawning) for the life of the process. The
+                # caller falls back to the subprocess oracle, which is
+                # slower but never wrong.
                 self.stop()
                 self._failed = True
                 return None
@@ -389,7 +405,14 @@ class _DaemonPool:
         self._max = max(0, max_size)
         self._exhausted = False
 
+    # Set for the check call that consumed a daemon timeout, so
+    # run_epubcheck counts the daemon's spent budget as the first attempt
+    # (issue #63: a daemon timeout plus two full subprocess attempts used to
+    # cost three budgets on one stuck book).
+    timed_out = False
+
     def check(self, path: Path, timeout: int = 300) -> CheckResult | None:
+        self.timed_out = False
         if self._exhausted:
             return None
         daemon = self._checkout()
@@ -398,16 +421,18 @@ class _DaemonPool:
         try:
             return daemon.check(path, timeout)
         finally:
+            self.timed_out = bool(getattr(daemon, "timed_out", False))
             if daemon.alive():
                 self._idle.put(daemon)
             else:
                 with self._lock:
                     self._live -= 1
-                    # A daemon that died without ever answering means the
-                    # toolchain itself is broken (javac/java skew, missing
-                    # jar): stop trying, so the sweep degrades to pure
-                    # subprocess checks instead of respawning a JVM per book.
-                    if not daemon.succeeded:
+                    # A daemon that died without ever answering -- and not
+                    # through this book's own timeout -- means the toolchain
+                    # itself is broken (javac/java skew, missing jar): stop
+                    # trying, so the sweep degrades to pure subprocess checks
+                    # instead of respawning a JVM per book.
+                    if not daemon.succeeded and not daemon.timed_out:
                         self._exhausted = True
 
     def _checkout(self) -> _EpubcheckDaemon | None:
@@ -474,8 +499,14 @@ def run_epubcheck(path: Path, timeout: int | None = None) -> CheckResult | None:
     res = _daemon_pool.check(path, timeout)
     if res is not None:
         return res
-    timed_out = False
-    for _attempt in (1, 2):
+    # A daemon timeout has already spent one full budget on this book, so it
+    # counts as the first attempt: the subprocess oracle gets one try, and a
+    # second subprocess timeout raises OracleTimeout (issue #63; the old flow
+    # spent daemon + two subprocess attempts, three budgets on one stuck
+    # book). Any other daemon dead-answer leaves both subprocess attempts.
+    timed_out = _daemon_pool.timed_out
+    attempts: tuple[int, ...] = (1,) if timed_out else (1, 2)
+    for _attempt in attempts:
         try:
             out = subprocess.run(
                 ["epubcheck", str(path), "--json", "-"],

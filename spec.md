@@ -903,7 +903,10 @@ and is a dry run by default: nothing is written without `--apply`. `--id IDS` sc
 the run to comma-separated Calibre book ids (resolved through cquarry's
 `get_format_path`; incompatible with `--audit`). An omitted `--id` is the tree walk;
 an explicitly empty, whitespace-only, or comma-only value is a usage error (exit 1)
-before any candidate is measured, never a fallback to the unscoped sweep. With
+before any candidate is measured, never a fallback to the unscoped sweep, and an
+id outside SQLite's signed 64-bit range follows the same skip-and-warn policy as
+any other unresolvable id (issue #65: the binding's OverflowError used to abort
+the sweep with a traceback). With
 `--install-to-calibre`, a catalog write happens only when the repaired file IS the
 book's catalogued EPUB: two spellings of one file (a symlink, or a case-variant
 name on a case-insensitive volume) install normally, while a case-distinct stray
@@ -988,7 +991,7 @@ Two doors write through `metadata.db` and are lock-class: REFUSED with exit 1 wh
 EPUB body text for flaws epubcheck cannot see: non-English script blocks, baked-in page-number
 layers (sliding-window density heuristics), empty or thin books, systemic OCR damage, and
 single oversized content documents (one spine doc at or above 300k characters: readers refuse
-to render them even though the book totals normally), page-scan and fixed-layout books (the `imagescan` analyzer: the fraction of spine documents that are full-page image carriers, declared fixed-layout packaging (`rendition:layout` pre-paginated or a viewport meta), and the median page-image width parsed from image headers; a spine that is at least 60% image carriers over at least 8 documents is flagged IMAGE-PAGE BOOK, a declared fixed layout stays advisory with the width as the quality line, and a width under 800px flags), damaged archives (every archive entry
+to render them even though the book totals normally), page-scan and fixed-layout books (the `imagescan` analyzer: the fraction of spine documents that are full-page image carriers, declared fixed-layout packaging (`rendition:layout` pre-paginated, or pixel-dimensioned viewport metas on a majority of the carriers when the carriers dominate the spine; a responsive `width=device-width` meta declares no layout, and one pixel-viewport plate in a reflowable book is neither fixed layout nor page scan), and the median page-image width parsed from image headers, where JPEG markers may carry any number of legal 0xFF fill bytes before them (ITU-T T.81 B.1.1.2) and a truncated PNG header answers unknown; a spine that is at least 60% image carriers over at least 8 documents is flagged IMAGE-PAGE BOOK, a declared fixed layout stays advisory with the width as the quality line, and a width under 800px flags), damaged archives (every archive entry
 is fully read for CRC + decompression, reporting CORRUPT rather than EMPTY; an entry above
 32 MiB is refused before decompression and reported by the same archive verdict), and spine integrity
 issues. Manifest/NCX references to absent files are classified as either `convention` (ToC is bloated but

@@ -217,9 +217,13 @@ The rules that bite. Each states the rule and the one reason behind it.
   one of those fixes fired, every fix in the candidate is judged by the no-worse bar.
 - `oracle_timeout_for` scales the budget on decimal MB and on archive entry count:
   a 300 s base, plus 60 s per started 10 MB above 10 MB, plus 60 s per started 500
-  entries above 1,000, capped at 1,800 s. One subprocess retry follows a timeout.
-  Only a double timeout raises `OracleTimeout`, which reads `(epubcheck timeout)` and
-  keeps the book a candidate.
+  entries above 1,000, capped at 1,800 s. One subprocess retry follows a timeout;
+  a daemon roundtrip that timed out counts as the first attempt, so the subprocess
+  oracle gets one try (issue #63: daemon + two subprocess attempts cost three
+  budgets on one stuck book). Only a double timeout raises `OracleTimeout`, which
+  reads `(epubcheck timeout)` and keeps the book a candidate. A daemon timeout
+  tears down its JVM but never exhausts the pool: a slow book is not a broken
+  toolchain, and the next book gets a fresh warm daemon.
 
 ### Archive writing (epub.py)
 

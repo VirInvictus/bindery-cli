@@ -348,7 +348,7 @@ def _image_dimensions(head: bytes) -> tuple[int, int] | None:
     GIF screen descriptor, or the first JPEG SOF frame marker within the
     bounded head. Header-only parsing; a format or marker beyond the head
     stays unknown rather than guessed."""
-    if head[:8] == b"\x89PNG\r\n\x1a\n" and head[12:16] == b"IHDR":
+    if head[:8] == b"\x89PNG\r\n\x1a\n" and head[12:16] == b"IHDR" and len(head) >= 24:
         w = int.from_bytes(head[16:20], "big")
         h = int.from_bytes(head[20:24], "big")
         return (w, h) if w and h else None
@@ -359,22 +359,36 @@ def _image_dimensions(head: bytes) -> tuple[int, int] | None:
     if head[:2] == b"\xff\xd8":
         i = 2
         n = len(head)
-        while i + 9 < n:
+        while i < n:
             if head[i] != 0xFF:
                 i += 1
                 continue
-            marker = head[i + 1]
-            if marker in (0xD8, 0x01) or 0xD0 <= marker <= 0xD7:
-                i += 2
-                continue
-            if 0xC0 <= marker <= 0xCF and marker not in (0xC4, 0xC8, 0xCC):
-                h = int.from_bytes(head[i + 5 : i + 7], "big")
-                w = int.from_bytes(head[i + 7 : i + 9], "big")
-                return (w, h) if w and h else None
-            seg_len = int.from_bytes(head[i + 2 : i + 4], "big")
+            # ITU-T T.81 B.1.1.2: any number of 0xFF fill bytes may precede
+            # a marker, and the marker is the first non-fill byte. Reading
+            # the second fill as the marker misread the real segment length
+            # and leapt past the SOF header (issue #61).
+            while i < n and head[i] == 0xFF:
+                i += 1
+            if i >= n:
+                break
+            marker = head[i]
+            i += 1
+            if marker == 0x00 or marker in (0xD8, 0x01) or 0xD0 <= marker <= 0xD7:
+                continue  # a stuffed byte, SOI, TEM, or an RST marker
+            if marker in (0xD9, 0xDA):
+                break  # EOI, or SOS: entropy-coded data follows
+            if i + 2 > n:
+                break
+            seg_len = int.from_bytes(head[i : i + 2], "big")
             if seg_len < 2:
                 return None
-            i += 2 + seg_len
+            if 0xC0 <= marker <= 0xCF and marker not in (0xC4, 0xC8, 0xCC):
+                if i + 7 > n:
+                    return None
+                h = int.from_bytes(head[i + 3 : i + 5], "big")
+                w = int.from_bytes(head[i + 5 : i + 7], "big")
+                return (w, h) if w and h else None
+            i += seg_len
     if head[:4] == b"RIFF" and head[8:12] == b"WEBP" and len(head) >= 30:
         chunk = head[12:16]
         if chunk == b"VP8X":
@@ -1538,6 +1552,35 @@ _IMAGE_CARRIER_MIN_SPINE = 8
 _LOW_RES_WIDTH = 800
 
 
+_META_TAG_RE = re.compile(r"<meta\b[^>]*>", re.IGNORECASE)
+_META_NAME_VIEWPORT_RE = re.compile(
+    r"(?<![\w:.-])name\s*=\s*[\"\']viewport[\"\']", re.IGNORECASE
+)
+_META_CONTENT_RE = re.compile(
+    r"(?<![\w:.-])content\s*=\s*([\"\'])(.*?)\1", re.IGNORECASE
+)
+
+
+def _meta_declares_pixel_viewport(tag: str) -> bool:
+    """A `<meta name=viewport>` whose content declares explicit pixel
+    dimensions is the fixed-layout signal (issue #71): EPUB's fixed-layout
+    viewport spell is `content="width=1200, height=1600"`, while the
+    responsive `content="width=device-width,initial-scale=1"` every
+    reflowable HTML5 book cargo-cults is not a layout declaration. The name
+    and content attributes are checked independently of their order (the
+    prefixed-meta rev-order lesson)."""
+    m = _META_CONTENT_RE.search(tag)
+    if m is None:
+        return False
+    value = m.group(2)
+    if re.search(r"width\s*=\s*device-width", value, re.IGNORECASE):
+        return False
+    return bool(
+        re.search(r"(?<![\w-])width\s*=\s*\d+", value, re.IGNORECASE)
+        and re.search(r"(?<![\w-])height\s*=\s*\d+", value, re.IGNORECASE)
+    )
+
+
 def analyze_imagescan(book: Book) -> dict:
     """The page-scan detector (issue #43): what fraction of the spine is
     full-page image carriers (an <img>/<svg:image> carrying near-no text),
@@ -1547,8 +1590,8 @@ def analyze_imagescan(book: Book) -> dict:
     the text battery on thin OCR; this names the shape before import."""
     spine_docs = len(book.spine)
     carriers = 0
+    pixel_viewports = 0
     widths: list[int] = []
-    viewport = False
     for doc in book.spine:
         html_text = book.docs.get(doc, "")
         if not html_text:
@@ -1559,12 +1602,18 @@ def analyze_imagescan(book: Book) -> dict:
             continue
         carriers += 1
         # the viewport meta names the page's own layout: it is a
-        # fixed-layout signal only on the carrier docs themselves (a
-        # reflowable page-scan can cargo-cult one meta in a single doc)
-        if re.search(
-            r'<meta[^>]+name\s*=\s*["\']viewport["\']', html_text, re.IGNORECASE
-        ):
-            viewport = True
+        # fixed-layout signal only on the carrier docs themselves, only
+        # when it declares pixel dimensions (issue #71: a responsive
+        # `width=device-width` meta is reflowable markup), and only when a
+        # majority of the carriers declare it (one pixel-viewport cover
+        # plate in a reflowable book is not a fixed-layout declaration)
+        for meta_m in _META_TAG_RE.finditer(html_text):
+            tag = meta_m.group(0)
+            if _META_NAME_VIEWPORT_RE.search(tag) and _meta_declares_pixel_viewport(
+                tag
+            ):
+                pixel_viewports += 1
+                break
         doc_dir = os.path.dirname(doc)
         img_its = re.finditer(
             r"<img\b[^>]*(?<![\w:.-])src\s*=\s*([\"'])(.*?)\1",
@@ -1594,11 +1643,20 @@ def analyze_imagescan(book: Book) -> dict:
     if widths:
         ws = sorted(widths)
         median_w = ws[len(ws) // 2]
+    # The viewport spelling elevates only when the carriers dominate the
+    # spine (the same dominance the IMAGE-PAGE flag demands) AND a majority
+    # of them declare pixel dimensions: one pixel-viewport cover plate in a
+    # reflowable book is neither a fixed layout nor a page scan (issue #71).
+    viewport_majority = (
+        carriers > 0
+        and pixel_viewports * 2 >= carriers
+        and fraction >= _IMAGE_CARRIER_FRACTION
+    )
     return {
         "spine_docs": spine_docs,
         "carriers": carriers,
         "carrier_frac": fraction,
-        "fixed_layout": viewport or _declared_pre_paginated(book),
+        "fixed_layout": viewport_majority or _declared_pre_paginated(book),
         "median_width": median_w,
     }
 

@@ -555,6 +555,16 @@ def _epubs_for_ids(root: Path, id_csv: str) -> list[Path] | None:
                     f"warning: --id {raw!r} is not a number; skipped", file=sys.stderr
                 )
                 continue
+            # SQLite binds signed 64-bit integers; Python's int() accepts
+            # wider decimals, and the binding's OverflowError used to abort
+            # the whole scoped sweep with a traceback (issue #65). The same
+            # skip-and-warn policy as any other unresolvable id applies.
+            if not -(2**63) <= bid < 2**63:
+                print(
+                    f"warning: --id {raw!r} is out of range; skipped",
+                    file=sys.stderr,
+                )
+                continue
             if bid in seen:
                 continue
             seen.add(bid)

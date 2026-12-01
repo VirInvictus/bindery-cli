@@ -226,6 +226,30 @@ class TestRemoval(unittest.TestCase):
         self.assertIn("Body.", cleaned)
         parse(cleaned)
 
+    def test_anchorless_stamp_after_length_shifting_unicode(self):
+        # issue #63: the anchorless sweep searched `html.lower()`, whose case
+        # folding can change the length (Turkish '\u0130'.lower() is two code
+        # points), shifting every later offset so the wrapper span sliced the
+        # wrong text and the stamp survived.
+        body = "<p>\u0130stanbul is a great city.</p>\n<p>OceanofPDF.com</p>"
+        cleaned, n, refused = self._clean(body)
+        self.assertEqual(n, 1)
+        self.assertNotIn("OceanofPDF", cleaned)
+        self.assertIn("\u0130stanbul is a great city.", cleaned)
+        parse(cleaned)
+
+    def test_two_anchorless_stamps_remove_in_one_pass(self):
+        # the same fix's splice shape: both stamps must go in one sweep,
+        # and the prose between them survives
+        body = (
+            "<p>OceanofPDF.com</p>\n<p>middle prose stays.</p>\n<p>OceanofPDF.com</p>"
+        )
+        cleaned, n, refused = self._clean(body)
+        self.assertEqual(n, 2)
+        self.assertNotIn("OceanofPDF", cleaned)
+        self.assertIn("middle prose stays.", cleaned)
+        parse(cleaned)
+
     def test_anchorless_text_paragraph_removed(self):
         cleaned, n, refused = self._clean(ABC_AMBER_TEXT)
         self.assertEqual(n, 1)  # one wrapper, even though the stamp repeats inside

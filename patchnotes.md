@@ -1,5 +1,54 @@
 # bindery-cli Patch Notes
 
+## v1.3.3 (2026-12-01)
+
+### The oracle budget survives a slow book, and the detectors read the real formats
+
+Four robustness fixes from the 2026-12-01 issue sweep: no data loss in any of
+them, but a sweep's throughput and two detectors' honesty were on the line.
+
+- **A daemon timeout no longer disables the warm pool for the rest of the
+  sweep (#63).** A per-book roundtrip timeout tore its JVM down and marked
+  the pool exhausted, so one huge first book on a multi-thousand-book sweep
+  paid cold-subprocess startup for every book after it, and the stuck book's
+  budget was spent three times over (the daemon's roundtrip plus two full
+  subprocess attempts). A timeout now names the book, not the toolchain: the
+  pool re-arms and the next book gets a fresh warm daemon, and the daemon's
+  spent budget counts as the first attempt, so the subprocess oracle runs
+  once and a double timeout still raises the named `OracleTimeout`.
+- **The anchorless watermark sweep reads the document, not its lowercase
+  (#63).** The text-signature search ran over `html.lower()`, whose case
+  folding can change the length (Turkish `'İ'.lower()` is two code points),
+  shifting every later offset and slicing the wrong span, so a stamp after
+  one such character survived every repair. The search runs on the document
+  itself with a case-insensitive pattern, matching left to right and
+  splicing right to left like the anchored sweep, which also retires the
+  restart-from-zero rescan per removal.
+- **`imagescan` reads what a viewport actually declares (#71).** Any
+  `<meta name="viewport">` on an image carrier counted as fixed-layout
+  packaging, so a reflowable book whose pages carry the responsive
+  `width=device-width` markup every HTML5 converter emits read as a
+  FIXED-LAYOUT book with a low-resolution problem line. The meta must now
+  declare explicit pixel dimensions, and the viewport spelling elevates
+  only when the carriers dominate the spine and a majority of them declare
+  it: one pixel-viewport cover plate in a reflowable book is neither a
+  fixed layout nor a page scan. The OPF's `rendition:layout` declaration
+  works exactly as before.
+- **JPEG fill bytes and truncated PNG headers (#61).** The dimension
+  parser read the first `0xFF` fill byte as the marker itself (legal before
+  any marker per ITU-T T.81 B.1.1.2), misread the real segment length, and
+  leapt past the SOF header, so encoders that pad markers answered
+  "dimensions unknown" in the fixed-layout width line. The marker scan now
+  skips fill runs, stops at EOI/SOS, and skips stuffed bytes; a truncated
+  PNG header answers unknown instead of a short-read height.
+- **An out-of-range `--id` warns and skips (#65).** SQLite binds signed
+  64-bit integers; Python's `int()` accepts wider decimals, and the
+  binding's OverflowError aborted a whole scoped sweep with a traceback.
+  The id now follows the same skip-and-warn policy as any other
+  unresolvable id, and the rest of a mixed list stays eligible.
+
+Suite: 1129 tests.
+
 ## v1.3.2 (2026-12-01)
 
 ### The sweep reports what it measured, and the acceptance bars hold their order

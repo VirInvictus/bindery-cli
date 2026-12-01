@@ -264,18 +264,28 @@ def _strip_text(html: str, wm: Watermark) -> tuple[str, int]:
     """Remove anchorless (plain-text) occurrences of `wm`. Finds the stamp by its
     text signature and deletes the outermost wrapper whose whole text is the
     watermark; an occurrence with no such wrapper (the URL sits in real prose) is
-    left untouched."""
-    count = 0
+    left untouched.
+
+    The signature is searched on `html` itself with a case-insensitive pattern:
+    an earlier version searched `html.lower()`, whose case folding can change
+    the length (Turkish `'\u0130'.lower()` is two code points), shifting every
+    later offset and slicing the wrong span (issue #63). Matches are decided
+    left to right and deletions applied right to left afterwards, the same
+    shape as `_strip_anchored`, which also retires the restart-from-zero
+    rescan this loop used to pay per removal."""
+    pattern = re.compile(re.escape(wm.text_sig), re.IGNORECASE)
+    actions: list[tuple[int, int]] = []
     pos = 0
-    while (i := html.lower().find(wm.text_sig, pos)) != -1:
-        span = _pure_wrapper_span(html, i, i + len(wm.text_sig), wm)
-        if span is None:
-            pos = i + len(wm.text_sig)  # not a pure watermark wrapper; skip it
-            continue
-        html = html[: span[0]] + html[span[1] :]
-        count += 1
-        pos = 0
-    return html, count
+    while (m := pattern.search(html, pos)) is not None:
+        span = _pure_wrapper_span(html, m.start(), m.end(), wm)
+        if span is not None:
+            actions.append(span)
+            pos = span[1]
+        else:
+            pos = m.end()  # not a pure watermark wrapper; skip it
+    for start, end in reversed(actions):
+        html = html[:start] + html[end:]
+    return html, len(actions)
 
 
 def strip_watermark_html(html: str) -> tuple[str, int, int]:
