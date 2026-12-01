@@ -67,7 +67,7 @@ conversions) trip over. Nothing else changes without an explicit flag:
 
 ### Opt-in repairs
 
-The remaining 45 fixes are opt-in: off until their flag is passed, or all at once via
+The remaining 46 fixes are opt-in: off until their flag is passed, or all at once via
 `--all`. They go further than well-formedness (altering structure or adding minimal
 content), so they never run by default. They group the way the CLI help groups them:
 
@@ -80,9 +80,10 @@ content), so they never run by default. They group the way the CLI help groups t
 - **Structural repairs: references and resources** (11): the prune, declare, and
   encode family, from `--prune-missing-resources` and `--encode-url-spaces` to
   `--strip-dead-font-faces` and the `--prune-dead-spine` shell repair.
-- **Structural repairs: package wiring** (11): `--fix-container` (the gateway
+- **Structural repairs: package wiring** (12): `--fix-container` (the gateway
   defect), `--fix-media-types`, `--declare-missing-items`, `--fix-cover`,
-  `--fix-unique-identifier`, and the OPF version, doctype, and guide family.
+  `--fix-unique-identifier`, the OPF version, doctype, and guide family, and
+  `--fix-opf-scheme` (the EPUB 2 identifier attribute on an EPUB 3 package).
 - **Lossy strips** (4), which stand apart because they delete converter-injected
   content rather than correct XML:
 
@@ -279,6 +280,9 @@ bindery audit contamination ~/MyLibrary
 
 # Detect shell books: a manifest that names mostly files the archive never carried
 bindery audit shell ~/MyLibrary
+
+# Detect page-scan and fixed-layout books: a spine of full-page images
+bindery audit imagescan ~/MyLibrary
 
 # Run every audit and report to the console
 bindery audit all ~/MyLibrary

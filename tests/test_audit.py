@@ -2595,3 +2595,117 @@ class TestLibraryModeUnreadableAndShell(unittest.TestCase):
         problem, status, _lines = audit._corrupt_verdict(r)
         self.assertTrue(problem)
         self.assertEqual(status, "CORRUPT")
+
+
+class TestImagescan(unittest.TestCase):
+    """Issue #43: the page-scan detector. A spine dominated by full-page
+    image carriers is flagged; a declared fixed layout stays advisory with
+    the median page-image width as the quality line; dimensions come from
+    bounded header parses, never full decodes."""
+
+    CONTAINER = TestEmptyTextScan.CONTAINER
+    OPF = TestEmptyTextScan.OPF
+
+    PNG = (
+        b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x03\x20"
+        b"\x00\x00\x02\x58\x08\x06\x00\x00\x00"
+        b"\xff\xff\xff\xffIEND"
+    )
+    JPEG = (
+        b"\xff\xd8\xff\xe0\x00\x10JFIF\x00\x01\x01\x00\x00\x01\x00\x01\x00\x00"
+        b"\xff\xc0\x00\x11\x08\x02\x58\x03\x20\x03\x01\x11\x00\x02\x11\x01\x03"
+        b"\x11\x01\xff\xd9"
+    )
+
+    def _opf(self, count, opf_extra=""):
+        items = "".join(
+            f'<item id="p{i}" href="p{i}.xhtml" media-type="application/xhtml+xml"/>'
+            for i in range(count)
+        )
+        return (
+            '<package xmlns="http://www.idpf.org/2007/opf">'
+            "<metadata>" + opf_extra + "</metadata>"
+            "<manifest>" + items + "</manifest>"
+            "<spine>"
+            + "".join(f'<itemref idref="p{i}"/>' for i in range(count))
+            + "</spine></package>"
+        )
+
+    def _epub(self, tmp, bodies, image_bytes=PNG, opf_extra=""):
+        import zipfile as zf
+
+        p = pathlib.Path(tmp) / "t.epub"
+        with zf.ZipFile(p, "w") as z:
+            z.writestr("mimetype", "application/epub+zip")
+            z.writestr("META-INF/container.xml", self.CONTAINER)
+            z.writestr("content.opf", self._opf(len(bodies), opf_extra))
+            for i, body in enumerate(bodies):
+                z.writestr(f"p{i}.xhtml", body)
+            z.writestr("img.png", image_bytes)
+        return p
+
+    def _carrier(self):
+        return (
+            '<html xmlns="http://www.w3.org/1999/xhtml"><body>'
+            '<img src="img.png" alt="page"/></body></html>'
+        )
+
+    def _text_page(self):
+        return (
+            '<html xmlns="http://www.w3.org/1999/xhtml"><body><p>'
+            + (
+                "the quick brown fox jumped over the lazy dog and kept running "
+                "for many miles across the wide green fields under a bright sky. " * 4
+            )
+            + "</p></body></html>"
+        )
+
+    def test_dimensions_parse_from_headers(self):
+        self.assertEqual(audit._image_dimensions(self.PNG), (800, 600))
+        self.assertEqual(audit._image_dimensions(self.JPEG), (800, 600))
+        self.assertIsNone(audit._image_dimensions(b"not an image"))
+
+    def test_load_book_carries_image_dims(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            p = self._epub(tmp, [self._text_page()])
+            book = audit.load_book(p)
+        self.assertEqual(book.image_dims.get("img.png"), (800, 600))
+
+    def test_page_scan_spine_is_flagged(self):
+        bodies = [self._carrier() for _ in range(8)] + [self._text_page()]
+        with tempfile.TemporaryDirectory() as tmp:
+            p = self._epub(tmp, bodies)
+            book = audit.load_book(p)
+        r = audit.analyze_imagescan(book)
+        self.assertEqual(r["carriers"], 8)
+        self.assertEqual(r["spine_docs"], 9)
+        problem, status, lines = audit._imagescan_dir(r)
+        self.assertTrue(problem)
+        self.assertEqual(status, "IMAGE-PAGE BOOK")
+        self.assertEqual(r["median_width"], 800)
+
+    def test_declared_fixed_layout_stays_advisory(self):
+        # even a full-carrier spine stays advisory when the package declares
+        # the fixed layout: the format is legitimate, the median width is
+        # the quality line
+        bodies = [self._carrier() for _ in range(9)]
+        meta = '<meta property="rendition:layout">pre-paginated</meta>'
+        with tempfile.TemporaryDirectory() as tmp:
+            p = self._epub(tmp, bodies, opf_extra=meta)
+            book = audit.load_book(p)
+        r = audit.analyze_imagescan(book)
+        self.assertTrue(r["fixed_layout"])
+        problem, status, lines = audit._imagescan_dir(r)
+        self.assertFalse(problem)
+        self.assertEqual(status, "FIXED-LAYOUT")
+        self.assertTrue(any("800px" in ln for ln in lines))
+
+    def test_text_book_reads_ok(self):
+        bodies = [self._text_page() for _ in range(9)]
+        with tempfile.TemporaryDirectory() as tmp:
+            p = self._epub(tmp, bodies)
+            book = audit.load_book(p)
+        r = audit.analyze_imagescan(book)
+        problem, status, _lines = audit._imagescan_dir(r)
+        self.assertFalse(problem)
+        self.assertEqual(status, "OK")

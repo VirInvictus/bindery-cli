@@ -19,7 +19,7 @@ it does not attempt to fix arbitrary schema (RSC-005) violations, which are usua
 harmless to readers and not safely mechanizable.
 
 The deliberate exceptions to "semantics-preserving" come in opt-in groups. The
-thirty-five **structural repairs** (`--fix-empty-body`, `--fix-missing-title`,
+thirty-six **structural repairs** (`--fix-opf-scheme`,`--fix-empty-body`, `--fix-missing-title`,
 `--fix-id-colons`, `--fix-page-map`, `--strip-epub3-attrs`, `--downgrade-epub3-tags`,
 `--unwrap-block-in-inline`, `--strip-invalid-value`, `--unwrap-illegal-tags`,
 `--prune-missing-resources`, `--declare-missing-items`, `--strip-broken-anchors`,
@@ -189,7 +189,7 @@ applies.
 
 ### Opt-in: structural repairs
 
-Thirty-five repairs go past well-formedness and therefore require their own flag; none is ever
+Thirty-six repairs go past well-formedness and therefore require their own flag; none is ever
 part of the default pipeline:
 
 - **`--fix-empty-body`**: `<p>&#160;</p>` inside a strictly empty `<body></body>` ("body
@@ -243,6 +243,12 @@ part of the default pipeline:
   untouched, and the satisfaction checks read the plain attributes only: a
   `data-class` or `data-id` never suppresses the insertion epubcheck's demand
   needs.
+- **`--opf-scheme`** (`--fix-opf-scheme`): drop the EPUB 2 `opf:scheme`
+  attribute from every `<dc:identifier>` on an EPUB 3 package (RSC-005,
+  attribute not allowed here; typically `calibredb embed_metadata`'s
+  rewrite). The identifier keeps its `id`; the scheme value is converter
+  metadata, not content. On an EPUB 2 package the attribute is legal and
+  the flag removes nothing; an unknown package version licenses nothing.
 - **`--strip-epub3-attrs`**: scrub the EPUB3-only attributes epubcheck rejects on an
   EPUB2 package: `page-progression-direction`, `epub:type`, `aria-label`, `role`,
   `aria-hidden` (a fixed, documented set; extend only with a named epubcheck
@@ -936,12 +942,12 @@ Two doors write through `metadata.db` and are lock-class: REFUSED with exit 1 wh
 
 ## Audit subcommand (read-only)
 
-`bindery audit {content,pagenumbers,emptytext,ocr,monolithic,completeness,cover,tocdrift,contamination,shell,all} [PATH] [--max-doc-chars N]
+`bindery audit {content,pagenumbers,emptytext,ocr,monolithic,completeness,cover,tocdrift,contamination,shell,imagescan,all} [PATH] [--max-doc-chars N]
 [--tag TAG] [--id IDs]` (`audit.py`) inspects
 EPUB body text for flaws epubcheck cannot see: non-English script blocks, baked-in page-number
 layers (sliding-window density heuristics), empty or thin books, systemic OCR damage, and
 single oversized content documents (one spine doc at or above 300k characters: readers refuse
-to render them even though the book totals normally), damaged archives (every archive entry
+to render them even though the book totals normally), page-scan and fixed-layout books (the `imagescan` analyzer: the fraction of spine documents that are full-page image carriers, declared fixed-layout packaging (`rendition:layout` pre-paginated or a viewport meta), and the median page-image width parsed from image headers; a spine that is at least 60% image carriers over at least 8 documents is flagged IMAGE-PAGE BOOK, a declared fixed layout stays advisory with the width as the quality line, and a width under 800px flags), damaged archives (every archive entry
 is fully read for CRC + decompression, reporting CORRUPT rather than EMPTY; an entry above
 32 MiB is refused before decompression and reported by the same archive verdict), and spine integrity
 issues. Manifest/NCX references to absent files are classified as either `convention` (ToC is bloated but
@@ -1101,7 +1107,7 @@ content).
 
 ## Run verbs (acquisition slices)
 
-`bindery run phase1 DIR [--json FILE] [--apply-lossy] [--backup DIR] [--non-interactive]`
+`bindery run phase1 DIR [--json FILE] [--apply-lossy] [--backup DIR] [--non-interactive]`. The dry run's decisions carry one of two apply labels: `apply_lossy` when a queued repair fires a lossy strip (the consent flag exists for exactly those books), and `apply` when none did, advising `bindery library <library> --sweep --only all --all --apply`, the command that applies exactly what the run previewed (issue #44: a polish-only book never needed the lossy consent, and the previously documented follow-up omitted `--all`, applying fewer fixes than the run previewed).
 composes the shipped read-only audit battery (corruption sweep, content battery,
 monolithic) with the gated repair sweep (epubcheck, watermark detection,
 repairability) over one directory of loose files, in the phase-1 skill's

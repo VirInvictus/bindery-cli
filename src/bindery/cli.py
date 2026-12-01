@@ -92,6 +92,7 @@ def _flags_from_args(args: argparse.Namespace) -> RepairFlags:
         invalid_value=args.strip_invalid_value or all_,
         illegal_tags=args.unwrap_illegal_tags or all_,
         page_map=args.fix_page_map or all_,
+        fix_opf_scheme=args.fix_opf_scheme or all_,
         strip_epub3_attrs=args.strip_epub3_attrs or all_,
         downgrade_epub3=args.downgrade_epub3_tags or all_,
         prune_missing=args.prune_missing_resources or all_,
@@ -1289,6 +1290,22 @@ def _repair_sweep(argv: list[str]) -> tuple[dict, int]:
     return payload, rc
 
 
+# The fix classes the lossy-strip consent exists for: the LOSSY-labeled
+# strips and the watermark markers. A book whose queued fixes carry none of
+# these never needed the consent, and labeling it apply_lossy diverged from
+# what the follow-up command applies (issue #44). Mirrors CalibreQuarry's
+# _LOSSY_REPAIR_MARKERS plus dead_font_faces_stripped (the v1.2.0 strip the
+# mirror predates).
+_LOSSY_FIX_MARKERS = (
+    "stripped_pagination",
+    "stripped_broken_tags",
+    "stripped_watermarks",
+    "dropped_marker",
+    "stub_docs_dropped",
+    "dead_font_faces_stripped",
+)
+
+
 def _phase1_decisions(books: list[dict], apply: bool) -> list[dict]:
     """Open questions a human would be asked, for the calling agent. The run
     verbs never prompt; --non-interactive only declares what is already
@@ -1297,6 +1314,7 @@ def _phase1_decisions(books: list[dict], apply: bool) -> list[dict]:
     manual_wm: list[str] = []
     if not apply:
         pending: list[str] = []
+        plain_pending: list[str] = []
         watermarked: list[str] = []
         for b in books:
             r = b["repair"]
@@ -1308,7 +1326,10 @@ def _phase1_decisions(books: list[dict], apply: bool) -> list[dict]:
             if r.get("watermark_refusals"):
                 manual_wm.append(b["path"])
             if r["status"] in ("accept", "partial"):
-                pending.append(b["path"])
+                if any(fixes.get(k) for k in _LOSSY_FIX_MARKERS):
+                    pending.append(b["path"])
+                else:
+                    plain_pending.append(b["path"])
         if pending or watermarked:
             decisions.append(
                 {
@@ -1322,6 +1343,25 @@ def _phase1_decisions(books: list[dict], apply: bool) -> list[dict]:
                         "fixed: the sweep never applies a still-fatal book."
                     ),
                     "books": sorted(set(pending + watermarked)),
+                }
+            )
+        if plain_pending:
+            # Non-lossy repairs need no consent; the advice names the exact
+            # stage-2 command (issue #44: the old single apply_lossy label
+            # misnamed these, and the documented follow-up omitted --all,
+            # applying fewer fixes than the run previewed).
+            decisions.append(
+                {
+                    "decision": "apply",
+                    "detail": (
+                        f"{len(plain_pending)} book(s) have gate-accepted "
+                        "repairs pending and no lossy strip fired for any of "
+                        "them: no lossy-strip consent is needed. This run was "
+                        "read-only. Re-run `bindery library <library> --sweep "
+                        "--only all --all --apply` to apply exactly what this "
+                        "run previewed."
+                    ),
+                    "books": sorted(set(plain_pending)),
                 }
             )
     else:
@@ -2178,6 +2218,18 @@ _REPAIR_FLAG_TABLE: dict[str, list[tuple[str, str, str]]] = {
     ],
     "structural repairs: package wiring": [
         (
+            "fix_opf_scheme",
+            "drop the EPUB 2 `opf:scheme` attribute from dc:identifier (EPUB 3 RSC-005)",
+            "Drop the `opf:scheme` attribute from every `<dc:identifier>` on an EPUB "
+            "3 package. The attribute is EPUB 2 vocabulary; under the EPUB 3 rules "
+            'epubcheck rejects it (RSC-005, `attribute "opf:scheme" not allowed '
+            "here`), typically after `calibredb embed_metadata` rewrote the "
+            "package. The identifier keeps its `id`, and the scheme value is "
+            "converter metadata, not content. On an EPUB 2 package the attribute "
+            "is legal and the flag removes nothing; an unknown package version "
+            "licenses nothing.",
+        ),
+        (
             "fix_container",
             "generate container.xml when missing or stale (the gateway defect)",
             "Generate `META-INF/container.xml` pointing at the located OPF when the "
@@ -2905,6 +2957,7 @@ def build_parser() -> argparse.ArgumentParser:
             "tocdrift",
             "contamination",
             "shell",
+            "imagescan",
             "all",
         ),
         help="which audit to run",

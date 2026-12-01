@@ -169,6 +169,7 @@ class Book:
         "dup_entries",
         "encrypted",
         "extra_docs",
+        "image_dims",
         "lang",
         "names",
         "nav",
@@ -206,6 +207,7 @@ class Book:
         nav_html="",
         extra_docs=None,
         opf_path="",
+        image_dims=None,
     ):
         self.spine = spine  # resolved, in-order, in-archive spine doc paths
         self.nav = nav  # the nav document path, or None
@@ -229,6 +231,10 @@ class Book:
         # itemrefs that could not be resolved to an archive file (dangling
         # idref, decoded-href vs stored-name mismatch): a large count on an
         # EMPTY-verdict book is the diagnostic, not a content-less stub.
+        # width/height parsed from image-entry headers (PNG IHDR, GIF screen
+        # descriptor, JPEG SOF): the fixed-layout analyzer's resolution
+        # signal, read bounded at load so no analyzer re-opens the archive
+        self.image_dims = image_dims if image_dims is not None else {}
         self.spine_missing = spine_missing
         # The delim-recoverable slice of spine_missing (issue #26): itemrefs
         # whose href resolves once its raw #/? delimiters are percent-encoded
@@ -332,6 +338,46 @@ def _safe_xml_parse(blob: bytes | None):
         return None
 
 
+# The image-entry suffixes the fixed-layout analyzer reasons about. Only
+# these get a bounded header read; dims stay unknown for anything else.
+_IMAGE_SUFFIXES = (".jpg", ".jpeg", ".png", ".gif", ".webp")
+
+
+def _image_dimensions(head: bytes) -> tuple[int, int] | None:
+    """Width/height from an image header, or None: PNG IHDR (fixed offset),
+    GIF screen descriptor, or the first JPEG SOF frame marker within the
+    bounded head. Header-only parsing; a format or marker beyond the head
+    stays unknown rather than guessed."""
+    if head[:8] == b"\x89PNG\r\n\x1a\n" and head[12:16] == b"IHDR":
+        w = int.from_bytes(head[16:20], "big")
+        h = int.from_bytes(head[20:24], "big")
+        return (w, h) if w and h else None
+    if head[:3] == b"GIF" and len(head) >= 10:
+        w = int.from_bytes(head[6:8], "little")
+        h = int.from_bytes(head[8:10], "little")
+        return (w, h) if w and h else None
+    if head[:2] == b"\xff\xd8":
+        i = 2
+        n = len(head)
+        while i + 9 < n:
+            if head[i] != 0xFF:
+                i += 1
+                continue
+            marker = head[i + 1]
+            if marker in (0xD8, 0x01) or 0xD0 <= marker <= 0xD7:
+                i += 2
+                continue
+            if 0xC0 <= marker <= 0xCF and marker not in (0xC4, 0xC8, 0xCC):
+                h = int.from_bytes(head[i + 5 : i + 7], "big")
+                w = int.from_bytes(head[i + 7 : i + 9], "big")
+                return (w, h) if w and h else None
+            seg_len = int.from_bytes(head[i + 2 : i + 4], "big")
+            if seg_len < 2:
+                return None
+            i += 2 + seg_len
+    return None
+
+
 def load_book(path: Path) -> Book:
     """Open an EPUB once: fully read EVERY archive entry (the CRC sweep the
     phase-1 skill used to do by hand), resolve spine + nav + declared
@@ -348,6 +394,7 @@ def load_book(path: Path) -> Book:
         spine_missing_delim = 0
         dup_entries = len(names) - len(nameset)  # zip resolves last-wins
         raw: dict[str, bytes] = {}
+        image_dims: dict[str, tuple[int, int]] = {}
 
         # Entries declared encrypted (DRM): an unreadable one is the book's
         # business model, not a damaged archive, so it gets its own verdict.
@@ -576,6 +623,21 @@ def load_book(path: Path) -> Book:
                 continue
             _read(name)
 
+        # The fixed-layout analyzer's resolution signal (issue #43): a
+        # bounded header read per image entry, parsed for dimensions and
+        # nothing else. The bytes are not retained.
+        for name in names:
+            if not name.lower().endswith(_IMAGE_SUFFIXES):
+                continue
+            try:
+                with z.open(name) as f:
+                    head = f.read(65536)
+            except Exception:
+                continue
+            dims = _image_dimensions(head)
+            if dims is not None:
+                image_dims[name] = dims
+
         docs: dict[str, str] = {}
         for doc in spine:
             blob = raw.get(doc)
@@ -677,6 +739,7 @@ def load_book(path: Path) -> Book:
         ncx=ncx_text,
         nav_html=nav_html or "",
         extra_docs=extra_docs,
+        image_dims=image_dims,
     )
 
 
@@ -1445,6 +1508,87 @@ def scan_emptytext(path: Path) -> dict:
 # ----------------------------------------------------------------------------
 # Analyzer: monolithic (one spine doc that is far too large)
 # ----------------------------------------------------------------------------
+
+
+# The fixed-layout/image-page thresholds (issue #43), stated where the
+# verdict reads them: a spine dominated by full-page image carriers is a
+# page-scan book the text battery cannot deep-verify; a DECLARED fixed
+# layout is a legitimate format and stays advisory, with the resolution
+# signal as the quality line.
+_IMAGE_CARRIER_CHARS = 200
+_IMAGE_CARRIER_FRACTION = 0.6
+_IMAGE_CARRIER_MIN_SPINE = 8
+_LOW_RES_WIDTH = 800
+
+
+def analyze_imagescan(book: Book) -> dict:
+    """The page-scan detector (issue #43): what fraction of the spine is
+    full-page image carriers (an <img>/<svg:image> carrying near-no text),
+    whether the package declares a fixed layout (`rendition:layout`
+    pre-paginated or a viewport meta), and the median page-image width when
+    the headers carry dimensions. AZW3-to-EPUB page-scan conversions pass
+    the text battery on thin OCR; this names the shape before import."""
+    spine_docs = len(book.spine)
+    carriers = 0
+    widths: list[int] = []
+    viewport = False
+    for doc in book.spine:
+        html_text = book.docs.get(doc, "")
+        if not html_text:
+            continue
+        if re.search(r'<meta[^>]+name\s*=\s*["\']viewport', html_text, re.IGNORECASE):
+            viewport = True
+        if not re.search(r"<img\b|<image\b", html_text, re.IGNORECASE):
+            continue
+        if _visible_chars(html_text) >= _IMAGE_CARRIER_CHARS:
+            continue
+        carriers += 1
+        doc_dir = os.path.dirname(doc)
+        img_its = re.finditer(
+            r"<img\b[^>]*\bsrc\s*=\s*([\"'])(.*?)\1", html_text, re.IGNORECASE
+        )
+        image_its = re.finditer(
+            r"<image\b[^>]*\b(?:xlink:)?href\s*=\s*([\"'])(.*?)\1",
+            html_text,
+            re.IGNORECASE,
+        )
+        for im in list(img_its) + list(image_its):
+            # the cover analyzer's shape: percent-decoded, fragment-less,
+            # normalized to the archive spelling
+            target = _pct_decode(im.group(2).split("#", 1)[0])
+            if not target:
+                continue
+            resolved = os.path.normpath(f"{doc_dir}/{target}" if doc_dir else target)
+            dims = book.image_dims.get(resolved)
+            if dims is None:
+                continue
+            widths.append(dims[0])
+            break
+    fraction = (carriers / spine_docs) if spine_docs else 0.0
+    median_w = 0
+    if widths:
+        ws = sorted(widths)
+        median_w = ws[len(ws) // 2]
+    return {
+        "spine_docs": spine_docs,
+        "carriers": carriers,
+        "carrier_frac": fraction,
+        "fixed_layout": viewport or _declared_pre_paginated(book),
+        "median_width": median_w,
+    }
+
+
+def _declared_pre_paginated(book: Book) -> bool:
+    if book.opf is None:
+        return False
+    for meta in book.opf.iter():
+        if meta.tag.split("}")[-1] != "meta":
+            continue
+        if (meta.get("property") or "").lower() != "rendition:layout":
+            continue
+        if (meta.text or "").strip().lower() == "pre-paginated":
+            return True
+    return False
 
 
 def analyze_monolithic(book: Book) -> dict:
@@ -2840,6 +2984,57 @@ def _spine_sections(hits, advisory) -> int:
     return 0
 
 
+def _imagescan_dir(r: dict) -> tuple[bool, str, list[str]]:
+    """A spine dominated by full-page image carriers is flagged (the text
+    battery cannot deep-verify page scans; re-source from a text edition).
+    A DECLARED fixed layout stays advisory: the format is legitimate, and
+    the median page-image width is the quality line when headers carry it."""
+    lines = [
+        f"image carriers {r['carriers']}/{r['spine_docs']} spine docs "
+        f"({r['carrier_frac'] * 100:.0f}%)",
+    ]
+    flagged = (
+        r["spine_docs"] >= _IMAGE_CARRIER_MIN_SPINE
+        and r["carrier_frac"] >= _IMAGE_CARRIER_FRACTION
+        and not r["fixed_layout"]
+    )
+    if flagged:
+        lines.append("a book of page scans; re-source from a text edition")
+        return (True, "IMAGE-PAGE BOOK", lines)
+    if r["fixed_layout"]:
+        quality = (
+            f"median page-image width {r['median_width']}px"
+            if r["median_width"]
+            else "page-image dimensions unknown"
+        )
+        lines.append(f"declared fixed layout; {quality}")
+        return (
+            r["median_width"] > 0 and r["median_width"] < _LOW_RES_WIDTH,
+            "FIXED-LAYOUT",
+            lines,
+        )
+    return (False, "OK", lines)
+
+
+def _imagescan_sections(hits) -> int:
+    if hits:
+        print(f"{RED}{BOLD}IMAGE-PAGE BOOKS ({len(hits)}){RESET}")
+        for book_id, title, tag, r in sorted(hits):
+            print(f"  {RED}#{book_id}{RESET} [{tag}] {title}")
+            print(
+                f"    image carriers {r['carriers']}/{r['spine_docs']} "
+                f"({r['carrier_frac'] * 100:.0f}%): re-source from a text edition"
+            )
+        print()
+        print(
+            f"{RED}{BOLD}imagescan FOUND{RESET}: {len(hits)} book(s) are page "
+            f"scans (the text battery cannot verify them)."
+        )
+        return 1
+    print(f"{GREEN}{BOLD}imagescan CLEAN{RESET}: no page-scan spine.")
+    return 0
+
+
 def _shell_sections(advisory) -> int:
     """Print the shell advisories; the analyzer never fails a run."""
     if advisory:
@@ -2909,6 +3104,7 @@ ALL: tuple[str, ...] = (
     "tocdrift",
     "contamination",
     "shell",
+    "imagescan",
 )
 
 
@@ -2942,6 +3138,7 @@ def _dir_dispatch(
         "tocdrift": lambda b: _tocdrift_dir(analyze_tocdrift(b)),
         "contamination": lambda b: _contamination_dir(analyze_contamination(b)),
         "shell": lambda b: _shell_dir(analyze_shell(b)),
+        "imagescan": lambda b: _imagescan_dir(analyze_imagescan(b)),
     }
 
 
@@ -3069,6 +3266,7 @@ def run_library(
     thin_hits: list[tuple] = []
     ocr_found: list[tuple] = []
     mono_hits: list[tuple] = []
+    imagescan_hits: list[tuple] = []
     completeness_advisory: list[tuple] = []
     shell_advisory: list[tuple] = []
     cover_advisory: list[tuple] = []
@@ -3175,6 +3373,13 @@ def run_library(
                 mono_hits.append((book_id, title, tag, r))
             _record_verdict(record, "monolithic", _monolithic_dir(r, max_doc_chars))
 
+        if "imagescan" in selected:
+            r = analyze_imagescan(book)
+            problem, status, _lines = _imagescan_dir(r)
+            if problem:
+                imagescan_hits.append((book_id, title, tag, r))
+            _record_verdict(record, "imagescan", (problem, status, _lines))
+
         if "completeness" in selected and not _archive_owns_body(corrupt_r):
             r = analyze_completeness(book)
             _p, status, lines = _completeness_dir(r)
@@ -3232,6 +3437,8 @@ def run_library(
             rc |= _empty_sections(empty_hits, partial_hits, thin_hits)
         elif key == "monolithic":
             rc |= _monolithic_sections(mono_hits)
+        elif key == "imagescan":
+            rc |= _imagescan_sections(imagescan_hits)
         elif key == "completeness":
             rc |= _completeness_sections(completeness_advisory)
         elif key == "shell":
@@ -3294,6 +3501,7 @@ def run_library(
                 ],  # THIN is advisory and stays untagged
                 "ocr": [h[0] for h in ocr_found],
                 "monolithic": [h[0] for h in mono_hits],
+                "imagescan": [h[0] for h in imagescan_hits],
                 "archive": [h[0] for h in corrupt_hits],
                 "spine": [h[0] for h in spine_hits],
             },

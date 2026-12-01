@@ -84,3 +84,18 @@ carry the tag, and THIN emptytext advisories are never tagged. The write is REFU
 while Calibre is running (a fail-closed pgrep guard: close Calibre and re-run). Tagged books are recorded in Calibre's `metadata_dirtied` queue, so the
 desktop app regenerates their sidecar `.opf`s (and re-pushes metadata to wireless readers) on its
 next startup: no manual resync needed.
+
+## Page-scan and fixed-layout detection (`imagescan`)
+
+The analyzer counts the spine documents that are full-page image carriers (an
+`<img>`/`<svg:image>` carrying under 200 visible characters) and reads the
+package's fixed-layout signals (`rendition:layout` pre-paginated, or a
+viewport meta). A spine that is at least 60% carriers over at least 8
+documents is flagged `IMAGE-PAGE BOOK`: a book of page scans (the AZW3
+conversion shape) passes the text battery on thin OCR, and the text analyzers
+cannot deep-verify it, so the verdict is re-source from a text edition. A
+declared fixed layout stays advisory (`FIXED-LAYOUT`), with the median
+page-image width parsed from image headers (PNG IHDR, GIF screen descriptor,
+JPEG SOF; header-only, bounded reads, no full decodes) as the quality line;
+a median width under 800px flags. Thresholds live beside the analyzer
+(`_IMAGE_CARRIER_*`, `_LOW_RES_WIDTH` in `audit.py`).

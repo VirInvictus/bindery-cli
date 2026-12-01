@@ -1,5 +1,44 @@
 # bindery-cli Patch Notes
 
+## v1.3.0 (2026-11-30)
+
+### The intake pipeline sees page scans, asks the right consent, and reads EPUB 3 identifiers
+
+The first MINOR release since 1.0: two additive surfaces and one decision
+fix, all in the acquisition pipeline the run verbs serve.
+
+- **`imagescan`: the page-scan and fixed-layout analyzer (#43).** An AZW3
+  converted to EPUB as low-quality page images passed `bindery audit` and
+  `bindery run phase1` as CLEAN and had to be found by hand after import.
+  The new analyzer counts the spine documents that are full-page image
+  carriers (an image carrying under 200 visible characters), reads the
+  fixed-layout signals (`rendition:layout` pre-paginated, a viewport
+  meta), and parses image dimensions from bounded header reads (PNG IHDR,
+  GIF screen descriptor, JPEG SOF; the bytes are never retained). A spine
+  that is at least 60% image carriers over at least 8 documents is flagged
+  IMAGE-PAGE BOOK; a declared fixed layout stays advisory, with the median
+  page-image width as the quality line and a width under 800px flagging.
+- **Honest phase1 apply decisions (#44).** The dry run labeled every
+  pending book `apply_lossy`, even when the queued repairs fired no lossy
+  strip at all (image alt text, media types, the page-list class), and the
+  documented follow-up command omitted `--all`, so it applied fewer fixes
+  than the run previewed. The decision now splits: `apply_lossy` for books
+  a lossy strip touched (the consent flag exists for exactly those), and
+  `apply` for the rest, advising the exact stage-2 command
+  (`library --sweep --only all --all --apply`). CalibreQuarry's mirror is
+  unaffected: it keys on the per-book fix data and the top-level consent
+  flag, not the decision label.
+- **`--fix-opf-scheme`: the EPUB 3 identifier repair (#45).** `opf:scheme`
+  is EPUB 2 vocabulary; under the EPUB 3 rules epubcheck rejects it
+  (RSC-005, attribute not allowed here), typically after `calibredb
+  embed_metadata` rewrote the package. The flag drops the attribute from
+  every `<dc:identifier>`, which keeps its `id`; on an EPUB 2 package the
+  attribute is legal and the flag removes nothing, and an unknown package
+  version licenses nothing.
+
+Suite: 1094 tests.
+
+
 ## v1.2.14 (2026-11-30)
 
 ### The rename composition: one layout, checked where it is written

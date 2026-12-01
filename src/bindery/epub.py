@@ -299,6 +299,7 @@ class RepairFlags:
     url_spaces: bool = False
     fix_container: bool = False
     fix_media_types: bool = False
+    fix_opf_scheme: bool = False
     fix_cover: bool = False
     comment_double_hyphens: bool = False
     svg_dup_ids: bool = False
@@ -346,6 +347,35 @@ class RepairReport:
 
 
 _SPINE_PAGE_MAP_RE = re.compile(r"(<spine\b[^>]*?)\s+page-map=(?:\"[^\"]*\"|'[^']*')")
+
+
+# --fix-opf-scheme: `opf:scheme` is EPUB 2 vocabulary on the dc:identifier;
+# under the EPUB 3 rules epubcheck rejects it (RSC-005, attribute not
+# allowed here), typically after `calibredb embed_metadata` rewrote the
+# package (issue #45). The attribute is scoped to dc:identifier start tags:
+# nothing else may carry it, and display text quoting it is untouched.
+_OPF_SCHEME_ATTR_RE = re.compile(
+    r"""\s+(?:[\w.-]+:)?opf:scheme\s*=\s*(["'])(?:(?!\1).)*\1"""
+)
+_DC_IDENTIFIER_TAG_RE = re.compile(
+    r"<(?:[\w.-]+:)?dc:identifier\b[^>]*>", re.IGNORECASE
+)
+
+
+def fix_opf_scheme(opf_text: str) -> tuple[str, int]:
+    """Drop `opf:scheme` from every `<dc:identifier>` start tag. The
+    identifier keeps its `id`; the scheme value is metadata a converter
+    wrote in, not content. Callers gate on the package version: on EPUB 2
+    the attribute is legal and nothing is licensed for removal."""
+    count = 0
+
+    def repl(m: re.Match) -> str:
+        nonlocal count
+        tag, n = _OPF_SCHEME_ATTR_RE.subn("", m.group(0))
+        count += n
+        return tag
+
+    return _DC_IDENTIFIER_TAG_RE.subn(repl, opf_text)[0], count
 
 
 def strip_page_map(opf_text: str) -> tuple[str, int]:
@@ -2752,6 +2782,10 @@ def repair_epub(
         pkg_major = package_version(opf_text)
         if pkg_major is None or pkg_major >= 3:
             flags = replace(flags, strip_epub3_attrs=False, downgrade_epub3=False)
+        if pkg_major is None or pkg_major < 3:
+            # opf:scheme is EPUB 2 vocabulary: on a 2.x package it is legal,
+            # and an unknown version licenses nothing (issue #45).
+            flags = replace(flags, fix_opf_scheme=False)
         # The wiring repair creates the id->identifier link the NCX uid sync
         # needs: on a dangling-uid book the source has no resolvable uid, so
         # `uid` above is None and the default-pass sync would skip, leaving
@@ -3244,6 +3278,10 @@ def repair_epub(
                     text, n = fix_pagelist_class(text)
                     if n:
                         counts["pagelist_class_added"] = n
+                if flags.fix_opf_scheme:
+                    text, n = fix_opf_scheme(text)
+                    if n:
+                        counts["opf_scheme_stripped"] = n
                 if space_renames:
                     text, n = rewrite_space_renames(
                         text,

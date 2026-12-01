@@ -1437,8 +1437,12 @@ class TestRunPhase1(unittest.TestCase):
         statuses = {b["path"]: b["status"] for b in data["books"]}
         self.assertEqual(set(statuses.values()), {"clean"})
         (decision,) = data["decisions_needed"]
-        self.assertEqual(decision["decision"], "apply_lossy")
+        # issue #44: the queued repair fires no lossy strip, so the decision
+        # is the plain apply with the exact follow-up command, not the
+        # lossy-consent label
+        self.assertEqual(decision["decision"], "apply")
         self.assertIn("broken.epub", " ".join(decision["books"]))
+        self.assertIn("--only all --all --apply", decision["detail"])
         self.assertIn("decisions needed", out.getvalue())
 
     def test_apply_lossy_is_the_consent_and_applies_with_backup(self):
@@ -1528,6 +1532,33 @@ class TestWatermarkRefusalDecision(unittest.TestCase):
                 "watermark_refusals": 1,
             },
         }
+
+    def test_lossy_marker_book_reads_apply_lossy(self):
+        book = self._refusal_book()
+        book["repair"] = {
+            "status": "accept",
+            "summary": "stub_docs_dropped:3",
+            "fixes": {"stub_docs_dropped": 3},
+            "ncx_uid_synced": False,
+            "watermark_refusals": 0,
+        }
+        decisions = _phase1_decisions([book], apply=False)
+        (d,) = [d for d in decisions if d["decision"] == "apply_lossy"]
+        self.assertIn("stranded.epub", " ".join(d["books"]))
+
+    def test_polish_only_book_reads_plain_apply(self):
+        book = self._refusal_book()
+        book["repair"] = {
+            "status": "accept",
+            "summary": "img_alt_added:2, media_types_normalized:1",
+            "fixes": {"img_alt_added": 2, "media_types_normalized": 1},
+            "ncx_uid_synced": False,
+            "watermark_refusals": 0,
+        }
+        decisions = _phase1_decisions([book], apply=False)
+        (d,) = decisions
+        self.assertEqual(d["decision"], "apply")
+        self.assertIn("--only all --all --apply", d["detail"])
 
     def test_refusal_surfaces_readonly(self):
         decisions = _phase1_decisions([self._refusal_book()], apply=False)

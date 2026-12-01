@@ -526,6 +526,18 @@ real definition away from its name.
 
 ## Structural repairs: package wiring
 
+### `--fix-opf-scheme`
+
+drop the EPUB 2 `opf:scheme` attribute from dc:identifier (EPUB 3 RSC-005).
+
+Drop the `opf:scheme` attribute from every `<dc:identifier>` on an EPUB 3
+package. The attribute is EPUB 2 vocabulary; under the EPUB 3 rules epubcheck
+rejects it (RSC-005, `attribute "opf:scheme" not allowed here`), typically
+after `calibredb embed_metadata` rewrote the package. The identifier keeps its
+`id`, and the scheme value is converter metadata, not content. On an EPUB 2
+package the attribute is legal and the flag removes nothing; an unknown package
+version licenses nothing.
+
 ### `--fix-container`
 
 generate container.xml when missing or stale (the gateway defect).

@@ -52,6 +52,7 @@ DEST_TO_FIELD = {
     "fix_unterminated_attr": "unterminated_attr",
     "fix_unbound_prefix": "unbound_prefix",
     "fix_unique_identifier": "unique_identifier",
+    "fix_opf_scheme": "fix_opf_scheme",
     "fix_package_version": "package_version",
     "fix_doctype": "doctype",
     "prune_invalid_guide_refs": "prune_guide_refs",
