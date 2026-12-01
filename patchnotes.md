@@ -4,8 +4,9 @@
 
 ### The oracle budget survives a slow book, and the detectors read the real formats
 
-Four robustness fixes from the 2026-12-01 issue sweep: no data loss in any of
-them, but a sweep's throughput and two detectors' honesty were on the line.
+Six fixes from the 2026-12-01 issue sweep: no data loss in any of them, but a
+sweep's throughput, two detectors' honesty, and one reporting door were on
+the line.
 
 - **A daemon timeout no longer disables the warm pool for the rest of the
   sweep (#63).** A per-book roundtrip timeout tore its JVM down and marked
