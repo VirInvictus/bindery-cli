@@ -22,6 +22,34 @@ XHTML_NS = "http://www.w3.org/1999/xhtml"
 # algorithm must never touch it.
 _HTML_ROOT_RE = re.compile(r"<html[\s>]", re.IGNORECASE)
 
+# The reserved namespace and the standard foreign prefixes, registered so
+# the serialization reads xmlns:svg= instead of a generated ns0: (issue #54).
+_XMLNS_NS = "{http://www.w3.org/2000/xmlns/}"
+_FOREIGN_PREFIXES = (
+    ("svg", "http://www.w3.org/2000/svg"),
+    ("math", "http://www.w3.org/1998/Math/MathML"),
+    ("xlink", "http://www.w3.org/1999/xlink"),
+    ("epub", "http://www.idpf.org/2007/ops"),
+)
+
+
+def _serialize(root) -> str:
+    """Serialize the rebuilt tree without the reserved xmlns binding.
+
+    html5lib records each foreign element's xmlns attribute in the reserved
+    {http://www.w3.org/2000/xmlns/} namespace, and ElementTree serializes
+    that as a prefix binding, which W3C Namespaces in XML 1.0 makes a fatal
+    namespace error (issue #54: a broken XHTML page carrying inline SVG or
+    MathML reserialized into XML every strict parser rejected). The recorded
+    attributes are dropped: ElementTree re-emits the real declarations from
+    the element and attribute namespaces itself."""
+    for el in root.iter():
+        for attr in [a for a in el.attrib if a.startswith(_XMLNS_NS)]:
+            del el.attrib[attr]
+    for prefix, uri in _FOREIGN_PREFIXES:
+        ET.register_namespace(prefix, uri)
+    return ET.tostring(root, encoding="unicode")
+
 
 def reserialize_if_broken(s: str) -> tuple[str, int]:
     """If `s` is not well-formed XML and carries an `<html>` root, re-parse it
@@ -52,5 +80,12 @@ def reserialize_if_broken(s: str) -> tuple[str, int]:
 
     root = html5lib.parse(s, treebuilder="etree", namespaceHTMLElements=False)
     root.set("xmlns", XHTML_NS)
-    body = ET.tostring(root, encoding="unicode")
-    return f'<?xml version="1.0" encoding="utf-8"?>\n<!DOCTYPE html>\n{body}', 1
+    body = _serialize(root)
+    out = f'<?xml version="1.0" encoding="utf-8"?>\n<!DOCTYPE html>\n{body}'
+    # The gate cannot read what the parser cannot: verify the round trip
+    # before claiming a repair (issue #54's old output failed its own parse).
+    try:
+        ET.fromstring(out)
+    except ET.ParseError:
+        return s, 0
+    return out, 1

@@ -120,6 +120,15 @@ The rules that bite. Each states the rule and the one reason behind it.
   `href="..."` in its prose, and a bare attribute regex pairs the phantom quote with
   the next real tag. `transforms._outside_protected_map` is the wrapper and
   `_START_TAG_OR_PI_RE` the matcher.
+- **The content dispatch is gated, and one predicate owns it.** `.xml` is
+  in `CONTENT_SUFFIXES` for the XHTML-with-an-xml-extension shape, but a
+  non-HTML `.xml` sidecar (page-map.xml, the iBooks display options) never
+  receives the HTML transforms: the default `self_close_void` rewrote any
+  sidecar element whose local name matches an HTML void tag into broken XML
+  (issue #55). A `.xml` entry is content only when the manifest declares it
+  XHTML/HTML or its own bytes carry an `<html` root; `META-INF/` entries are
+  never content. The strip's collection and the copy loop's dispatch read
+  the same `_is_content_doc` closure, so their views cannot disagree.
 - **CDATA and comments are never rewritten**, except comment bodies under the opt-in
   `--fix-comment-double-hyphen`. `_PROTECTED_RE` protects the Calibre
   `/*<![CDATA[*/ ... /*]]>*/` wrapper as one unit: a bare CDATA span ends inside the

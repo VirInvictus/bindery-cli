@@ -176,7 +176,11 @@ elements (`<p>`, `<div>`, `<span>`, `<blockquote>`, ...) that the regex
 transforms cannot reach. Because it reformats, it runs only on documents that
 are not already well-formed, and only on request. A document without an
 `<html>` root (a page template, an XML sidecar) is some other kind of XML and is
-refused. It is deliberately inert on documents that parse but carry
+refused. Inline foreign content (SVG, MathML) reserializes with its real
+namespace declarations: the recorded xmlns attributes in the reserved
+namespace are dropped, the standard prefixes are kept readable, and the
+result is verified to parse before the repair is claimed -- a rebuild that
+fails its own parse is refused, never written. It is deliberately inert on documents that parse but carry
 content-model errors: the only mechanizable repair there changes layout (see
 Out of scope). This is the lone html5lib dependency, imported lazily, so
 everything else runs without it; corrupted tag names are covered by

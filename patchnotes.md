@@ -1,5 +1,42 @@
 # bindery-cli Patch Notes
 
+## v1.2.13 (2026-11-30)
+
+### Foreign content stays foreign, and the strip reads documents by name
+
+Three fixes in how the repair engine treats entries that are not plain
+XHTML, from the issue sweep.
+
+- **The strip reads documents by name (#46).** The per-document numbering
+  verdicts were consumed through a positional counter that never advanced
+  when the copy loop skipped an entry early: a dropped stub, a replaced
+  container, or a non-UTF-8 skip shifted every later document's verdict.
+  The shift defeated the issue #38 guard and stripped the first canto's
+  verse numbers (the fixture: two cantos with shared standalone numbers
+  and a stale container). The lookup is by archive name now, exact however
+  many entries the loop skips.
+- **Non-HTML `.xml` sidecars never receive the HTML transforms (#55).**
+  The default `self_close_void` rewrote any element whose local name
+  matches an HTML void tag, so a `page-map.xml` carrying
+  `<link>keep</link>` became `<link/>keep` -- broken XML -- under the
+  default flags. Content dispatch now runs through one predicate: a `.xml`
+  entry is a content document only when the manifest declares it XHTML or
+  HTML, or its own bytes carry an `<html` root; `META-INF/` entries are
+  never content, and the strip's collection and the copy loop read the
+  same predicate.
+- **`--reserialize` verifies its own round trip (#54).** A broken XHTML
+  page carrying inline SVG or MathML reserialized with the reserved
+  namespace bound to a generated prefix
+  (`xmlns:ns1="http://www.w3.org/2000/xmlns/"`), a fatal namespace error
+  every strict parser rejects. The recorded xmlns attributes in the
+  reserved namespace are dropped, the standard foreign prefixes
+  (svg, math, xlink, epub) are kept readable, and the rebuilt document
+  must parse before the repair is claimed: a rebuild that fails its own
+  parse is refused, never written.
+
+Suite: 1083 tests.
+
+
 ## v1.2.12 (2026-11-30)
 
 ### The known-limitations release: five rewrites stop leaving their scope

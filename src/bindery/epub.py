@@ -2740,16 +2740,73 @@ def repair_epub(
         wired_uid = None
         if flags.unique_identifier and uid is None and opf_text is not None:
             wired_uid = opf_unique_id(fix_unique_identifier_wiring(opf_text)[0])
+        # Content dispatch gate (issue #55): `.xml` sits in CONTENT_SUFFIXES
+        # for the XHTML-with-an-xml-extension shape, but a non-HTML .xml
+        # sidecar (page-map.xml, the iBooks display options) must never
+        # receive the HTML transforms: the default self_close_void rewrote
+        # any sidecar element whose local name matches an HTML void tag
+        # (`<link>keep</link>` -> `<link/>keep`) into broken XML. A .xml
+        # entry is content only when the manifest declares it XHTML or HTML
+        # (either spelling resolves) or -- unmanifested -- its own bytes
+        # carry an `<html` root; META-INF/ entries are never content. The
+        # strip's collection below and the copy loop's dispatch use this
+        # one predicate, so their views can never disagree.
+        xhtml_xml: frozenset[str] = frozenset()
+        if opf and opf_text:
+            xhtml_xml = frozenset(
+                _norm_path(resolved)
+                for resolved, mt in _manifest_media_type_map(
+                    opf_text, posixpath.dirname(opf)
+                ).items()
+                if mt.lower() in ("application/xhtml+xml", "text/html")
+                and resolved.lower().endswith(".xml")
+            )
+
+        def _is_content_doc(nm: str, blob: bytes | None = None) -> bool:
+            low = nm.lower()
+            if low.endswith((".xhtml", ".html", ".htm")):
+                return not nm.upper().startswith("META-INF/")
+            if not low.endswith(".xml") or nm.upper().startswith("META-INF/"):
+                return False
+            if _norm_path(nm) in xhtml_xml:
+                return True
+            return blob is not None and b"<html" in blob[:2048].lower()
+
+        # The content-name map (issue #46): the strip's per-document
+        # verdicts are looked up by archive name, not by a positional
+        # counter -- three earlier `continue` branches (a dropped stub, a
+        # replaced container, a non-UTF-8 skip) never advanced the counter,
+        # so every later content document read a SHIFTED document's verdict
+        # and lost its own numbering. Duplicate names resolve first-wins,
+        # the zip's own read order. Only an .xml candidate's head is read
+        # here (the `<html` sniff); full text waits for the strip.
+        doc_index_by_name: dict[str, int] = {}
+        for i in zin.infolist():
+            fn = i.filename
+            if not fn.lower().endswith(CONTENT_SUFFIXES) or fn.upper().startswith(
+                "META-INF/"
+            ):
+                continue
+            blob = None
+            if fn.lower().endswith(".xml"):
+                with zin.open(i) as f:
+                    blob = f.read(2048)
+            if not _is_content_doc(fn, blob):
+                continue
+            doc_index_by_name.setdefault(fn, len(doc_index_by_name))
+
         # Running-header detection and the page-layer decision need the whole book, so
         # collect content text once up front. Only when the lossy strip is requested.
         runheads: set[str] = set()
         delete_layer = False
         internal_numbering: list[bool] = []
         if flags.strip_pagination:
+            info_by_name: dict = {}
+            for i in zin.infolist():
+                info_by_name.setdefault(i.filename, i)
             htmls = [
-                zin.read(i).decode("utf-8", "replace")
-                for i in zin.infolist()
-                if i.filename.lower().endswith(CONTENT_SUFFIXES)
+                zin.read(info_by_name[fn]).decode("utf-8", "replace")
+                for fn in doc_index_by_name
             ]
             runheads = collect_runheads(htmls)
             # Documents whose standalone numbers are verse/stanza/section numbering
@@ -3039,7 +3096,6 @@ def repair_epub(
         # An entry is re-encoded only when a fix actually fired; an untouched entry is
         # copied byte-for-byte. Re-encoding the decode("utf-8", "replace") round-trip
         # of an unchanged file would silently swap any non-UTF-8 bytes for U+FFFD.
-        content_idx = 0  # the htmls/numbering lists are in this same infolist order
         for item in zin.infolist():
             name = item.filename
             if name == "mimetype":
@@ -3107,7 +3163,7 @@ def repair_epub(
             if (
                 low.endswith(".ncx")
                 or low.endswith(".opf")
-                or low.endswith(CONTENT_SUFFIXES)
+                or _is_content_doc(name, data)
             ):
                 try:
                     text = data.decode("utf-8")
@@ -3450,11 +3506,10 @@ def repair_epub(
                 if opf_changed:
                     report.files_changed += 1
                     data = text.encode("utf-8")
-            elif low.endswith(CONTENT_SUFFIXES):
-                # the strip's book-level lists (runheads, per-doc numbering flags)
-                # are built from this same infolist order, so the index aligns
-                doc_index = content_idx
-                content_idx += 1
+            elif _is_content_doc(name, data):
+                # the strip's book-level lists are keyed by archive name, so
+                # the lookup is exact however many entries the loop skipped
+                doc_index = doc_index_by_name[name]
                 text, counts = apply_transforms(text, HTML_TRANSFORMS)
                 if flags.cdata_terminator:
                     text, n = fix_cdata_terminator(text)

@@ -5031,3 +5031,162 @@ class TestIssue34AttrLookbehindCompletion(unittest.TestCase):
         self.assertTrue(synced)
         self.assertIn('data-name="dtb:uid"', out)
         self.assertIn('content="urn:uuid:NEW"', out)
+
+
+class TestXmlSidecarDispatch(unittest.TestCase):
+    """Issue #55: `.xml` sits in CONTENT_SUFFIXES for the XHTML-with-an-xml-
+    extension shape, but a non-HTML .xml sidecar (page-map.xml, iBooks
+    display-options) used to receive the HTML transforms, and the default
+    self_close_void rewrote any element whose local name matches an HTML
+    void tag (`<link>keep</link>` -> `<link/>keep`) into broken XML."""
+
+    OPF = (
+        '<?xml version="1.0"?>'
+        '<package xmlns="http://www.idpf.org/2007/opf" version="2.0" '
+        'unique-identifier="uid"><metadata '
+        'xmlns:dc="http://purl.org/dc/elements/1.1/">'
+        "<dc:title>T</dc:title><dc:language>en</dc:language>"
+        '<dc:identifier id="uid">u1</dc:identifier></metadata>'
+        "<manifest>"
+        '<item id="c1" href="c1.xhtml" media-type="application/xhtml+xml"/>'
+        '<item id="pm" href="page-map.xml" '
+        'media-type="application/oebps-page-map+xml"/>'
+        '<item id="c2" href="legacy.xml" '
+        'media-type="application/xhtml+xml"/>'
+        '</manifest><spine><itemref idref="c1"/></spine></package>'
+    )
+    PAGE_MAP = (
+        '<?xml version="1.0"?>'
+        '<page-map xmlns="http://www.idpf.org/2007/opf">'
+        '<page name="1" href="c1.xhtml"/><link>keep</link>'
+        "<source>src</source></page-map>"
+    )
+    DISPLAY_OPTIONS = (
+        '<?xml version="1.0"?>'
+        '<display_options xmlns="http://www.apple.com/ibooks/html">'
+        '<option name="page-spread" value="center"/>'
+        '<platform name="*"><option name="fixed-layout" value="true"/>'
+        "</platform></display_options>"
+    )
+    LEGACY_XML = (
+        '<?xml version="1.0"?>'
+        '<html xmlns="http://www.w3.org/1999/xhtml"><head><title>T</title>'
+        "</head><body><p>prose</p><link>keep</link><source>src</source></body>"
+        "</html>"
+    )
+
+    def _build(self, path):
+        with zipfile.ZipFile(path, "w") as z:
+            z.writestr("mimetype", "application/epub+zip")
+            z.writestr(
+                "META-INF/container.xml",
+                '<?xml version="1.0"?><container version="1.0" '
+                'xmlns="urn:oasis:names:tc:opendocument:xmlns:container">'
+                '<rootfiles><rootfile full-path="content.opf" '
+                'media-type="application/oebps-package+xml"/></rootfiles>'
+                "</container>",
+            )
+            z.writestr("content.opf", self.OPF)
+            z.writestr("c1.xhtml", "<html><body><p>prose</p></body></html>")
+            z.writestr("page-map.xml", self.PAGE_MAP)
+            z.writestr(
+                "META-INF/com.apple.ibooks.display-options.xml",
+                self.DISPLAY_OPTIONS,
+            )
+            z.writestr("legacy.xml", self.LEGACY_XML)
+
+    def test_sidecars_are_byte_identical_and_legacy_xml_still_repaired(self):
+        with tempfile.TemporaryDirectory() as td:
+            src = Path(td) / "in.epub"
+            dst = Path(td) / "out.epub"
+            self._build(src)
+            repair_epub(src, dst)
+            with zipfile.ZipFile(dst) as z:
+                page_map = z.read("page-map.xml")
+                display = z.read("META-INF/com.apple.ibooks.display-options.xml")
+                legacy = z.read("legacy.xml").decode("utf-8")
+        self.assertEqual(page_map.decode("utf-8"), self.PAGE_MAP)
+        self.assertEqual(display.decode("utf-8"), self.DISPLAY_OPTIONS)
+        # the manifest-declared XHTML .xml carrier still gets the HTML pass
+        self.assertIn("<link/>", legacy.replace("</link>", ""))
+        self.assertNotIn("<link>keep</link>", legacy)
+
+    def test_void_pairs_in_sidecars_are_not_counts(self):
+        # the report's self_close_void count comes only from the manifest-
+        # declared legacy.xml carrier (two void pairs): the page-map's own
+        # link/source pair would double the count if the sidecars still ran
+        with tempfile.TemporaryDirectory() as td:
+            src = Path(td) / "in.epub"
+            dst = Path(td) / "out.epub"
+            self._build(src)
+            report = repair_epub(src, dst)
+        self.assertEqual(report.fixes.get("self_close_void"), 4)
+
+
+class TestPaginationIndexByContentName(unittest.TestCase):
+    """Issue #46: the strip's per-document numbering flags were consumed by
+    a positional counter that three earlier `continue` branches (a dropped
+    stub, a replaced container, a non-UTF-8 skip) never advanced, so every
+    later content document read a SHIFTED document's verdict and lost its
+    own numbering. The lookup is by archive name now."""
+
+    CANTO = (
+        '<?xml version="1.0"?><html xmlns="http://www.w3.org/1999/xhtml">'
+        "<body>{paras}</body></html>"
+    )
+
+    @staticmethod
+    def _canto_body() -> str:
+        # standalone numbers 1..5 on both documents: the shared-value shape
+        # collect_internal_numbering flags as the book's own numbering, so
+        # neither canto may contribute page numbers (issue #38's guard)
+        long = (
+            "the quick brown fox jumped over the lazy dog and kept running "
+            "for many miles across the wide green fields under a bright sky"
+        )
+        paras = "".join(f"<p>{long}.</p><p>{n}</p>" for n in range(1, 6))
+        return TestPaginationIndexByContentName.CANTO.format(paras=paras)
+
+    def test_replaced_container_does_not_shift_the_numbering_flags(self):
+        with tempfile.TemporaryDirectory() as td:
+            src = Path(td) / "in.epub"
+            dst = Path(td) / "out.epub"
+            with zipfile.ZipFile(src, "w") as z:
+                z.writestr("mimetype", "application/epub+zip")
+                # the stale shape --fix-container replaces wholesale: the
+                # entry names an OPF that is not in the archive
+                z.writestr(
+                    "META-INF/container.xml",
+                    '<?xml version="1.0"?><container version="1.0" '
+                    'xmlns="urn:oasis:names:tc:opendocument:xmlns:container">'
+                    "<rootfiles><rootfile full-path='gone.opf' "
+                    'media-type="application/oebps-package+xml"/></rootfiles>'
+                    "</container>",
+                )
+                z.writestr(
+                    "content.opf",
+                    '<?xml version="1.0"?><package '
+                    'xmlns="http://www.idpf.org/2007/opf" version="2.0" '
+                    'unique-identifier="uid"><metadata '
+                    'xmlns:dc="http://purl.org/dc/elements/1.1/">'
+                    "<dc:title>T</dc:title><dc:language>en</dc:language>"
+                    '<dc:identifier id="uid">u1</dc:identifier></metadata>'
+                    "<manifest>"
+                    '<item id="c1" href="canto1.xhtml" '
+                    'media-type="application/xhtml+xml"/>'
+                    '<item id="c2" href="canto2.xhtml" '
+                    'media-type="application/xhtml+xml"/>'
+                    '</manifest><spine><itemref idref="c1"/>'
+                    '<itemref idref="c2"/></spine></package>',
+                )
+                z.writestr("canto1.xhtml", self._canto_body())
+                z.writestr("canto2.xhtml", self._canto_body())
+            report = repair_epub(
+                src, dst, RepairFlags(strip_pagination=True, fix_container=True)
+            )
+            self.assertIn("container_generated", report.fixes)
+            with zipfile.ZipFile(dst) as z:
+                canto1 = z.read("canto1.xhtml").decode("utf-8")
+            # the first canto kept its verse numbers: its own flagged verdict
+            # was read, not the container entry's
+            self.assertIn("<p>3</p>", canto1)
