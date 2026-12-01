@@ -1,5 +1,39 @@
 # bindery-cli Patch Notes
 
+## v1.2.11 (2026-11-30)
+
+### The audit battery's library mode tells the truth about unreadable books
+
+Three fixes in the audit surface, from the issue sweep. `bindery audit` stays
+read-only; what changed is which books print, fail the run, and take the tag.
+
+- **A shell advisory no longer crashes the run (#50).** The library report
+  appends four-element rows (book id, title, tag, analyzer result) for every
+  advisory, and `_shell_sections` unpacked three of them, so one shell book
+  in the library raised `ValueError` after the whole scan and lost every
+  report and tag behind it. It unpacks four now, exactly like its four
+  sibling advisory sections.
+- **A DRM-encrypted or broken-obfuscated-font book fails a library audit
+  (#51).** The archive verdict already said `problem` and the JSON record
+  carried it, but the console collection keyed on the corrupt count alone,
+  so a book whose unreadable entries are all encryption declared read as
+  `archive CLEAN`, exited 0, and never took `--tag`. Collection is
+  verdict-driven now, and each hit carries the verdict's own lines, so an
+  encrypted book prints its ENCRYPTED story instead of a corrupt count. The
+  readable-obfuscation OBFUSCATED advisory stays benign.
+- **An entry refused at the size cap is archive damage, not empty text
+  (#52).** The 32 MiB refusal was recorded into a local list that nothing
+  ever read: the book reported `archive CLEAN` and its oversized spine
+  document read as empty text (`EMPTY`). The refusal lands in
+  `book.corrupt` now, so the archive verdict names it. The read itself is
+  bounded at the cap (a lying central-directory size cannot buy an
+  unbounded decompression), the blob cache keeps only text surfaces
+  (images and fonts were held in memory for nothing), and the DOCTYPE and
+  ENTITY refusal scan covers the whole blob in ASCII and both UTF-16
+  spellings instead of the first 4 KiB of ASCII.
+
+Suite: 1065 tests.
+
 ## v1.2.10 (2026-11-30)
 
 ### The backup ring copies first, an equal repair writes nothing, and a failed census refuses

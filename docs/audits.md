@@ -67,7 +67,7 @@ Both `audit` and `library` reports classify manifest/NCX references that point t
 
 ## Archive integrity
 
-Every audit fully reads each archive entry (CRC + decompression), so a damaged download is reported CORRUPT, with the first broken entry named, instead of being mislabeled EMPTY by `emptytext`. `library --sweep` splits its `unreadable` bucket into `not_a_zip` / `truncated` / `encrypted` / `corrupt_entry`, so the right disease is visible without leaving the sweep.
+Every audit fully reads each archive entry (CRC + decompression), so a damaged download is reported CORRUPT, with the first broken entry named, instead of being mislabeled EMPTY by `emptytext`. An entry refused at the 32 MiB cap is reported by the same archive verdict: the refusal is damage-class advice (re-source), never a silent skip. The verdict drives the archive section, the exit code, and `--tag` in every mode, so a DRM-encrypted book or a book with broken obfuscated fonts fails a library audit exactly as a CRC-damaged one does; only readable font obfuscation stays the benign OBFUSCATED advisory. `library --sweep` splits its `unreadable` bucket into `not_a_zip` / `truncated` / `encrypted` / `corrupt_entry`, so the right disease is visible without leaving the sweep.
 
 ## Tagging flagged books (opt-in; the write is refused while Calibre runs)
 

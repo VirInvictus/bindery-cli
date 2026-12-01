@@ -922,9 +922,13 @@ layers (sliding-window density heuristics), empty or thin books, systemic OCR da
 single oversized content documents (one spine doc at or above 300k characters: readers refuse
 to render them even though the book totals normally), damaged archives (every archive entry
 is fully read for CRC + decompression, reporting CORRUPT rather than EMPTY; an entry above
-32 MiB is refused before decompression), and spine integrity
+32 MiB is refused before decompression and reported by the same archive verdict), and spine integrity
 issues. Manifest/NCX references to absent files are classified as either `convention` (ToC is bloated but
 present documents form a consecutive chapter span) or `fragment` (the span itself is broken).
+
+The archive verdict drives the archive section, the exit code, and `--tag` in
+every mode: a DRM-encrypted book or a book with broken obfuscated fonts fails a
+library audit exactly as a CRC-damaged one does.
 
 The archive verdict distinguishes font obfuscation from DRM: entries
 `encryption.xml` declares under a font-obfuscation algorithm (the IDPF `2008/embedding`
@@ -934,7 +938,8 @@ unreadable obfuscation entry is CORRUPT (a broken font, not a business model), a
 non-obfuscation algorithms give the ENCRYPTED verdict with its DRM skip advice.
 
 Untrusted metadata XML (OPF, NCX, container) is parsed through a DOCTYPE-and-ENTITY
-refusing parser: a declaration is refused before the stdlib parser sees it, and a
+refusing parser: a declaration is refused before the stdlib parser sees it, in ASCII
+or UTF-16 spelling and anywhere in the file, and a
 refused metadata file leaves the book reading as a shell.
 
 `cover` reads the package's own cover

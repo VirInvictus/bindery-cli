@@ -277,6 +277,21 @@ class Book:
 # metadata XML parser refuses DOCTYPE/ENTITY declarations, which is
 # defusedxml's entity protection without the dependency.
 _MAX_ENTRY_BYTES = 32 * 1024 * 1024
+# The entries whose bytes load_book keeps: the text surfaces the analyzers
+# consult. Images, fonts, and media are read for the CRC sweep and dropped
+# (issue #52's memory-retention point).
+_RAW_CACHE_SUFFIXES = (
+    ".xhtml",
+    ".html",
+    ".htm",
+    ".xht",
+    ".xml",
+    ".opf",
+    ".ncx",
+    ".css",
+    ".svg",
+    ".txt",
+)
 
 # Retention cap for non-spine content documents (v0.50.0): the contamination
 # analyzer sweeps the whole archive's html, but a pathological archive stops
@@ -290,6 +305,17 @@ CONTENT_EXTS = (".xhtml", ".html", ".htm")
 _ET_EMPTY = ET.Element("empty")
 
 
+def _has_dtd(blob: bytes) -> bool:
+    """A DOCTYPE or ENTITY declaration in any spelling xml.etree accepts.
+    The v0.43.0 scan read only the first 4 KiB as ASCII, so a declaration
+    behind a long leading comment or encoded as UTF-16 slipped through into
+    the parser (issue #52)."""
+    views = [blob.upper()]
+    for encoding in ("utf-16-le", "utf-16-be"):
+        views.append(blob.decode(encoding, "ignore").upper().encode("ascii", "ignore"))
+    return any(b"<!DOCTYPE" in v or b"<!ENTITY" in v for v in views)
+
+
 def _safe_xml_parse(blob: bytes | None):
     """xml.etree parse for UNTRUSTED metadata files, stdlib-hardened: a
     DOCTYPE or ENTITY declaration anywhere in the blob is refused before
@@ -298,8 +324,7 @@ def _safe_xml_parse(blob: bytes | None):
     treat that exactly like a missing file."""
     if blob is None:
         return None
-    head = blob[:4096].upper()
-    if b"<!DOCTYPE" in head or b"<!ENTITY" in head:
+    if _has_dtd(blob):
         return None
     try:
         return ET.fromstring(blob)
@@ -319,7 +344,6 @@ def load_book(path: Path) -> Book:
         nameset = set(names)
         corrupt: list[str] = []
         encrypted: list[str] = []
-        oversized: list[str] = []
         spine_missing = 0
         spine_missing_delim = 0
         dup_entries = len(names) - len(nameset)  # zip resolves last-wins
@@ -346,17 +370,30 @@ def load_book(path: Path) -> Book:
                 # v0.43.0 hardening: the declared size is checked BEFORE the
                 # read, so a bomb entry (a tiny zip that decompresses to
                 # gigabytes) is refused instead of downloaded into memory.
+                # Issue #52: a refused entry lands in `corrupt` (the archive
+                # verdict names it) instead of a local list nothing read —
+                # the discard read the book as CLEAN / emptytext EMPTY. The
+                # stream is also bounded at read time, so a lying declared
+                # size cannot buy an unbounded decompression either.
                 if z.getinfo(name).file_size > _MAX_ENTRY_BYTES:
-                    oversized.append(name)
+                    corrupt.append(name)
                     return None
-                blob = z.read(name)
+                with z.open(name) as f:
+                    blob = f.read(_MAX_ENTRY_BYTES + 1)
+                if len(blob) > _MAX_ENTRY_BYTES:
+                    corrupt.append(name)
+                    return None
             except Exception:
                 if name in encrypted_names:
                     encrypted.append(name)  # DRM, not damage
                 else:
                     corrupt.append(name)
                 return None
-            raw[name] = blob
+            # Only text surfaces are ever consulted again (spine docs, nav,
+            # extra html, OPF/NCX/container/encryption); caching every image
+            # and font held the whole archive in memory for nothing (#52).
+            if name.lower().endswith(_RAW_CACHE_SUFFIXES):
+                raw[name] = blob
             return blob
 
         # guard on the nameset: _read records a failed probe as corrupt, and
@@ -2759,15 +2796,19 @@ def _monolithic_sections(hits) -> int:
 
 
 def _corrupt_sections(hits) -> int:
+    """The archive flag section. Each hit carries the verdict's own lines, so
+    a DRM-encrypted book (issue #51) prints its ENCRYPTED story instead of a
+    corrupt count the verdict never measured."""
     if hits:
         print(f"{RED}{BOLD}CORRUPT ARCHIVES ({len(hits)}){RESET}")
-        for book_id, title, tag, n, first in sorted(hits):
+        for book_id, title, tag, lines in sorted(hits):
             print(f"  {RED}#{book_id}{RESET} [{tag}] {title}")
-            print(f"    corrupt:{n} (first: {first}): damaged archive; re-source")
+            for line in lines:
+                print(f"    {line}")
         print()
         print(
             f"{RED}{BOLD}archive FOUND{RESET}: {len(hits)} file(s) need re-sourcing "
-            f"(a damaged archive is not a content decision)."
+            f"or are not readable (a damaged archive is not a content decision)."
         )
         return 1
     print(f"{GREEN}{BOLD}archive CLEAN{RESET}: every entry fully readable.")
@@ -2806,7 +2847,10 @@ def _shell_sections(advisory) -> int:
             f"{YELLOW}{BOLD}SHELL BOOKS ({len(advisory)} to re-source;"
             f" reported, not flagged){RESET}"
         )
-        for book_id, title, tag in sorted(advisory):
+        # the advisory rows carry the analyzer result as a fourth element,
+        # exactly like completeness/cover/tocdrift/contamination; unpacking
+        # three of four crashed the whole library run (issue #50)
+        for book_id, title, tag, _r in sorted(advisory):
             print(f"  {YELLOW}#{book_id}{RESET} [{tag}] {title}")
     return 0
 
@@ -3059,10 +3103,13 @@ def run_library(
             continue
         scanned += 1
         corrupt_r = analyze_corrupt(book)
-        if corrupt_r["n"]:
-            corrupt_hits.append(
-                (book_id, title, tag, corrupt_r["n"], corrupt_r["first"])
-            )
+        # The verdict drives collection, not the corrupt count alone: a
+        # DRM-encrypted or broken-obfuscated-font book has n == 0 and must
+        # still print, fail the run, and take the tag (issue #51). The
+        # obfuscated advisory below and the JSON record stay unchanged.
+        c_problem, _c_status, c_lines = _corrupt_verdict(corrupt_r)
+        if c_problem:
+            corrupt_hits.append((book_id, title, tag, c_lines))
         if corrupt_r["obfuscated_n"]:
             obfuscated_hits.append((book_id, title, tag, corrupt_r))
         # the archive verdict is always recorded: OBFUSCATED (benign) and OK

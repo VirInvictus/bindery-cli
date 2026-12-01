@@ -223,9 +223,18 @@ The rules that bite. Each states the rule and the one reason behind it.
 - Advisory analyzers (`completeness`, `cover`, `tocdrift`, `contamination`, `shell`)
   never flag a book and never move the exit code.
 - Untrusted metadata XML goes through `_safe_xml_parse`: DOCTYPE and ENTITY
-  declarations are refused before `xml.etree` sees them, and a refused metadata file
+  declarations are refused before `xml.etree` sees them (the scan covers the whole
+  blob in ASCII and both UTF-16 spellings, not a prefix), and a refused metadata file
   yields the shell book. A single entry above `_MAX_ENTRY_BYTES` (32 MiB) is refused
-  before decompression. `Book.extra_docs` retains non-spine html under a 64 MiB cap.
+  before decompression and lands in `book.corrupt`: the refusal must surface in the
+  archive verdict, never in a list nothing reads (the 2026-11-30 sweep found the
+  discard reading oversized books as CLEAN). The blob cache keeps only text surfaces;
+  images and fonts are read for the CRC sweep and dropped. `Book.extra_docs` retains
+  non-spine html under a 64 MiB cap.
+- The library mode's archive collection is verdict-driven (`_corrupt_verdict` says
+  problem), not `corrupt_r["n"]`-driven: an encrypted or broken-obfuscated-font book
+  has `n == 0` and must still print, fail the run, and take the tag. The corrupt
+  hit carries the verdict's own lines, so the section renders the ENCRYPTED story.
 - `analyze_cover` resolves manifest hrefs against the OPF's directory
   (`Book.opf_path`), not the archive root.
 - The console renderer loads through the module-level `_LazyUI` proxy. A plain

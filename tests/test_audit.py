@@ -5,6 +5,9 @@ import os
 import pathlib
 import tempfile
 import unittest
+from unittest import mock
+
+from test_library import make_library
 
 from bindery import audit
 
@@ -2459,3 +2462,136 @@ class TestObfuscatedVsDrm(unittest.TestCase):
         out = buf.getvalue()
         self.assertEqual(rc, 0)  # benign: never fails the run
         self.assertIn("OBFUSCATED", out)
+
+
+class TestLibraryModeUnreadableAndShell(unittest.TestCase):
+    """The 2026-11-30 sweep's audit batch: a shell advisory must not crash the
+    library run (#50); a DRM-encrypted book must print, fail the run, and take
+    the tag instead of reading CLEAN at exit 0 (#51); and an entry refused at
+    the size cap must surface in the archive verdict instead of reading as
+    empty text (#52)."""
+
+    CONTAINER = TestEmptyTextScan.CONTAINER
+    OPF = TestEmptyTextScan.OPF
+
+    def _epub_bytes(self, shell=False, encrypted=False, big=False):
+        import zipfile as zf
+
+        body = (
+            b"<html><body>" + b"<p>prose</p>" * 120 + b"</body></html>"
+            if big
+            else b"<html><body><p>prose</p></body></html>"
+        )
+        buf = io.BytesIO()
+        with zf.ZipFile(buf, "w") as z:
+            z.writestr("mimetype", "application/epub+zip")
+            z.writestr("META-INF/container.xml", self.CONTAINER)
+            opf = self.OPF
+            if shell:
+                # the shell shape: one spine doc ships, the manifest names a
+                # second file the archive never carried (the sliver pattern)
+                opf = (
+                    '<package xmlns="http://www.idpf.org/2007/opf">'
+                    "<manifest>"
+                    '<item id="c1" href="text.xhtml" '
+                    'media-type="application/xhtml+xml"/>'
+                    '<item id="c2" href="missing.xhtml" '
+                    'media-type="application/xhtml+xml"/>'
+                    "</manifest>"
+                    '<spine><itemref idref="c1"/><itemref idref="c2"/></spine>'
+                    "</package>"
+                )
+            z.writestr("content.opf", opf)
+            z.writestr("text.xhtml", body)
+            if encrypted:
+                z.writestr(
+                    "META-INF/encryption.xml",
+                    '<encryption xmlns="urn:oasis:names:tc:opendocument:'
+                    'xmlns:container"><EncryptedData><CipherData>'
+                    '<CipherReference URI="text.xhtml"/>'
+                    "</CipherData></EncryptedData></encryption>",
+                )
+        raw = bytearray(buf.getvalue())
+        if encrypted:
+            # set the general-purpose encryption bit on the text.xhtml entry
+            # in both headers, so zipfile raises on read exactly as for DRM
+            for sig in (b"PK\x03\x04", b"PK\x01\x02"):
+                j = raw.find(sig)
+                while j != -1:
+                    if sig == b"PK\x03\x04":
+                        name_len = int.from_bytes(raw[j + 26 : j + 28], "little")
+                        name = bytes(raw[j + 30 : j + 30 + name_len])
+                        if name == b"text.xhtml":
+                            raw[j + 6] |= 0x1
+                            break
+                    else:
+                        name_len = int.from_bytes(raw[j + 28 : j + 30], "little")
+                        name = bytes(raw[j + 46 : j + 46 + name_len])
+                        if name == b"text.xhtml":
+                            raw[j + 8] |= 0x1
+                            break
+                    j = raw.find(sig, j + 4)
+        return bytes(raw)
+
+    def _library(self, epub_bytes):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = make_library(pathlib.Path(tmp.name))
+        (root / "Author" / "Title (1)" / "Title - Author.epub").write_bytes(epub_bytes)
+        cwd = os.getcwd()
+        self.addCleanup(os.chdir, cwd)
+        os.chdir(root)
+        return root
+
+    def _run_library(self, selected=("archive", "emptytext", "shell")):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            rc = audit.run_library(list(selected), 2000, 20000)
+        return rc, out.getvalue()
+
+    def test_shell_advisory_does_not_crash_the_library_run(self):
+        self._library(self._epub_bytes(shell=True))
+        rc, text = self._run_library(("shell",))
+        # advisory by contract: reported, never a crash, never a failure
+        self.assertEqual(rc, 0)
+        self.assertIn("SHELL BOOKS", text)
+
+    def test_drm_book_fails_the_library_run_and_reads_unreadable(self):
+        self._library(self._epub_bytes(encrypted=True))
+        rc, text = self._run_library()
+        self.assertNotIn("archive CLEAN", text)
+        self.assertIn("DRM-protected", text)
+        self.assertEqual(rc, 1)
+        # --json rides run_library's json_path argument; the console verdict
+        # is the contract under test here, so the record is checked by the
+        # next test rather than a CLI round trip.
+
+    def test_drm_book_takes_the_json_problem_record(self):
+        root = self._library(self._epub_bytes(encrypted=True))
+        jout = root / "audit.json"
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            rc = audit.run_library(
+                ["archive", "emptytext"], 2000, 20000, json_path=jout
+            )
+        data = json.loads(jout.read_text())
+        record = data["books"][0]
+        self.assertEqual(record["verdicts"]["archive"]["problem"], True)
+        self.assertEqual(record["status"], "problem")
+        self.assertEqual(rc, 1)
+
+    def test_size_refused_entry_is_archive_damage_not_empty(self):
+        # issue #52: an entry refused at the size cap used to vanish into a
+        # local list nobody read, so the book read archive CLEAN / emptytext
+        # EMPTY instead of the archive verdict naming the refusal
+        # the body is the biggest entry (120 prose paragraphs, about 1.5 KB
+        # decompressed), so a cap of 1000 refuses exactly the body document
+        root = self._library(self._epub_bytes(big=True))
+        book_path = root / "Author" / "Title (1)" / "Title - Author.epub"
+        with mock.patch.object(audit, "_MAX_ENTRY_BYTES", 1000):
+            book = audit.load_book(book_path)
+        self.assertIn("text.xhtml", book.corrupt)
+        r = audit.analyze_corrupt(book)
+        problem, status, _lines = audit._corrupt_verdict(r)
+        self.assertTrue(problem)
+        self.assertEqual(status, "CORRUPT")
