@@ -780,6 +780,7 @@ class TestNoChangeMeasuredResiduals(unittest.TestCase):
             )
             out, err = io.StringIO(), io.StringIO()
             with (
+                mock.patch("bindery.cli.epubcheck_available", return_value=True),
                 mock.patch(
                     "bindery.cli.run_epubcheck",
                     side_effect=AssertionError("the no-change path must not oracle"),
