@@ -167,11 +167,11 @@ The rules that bite. Each states the rule and the one reason behind it.
 - `--strip-watermarks` deletes the outermost wrapper whose entire visible text is
   the stamp. An inline stamp link with no wrapper is deleted only under the
   fallback's two conditions: it is the only `<a>` in the match and its body is
-  tag-free text of at most 120 normalized characters, or its visible text is exactly
-  the watermark. Anything larger is refused, counted in
+  tag-free text of at most 120 normalized characters that carries the stamp's own
+  text (issue #40: a short sentence inside a stamp href is display text), or its
+  visible text is exactly the watermark. Anything larger is refused, counted in
   `RepairReport.watermark_refusals`, and surfaced by `run phase1` as a
-  `manual_watermark_repair` decision. The first condition is looser than it sounds
-  (see #40 under Known limitations).
+  `manual_watermark_repair` decision.
 - `--strip-stub-docs` keys on identical body text across at least three documents
   and 30% of the spine, pooled from the `<body>` span. A page carrying an `<img>` or
   `<image>` is exempt whatever short text it holds. A book whose whole spine is the
