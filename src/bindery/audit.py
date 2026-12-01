@@ -375,6 +375,23 @@ def _image_dimensions(head: bytes) -> tuple[int, int] | None:
             if seg_len < 2:
                 return None
             i += 2 + seg_len
+    if head[:4] == b"RIFF" and head[8:12] == b"WEBP" and len(head) >= 30:
+        chunk = head[12:16]
+        if chunk == b"VP8X":
+            # the canvas size is stored minus one, 24-bit little-endian
+            w = 1 + int.from_bytes(head[24:27], "little")
+            h = 1 + int.from_bytes(head[27:30], "little")
+            return (w, h) if w and h else None
+        if chunk == b"VP8 " and len(head) >= 26:
+            if head[23] == 0x9D and head[24] == 0x01 and head[25] == 0x2A:
+                w = int.from_bytes(head[26:28], "little") & 0x3FFF
+                h = int.from_bytes(head[28:30], "little") & 0x3FFF
+                return (w, h) if w and h else None
+        if chunk == b"VP8L" and len(head) >= 25 and head[20] == 0x2F:
+            bits = int.from_bytes(head[21:25], "little")
+            w = (bits & 0x3FFF) + 1
+            h = ((bits >> 14) & 0x3FFF) + 1
+            return (w, h) if w and h else None
     return None
 
 
@@ -1536,29 +1553,37 @@ def analyze_imagescan(book: Book) -> dict:
         html_text = book.docs.get(doc, "")
         if not html_text:
             continue
-        if re.search(r'<meta[^>]+name\s*=\s*["\']viewport', html_text, re.IGNORECASE):
-            viewport = True
         if not re.search(r"<img\b|<image\b", html_text, re.IGNORECASE):
             continue
-        if _visible_chars(html_text) >= _IMAGE_CARRIER_CHARS:
+        if _visible_chars(_body_visible_text(html_text)) >= _IMAGE_CARRIER_CHARS:
             continue
         carriers += 1
+        # the viewport meta names the page's own layout: it is a
+        # fixed-layout signal only on the carrier docs themselves (a
+        # reflowable page-scan can cargo-cult one meta in a single doc)
+        if re.search(
+            r'<meta[^>]+name\s*=\s*["\']viewport["\']', html_text, re.IGNORECASE
+        ):
+            viewport = True
         doc_dir = os.path.dirname(doc)
         img_its = re.finditer(
-            r"<img\b[^>]*\bsrc\s*=\s*([\"'])(.*?)\1", html_text, re.IGNORECASE
+            r"<img\b[^>]*(?<![\w:.-])src\s*=\s*([\"'])(.*?)\1",
+            html_text,
+            re.IGNORECASE,
         )
         image_its = re.finditer(
-            r"<image\b[^>]*\b(?:xlink:)?href\s*=\s*([\"'])(.*?)\1",
+            r"<image\b[^>]*(?<![\w:.-])(?:xlink:)?href\s*=\s*([\"'])(.*?)\1",
             html_text,
             re.IGNORECASE,
         )
         for im in list(img_its) + list(image_its):
             # the cover analyzer's shape: percent-decoded, fragment-less,
-            # normalized to the archive spelling
+            # backslash-normalized, matched against the archive spelling
             target = _pct_decode(im.group(2).split("#", 1)[0])
             if not target:
                 continue
             resolved = os.path.normpath(f"{doc_dir}/{target}" if doc_dir else target)
+            resolved = resolved.replace("\\", "/")
             dims = book.image_dims.get(resolved)
             if dims is None:
                 continue
@@ -3016,7 +3041,8 @@ def _imagescan_dir(r: dict) -> tuple[bool, str, list[str]]:
     return (False, "OK", lines)
 
 
-def _imagescan_sections(hits) -> int:
+def _imagescan_sections(hits, fxl_hits) -> int:
+    rc = 0
     if hits:
         print(f"{RED}{BOLD}IMAGE-PAGE BOOKS ({len(hits)}){RESET}")
         for book_id, title, tag, r in sorted(hits):
@@ -3030,9 +3056,25 @@ def _imagescan_sections(hits) -> int:
             f"{RED}{BOLD}imagescan FOUND{RESET}: {len(hits)} book(s) are page "
             f"scans (the text battery cannot verify them)."
         )
-        return 1
-    print(f"{GREEN}{BOLD}imagescan CLEAN{RESET}: no page-scan spine.")
-    return 0
+        rc |= 1
+    if fxl_hits:
+        # declared fixed layouts whose page images run small: a quality
+        # signal, a different remedy than a page scan
+        print(
+            f"{YELLOW}{BOLD}FIXED-LAYOUT, LOW-RESOLUTION ({len(fxl_hits)};"
+            f" legitimate format, small page images){RESET}"
+        )
+        for book_id, title, tag, r in sorted(fxl_hits):
+            print(f"  {YELLOW}#{book_id}{RESET} [{tag}] {title}")
+            print(
+                f"    median page-image width {r['median_width']}px: check the "
+                "scan quality before accepting"
+            )
+        print()
+        rc |= 1
+    if not hits and not fxl_hits:
+        print(f"{GREEN}{BOLD}imagescan CLEAN{RESET}: no page-scan spine.")
+    return rc
 
 
 def _shell_sections(advisory) -> int:
@@ -3267,6 +3309,7 @@ def run_library(
     ocr_found: list[tuple] = []
     mono_hits: list[tuple] = []
     imagescan_hits: list[tuple] = []
+    fxl_hits: list[tuple] = []
     completeness_advisory: list[tuple] = []
     shell_advisory: list[tuple] = []
     cover_advisory: list[tuple] = []
@@ -3377,7 +3420,13 @@ def run_library(
             r = analyze_imagescan(book)
             problem, status, _lines = _imagescan_dir(r)
             if problem:
-                imagescan_hits.append((book_id, title, tag, r))
+                if status == "FIXED-LAYOUT":
+                    # a legitimate format whose page images run small: a
+                    # quality signal with its own remedy, never the
+                    # page-scan banner (review of 3ebb2d7)
+                    fxl_hits.append((book_id, title, tag, r))
+                else:
+                    imagescan_hits.append((book_id, title, tag, r))
             _record_verdict(record, "imagescan", (problem, status, _lines))
 
         if "completeness" in selected and not _archive_owns_body(corrupt_r):
@@ -3438,7 +3487,7 @@ def run_library(
         elif key == "monolithic":
             rc |= _monolithic_sections(mono_hits)
         elif key == "imagescan":
-            rc |= _imagescan_sections(imagescan_hits)
+            rc |= _imagescan_sections(imagescan_hits, fxl_hits)
         elif key == "completeness":
             rc |= _completeness_sections(completeness_advisory)
         elif key == "shell":

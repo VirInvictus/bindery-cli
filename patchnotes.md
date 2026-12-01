@@ -36,7 +36,7 @@ fix, all in the acquisition pipeline the run verbs serve.
   attribute is legal and the flag removes nothing, and an unknown package
   version licenses nothing.
 
-Suite: 1094 tests.
+Suite: 1097 tests.
 
 
 ## v1.2.14 (2026-11-30)

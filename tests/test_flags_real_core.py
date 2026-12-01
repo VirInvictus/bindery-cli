@@ -81,6 +81,20 @@ def _fixtures() -> dict:
     c1 = _item("c1", "c1.xhtml")
     r1 = _ref("c1")
     plain = _doc("<p>word word word word</p>")
+    scheme_opf = (
+        '<?xml version="1.0"?><package '
+        'xmlns="http://www.idpf.org/2007/opf" version="3.0" '
+        'unique-identifier="uid"><metadata '
+        'xmlns:dc="http://purl.org/dc/elements/1.1/">'
+        "<dc:title>t</dc:title><dc:language>en</dc:language>"
+        '<dc:identifier id="uid" opf:scheme="isbn">9780000000000'
+        "</dc:identifier></metadata>"
+        f"<manifest>{c1}</manifest><spine>{r1}</spine></package>"
+    )
+    scheme_entries = {
+        "OEBPS/content.opf": scheme_opf,
+        "OEBPS/c1.xhtml": plain,
+    }
     delim_manifest = _opf([c1, _item("d", "Book_#01.htm")], [r1, _ref("d")])
     delim_entries = {
         "OEBPS/content.opf": delim_manifest,
@@ -96,6 +110,7 @@ def _fixtures() -> dict:
         "OEBPS/k[1].htm": plain,
     }
     return {
+        "--fix-opf-scheme": (scheme_entries, "opf_scheme_stripped"),
         "--fix-ids": (
             {
                 "OEBPS/content.opf": _opf([_item("1bad", "c1.xhtml")], [_ref("1bad")]),
@@ -734,6 +749,12 @@ class FlagEndToEndTests(unittest.TestCase):
     def test_fix_container(self):
         self.assertGreaterEqual(
             self._fixes_for("--fix-container")["container_generated"], 1
+        )
+
+    def test_fix_opf_scheme(self):
+        # issue #45: the EPUB 2 identifier attribute on an EPUB 3 package
+        self.assertGreaterEqual(
+            self._fixes_for("--fix-opf-scheme")["opf_scheme_stripped"], 1
         )
 
     def test_fix_media_types(self):

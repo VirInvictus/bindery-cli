@@ -3278,10 +3278,6 @@ def repair_epub(
                     text, n = fix_pagelist_class(text)
                     if n:
                         counts["pagelist_class_added"] = n
-                if flags.fix_opf_scheme:
-                    text, n = fix_opf_scheme(text)
-                    if n:
-                        counts["opf_scheme_stripped"] = n
                 if space_renames:
                     text, n = rewrite_space_renames(
                         text,
@@ -3371,7 +3367,8 @@ def repair_epub(
                     report.files_changed += 1
                     data = text.encode("utf-8")
             elif low.endswith(".opf") and (
-                flags.fix_ids
+                flags.fix_opf_scheme
+                or flags.fix_ids
                 or flags.page_map
                 or flags.strip_epub3_attrs
                 or flags.prune_missing
@@ -3392,6 +3389,15 @@ def repair_epub(
                 or flags.prune_dead_spine
             ):
                 opf_changed = False
+                if flags.fix_opf_scheme:
+                    # First in the branch, with the version gate: the
+                    # attribute is EPUB 2 vocabulary on a 3.x package
+                    # (issue #45), and every later reader of this text
+                    # should see the repaired spelling.
+                    text, n = fix_opf_scheme(text)
+                    if n:
+                        report.add({"opf_scheme_stripped": n})
+                        opf_changed = True
                 if flags.package_version:
                     # First in the branch: the version declaration is the
                     # package's self-description, and every later reader of

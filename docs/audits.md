@@ -96,6 +96,11 @@ conversion shape) passes the text battery on thin OCR, and the text analyzers
 cannot deep-verify it, so the verdict is re-source from a text edition. A
 declared fixed layout stays advisory (`FIXED-LAYOUT`), with the median
 page-image width parsed from image headers (PNG IHDR, GIF screen descriptor,
-JPEG SOF; header-only, bounded reads, no full decodes) as the quality line;
-a median width under 800px flags. Thresholds live beside the analyzer
+JPEG SOF, WebP VP8X/VP8/VP8L; header-only, bounded reads, no full decodes)
+as the quality line; a median width under 800px flags as a low-resolution
+FIXED-LAYOUT book -- its own class in the library report's imagescan
+section, with a check-the-scan-quality remedy, never the page-scan banner.
+Only `IMAGE-PAGE BOOK` books take the audit tag: the low-resolution
+fixed-layout class is a quality signal, the same shape as a THIN emptytext
+advisory. Thresholds live beside the analyzer
 (`_IMAGE_CARRIER_*`, `_LOW_RES_WIDTH` in `audit.py`).

@@ -2700,6 +2700,38 @@ class TestImagescan(unittest.TestCase):
         self.assertEqual(status, "FIXED-LAYOUT")
         self.assertTrue(any("800px" in ln for ln in lines))
 
+    def test_low_res_fixed_layout_is_its_own_class(self):
+        # a declared fixed layout whose page images run small is a quality
+        # signal with its own remedy, never the page-scan banner (review of
+        # 3ebb2d7); the library sections keep the two classes apart
+        meta = '<meta property="rendition:layout">pre-paginated</meta>'
+        small_png = (
+            b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x01\x40"
+            b"\x00\x00\x01\xf0\x08\x06\x00\x00\x00"
+            b"\xff\xff\xff\xffIEND"
+        )
+        bodies = [self._carrier() for _ in range(9)]
+        with tempfile.TemporaryDirectory() as tmp:
+            p = self._epub(tmp, bodies, image_bytes=small_png, opf_extra=meta)
+            book = audit.load_book(p)
+        r = audit.analyze_imagescan(book)
+        self.assertEqual(r["median_width"], 320)
+        problem, status, _lines = audit._imagescan_dir(r)
+        self.assertTrue(problem)
+        self.assertEqual(status, "FIXED-LAYOUT")
+
+    def test_webp_headers_parse(self):
+        # a legal EPUB 3.3 core media type: the VP8X canvas and the lossy
+        # VP8 frame both carry the dimensions in the bounded head
+        vp8x = b"\x52\x49\x46\x46\x16\x00\x00\x00\x57\x45\x42\x50\x56\x50\x38\x58\x0e\x00\x00\x00\x10\x00\x00\x00\x3f\x01\x00\x2b\x01\x00"
+        vp8 = (
+            b"RIFF\x24\x00\x00\x00WEBPVP8 \x18\x00\x00\x00"
+            b"\x00\x00\x00\x9d\x01\x2a\x40\x01\x58\x02"
+            b"\x00\x00\x00\x00\x00"
+        )
+        self.assertEqual(audit._image_dimensions(vp8x), (320, 300))
+        self.assertEqual(audit._image_dimensions(vp8), (320, 600))
+
     def test_text_book_reads_ok(self):
         bodies = [self._text_page() for _ in range(9)]
         with tempfile.TemporaryDirectory() as tmp:
