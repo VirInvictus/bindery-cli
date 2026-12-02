@@ -31,6 +31,7 @@ from __future__ import annotations
 import html
 import re
 from dataclasses import dataclass, field
+from functools import lru_cache
 
 
 @dataclass(frozen=True)
@@ -154,13 +155,21 @@ def _norm(element: str) -> str:
     return re.sub(r"\s+", " ", text).strip().lower()
 
 
+@lru_cache(maxsize=512)
+def _close_pattern(name: str) -> re.Pattern[str]:
+    """The open/close scanner for one tag name, compiled once per name instead
+    of once per call: the ancestor checks call it for every wrapper candidate
+    on every stamp occurrence (#66)."""
+    return re.compile(
+        rf"<(/?)({re.escape(name)})\b[^>]*?(/?)>", re.IGNORECASE | re.DOTALL
+    )
+
+
 def _matching_close(html: str, name: str, open_end: int) -> tuple[int, int] | None:
     """Span of the close tag matching a `name` element already opened just before
     `open_end` (which must point past that opening tag's '>')."""
     depth = 1
-    pat = re.compile(
-        rf"<(/?)({re.escape(name)})\b[^>]*?(/?)>", re.IGNORECASE | re.DOTALL
-    )
+    pat = _close_pattern(name)
     for m in pat.finditer(html, open_end):
         closing, _, selfclose = m.group(1), m.group(2), m.group(3)
         if selfclose:
@@ -174,41 +183,72 @@ def _matching_close(html: str, name: str, open_end: int) -> tuple[int, int] | No
     return None
 
 
-def _ancestors(html: str, a_start: int, a_end: int):
-    """Yield (open_start, close_end) for wrapper elements enclosing [a_start, a_end],
-    outermost first."""
+def _stack_snapshots(html: str, starts: list[int]) -> list[list[tuple[str, int, int]]]:
+    """The open-element stack at each query position, ONE tag pass instead of a
+    rescan from offset 0 per match. Each snapshot lists the (name, open_start,
+    open_end) of every non-void, non-self-closing element open strictly before
+    the position, outermost first: the same state the per-match `[0, a_start)`
+    scan used to build. A monolithic document with hundreds of per-page stamps
+    paid that full prefix scan per stamp (#66)."""
+    snaps: list[list[tuple[str, int, int]]] = []
+    if not starts:
+        return snaps
+    limit = starts[-1]
+    tags = [
+        (m.start(), m.end(), m.group(1), m.group(2).lower(), m.group(3))
+        for m in TAG.finditer(html, 0, limit)
+    ]
+    # The old per-match window [0, a_start) admitted only tags that CLOSE at
+    # or before the query position (finditer's endpos bounds the whole
+    # match), so a broken start tag whose [^>]* body swallows an embedded
+    # `<a>` and straddles the match stays out of the snapshot. Consumption
+    # is gated on the tag's end, and a tag skipped as straddling stays
+    # queued: its end can land inside a LATER target, exactly where the old
+    # windows admitted it.
+    used = [False] * len(tags)
+    i = 0
     stack: list[tuple[str, int, int]] = []
-    for m in TAG.finditer(html, 0, a_start):
-        closing, name, selfclose = m.group(1), m.group(2).lower(), m.group(3)
-        if name in VOID or selfclose:
-            continue
-        if closing:
-            for i in range(len(stack) - 1, -1, -1):
-                if stack[i][0] == name:
-                    del stack[i:]
-                    break
-        else:
-            stack.append((name, m.start(), m.end()))
-
-    for name, ostart, oend in stack:
-        if name not in WRAPPERS:
-            continue
-        close = _matching_close(html, name, oend)
-        if close and close[0] >= a_end:
-            yield ostart, close[1]
+    for target in starts:
+        j = i
+        while j < len(tags) and tags[j][0] < target:
+            if not used[j] and tags[j][1] <= target:
+                start, end, closing, name, selfclose = tags[j]
+                used[j] = True
+                if name in VOID or selfclose:
+                    j += 1
+                    continue
+                if closing:
+                    for k in range(len(stack) - 1, -1, -1):
+                        if stack[k][0] == name:
+                            del stack[k:]
+                            break
+                else:
+                    stack.append((name, start, end))
+            j += 1
+        # retire consumed heads; every materialized tag ends within the
+        # last query's window, so nothing else can be permanently skipped
+        while i < len(tags) and used[i]:
+            i += 1
+        snaps.append(list(stack))
+    return snaps
 
 
 def _pure_wrapper_span(
-    html: str, start: int, end: int, wm: Watermark
+    html: str, snap: list[tuple[str, int, int]], start: int, end: int, wm: Watermark
 ) -> tuple[int, int] | None:
-    """The outermost wrapper enclosing [start, end] whose entire visible text is the
-    watermark (one or more repetitions) and which holds no media; else None."""
-    for ostart, cend in _ancestors(html, start, end):  # outermost first
-        element = html[ostart:cend]
-        if MEDIA.search(element):
+    """The outermost wrapper in the snapshot enclosing [start, end] whose entire
+    visible text is the watermark (one or more repetitions) and which holds no
+    media; else None. Outermost first: the snapshot is in open order."""
+    for name, ostart, oend in snap:
+        if name not in WRAPPERS:
             continue
-        if wm.pure.fullmatch(_norm(element)):
-            return ostart, cend
+        close = _matching_close(html, name, oend)
+        if close and close[0] >= end:
+            element = html[ostart : close[1]]
+            if MEDIA.search(element):
+                continue
+            if wm.pure.fullmatch(_norm(element)):
+                return ostart, close[1]
     return None
 
 
@@ -238,23 +278,55 @@ def _strip_anchored(html: str, wm: Watermark) -> tuple[str, int, int]:
     is left untouched and counted as a refusal for manual repair."""
     if wm.anchor is None:
         return html, 0, 0
-    # Matches are decided left to right; deletions are applied right to left
-    # afterwards so spans stay valid. A pure wrapper may swallow several
-    # matches (its stamp may repeat), so the scan resumes past the wrapper.
-    actions: list[tuple[int, int]] = []
-    refusals = 0
+    # Matches are decided left to right against ONE tag scan; deletions are
+    # applied right to left afterwards so spans stay valid. A pure wrapper may
+    # swallow several matches (its stamp may repeat): `covered_end` carries the
+    # same skip rule the lazy scan's `pos` advance did, so a match starting
+    # inside an accepted (or refused) span is never decided.
+    matches: list[re.Match[str]] = []
     pos = 0
     while (m := wm.anchor.search(html, pos)) is not None:
-        span = _pure_wrapper_span(html, m.start(), m.end(), wm)
+        matches.append(m)
+        pos = m.end()
+    snaps = _stack_snapshots(html, [m.start() for m in matches])
+    actions: list[tuple[int, int]] = []
+    refusals = 0
+    covered_end = -1
+    queue = list(zip(matches, snaps, strict=True))
+    while queue:
+        m, snap = queue.pop(0)
+        if m.start() < covered_end:
+            # The lazy loop this replaces resumed its search AT covered_end
+            # after an accept, so a covered match that ends beyond it (an
+            # unclosed stamp anchor swallowing to a distant </a>) never hid
+            # a match from it. The collector chains by each match's end, so
+            # those shadowed matches are missing here: re-run the search
+            # from covered_end, splice everything it finds before this
+            # match's end back into the queue, and decide them in order.
+            if m.end() > covered_end:
+                extra: list[re.Match[str]] = []
+                p = covered_end
+                while (
+                    found := wm.anchor.search(html, p)
+                ) is not None and found.start() < m.end():
+                    extra.append(found)
+                    p = found.end()
+                if extra:
+                    extra_snaps = _stack_snapshots(
+                        html, [found.start() for found in extra]
+                    )
+                    queue[:0] = list(zip(extra, extra_snaps, strict=True))
+            continue
+        span = _pure_wrapper_span(html, snap, m.start(), m.end(), wm)
         if span is not None:
             actions.append(span)
-            pos = span[1]
+            covered_end = span[1]
         elif _anchored_fallback_safe(m, wm):
             actions.append((m.start(), m.end()))
-            pos = m.end()
+            covered_end = m.end()
         else:
             refusals += 1
-            pos = m.end()
+            covered_end = m.end()
     for start, end in reversed(actions):
         html = html[:start] + html[end:]
     return html, len(actions), refusals
@@ -271,18 +343,24 @@ def _strip_text(html: str, wm: Watermark) -> tuple[str, int]:
     the length (Turkish `'\u0130'.lower()` is two code points), shifting every
     later offset and slicing the wrong span (issue #63). Matches are decided
     left to right and deletions applied right to left afterwards, the same
-    shape as `_strip_anchored`, which also retires the restart-from-zero
-    rescan this loop used to pay per removal."""
+    shape as `_strip_anchored`: one tag scan for the whole pass, with
+    `covered_end` skipping matches swallowed by an accepted wrapper."""
     pattern = re.compile(re.escape(wm.text_sig), re.IGNORECASE)
-    actions: list[tuple[int, int]] = []
+    matches: list[re.Match[str]] = []
     pos = 0
     while (m := pattern.search(html, pos)) is not None:
-        span = _pure_wrapper_span(html, m.start(), m.end(), wm)
+        matches.append(m)
+        pos = m.end()
+    snaps = _stack_snapshots(html, [m.start() for m in matches])
+    actions: list[tuple[int, int]] = []
+    covered_end = -1
+    for m, snap in zip(matches, snaps, strict=True):
+        if m.start() < covered_end:
+            continue
+        span = _pure_wrapper_span(html, snap, m.start(), m.end(), wm)
         if span is not None:
             actions.append(span)
-            pos = span[1]
-        else:
-            pos = m.end()  # not a pure watermark wrapper; skip it
+            covered_end = span[1]
     for start, end in reversed(actions):
         html = html[:start] + html[end:]
     return html, len(actions)

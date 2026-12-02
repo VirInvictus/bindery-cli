@@ -51,10 +51,19 @@ class OracleTimeout(RuntimeError):
     """
 
 
-def oracle_timeout_for(path: Path, base: int = 300) -> int:
+def oracle_timeout_for(
+    path: Path, base: int = 300, entry_count: int | None = None
+) -> int:
     """The epubcheck budget for one book: the base, plus a minute per
     started 10 MB above 10 MB, plus a minute per started 500 archive
     entries above 1,000, capped at 30 minutes (issues #15, #24).
+
+    `entry_count` supplies the archive's entry total for the entry term
+    when the caller already holds it (#66): the gate runs the budget twice
+    per book (before and after), and the old shape opened each archive
+    once per call just to count names. None (the default) counts the
+    archive as before, and a count of 0 (an unreadable archive) means no
+    entry term, exactly as the failed open always did.
 
     The 2026-10-24 whole-library runs hit a 300s ceiling on the Summa
     Theologica (10.4 MB, 3,795-playOrder NCX): it timed out in one run and
@@ -85,11 +94,14 @@ def oracle_timeout_for(path: Path, base: int = 300) -> int:
     if size_mb > 10:
         chunks = int((size_mb - 10) // 10) + 1
         timeout += 60 * chunks
-    try:
-        with zipfile.ZipFile(path) as zf:
-            entries = len(zf.namelist())
-    except (OSError, zipfile.BadZipFile):
-        entries = 0
+    if entry_count is not None:
+        entries = entry_count
+    else:
+        try:
+            with zipfile.ZipFile(path) as zf:
+                entries = len(zf.namelist())
+        except (OSError, zipfile.BadZipFile):
+            entries = 0
     if entries > 1000:
         entry_chunks = ((entries - 1000) // 500) + 1
         timeout += 60 * entry_chunks
@@ -476,7 +488,11 @@ def set_daemon_pool_size(n: int) -> None:
     _daemon_pool.set_size(n)
 
 
-def run_epubcheck(path: Path, timeout: int | None = None) -> CheckResult | None:
+def run_epubcheck(
+    path: Path,
+    timeout: int | None = None,
+    entry_count: int | None = None,
+) -> CheckResult | None:
     """Run epubcheck and return parsed counts, or None if it could not be parsed.
 
     Counts come from `--json -` (locale-independent) first; the English summary-line
@@ -495,7 +511,7 @@ def run_epubcheck(path: Path, timeout: int | None = None) -> CheckResult | None:
     oracle failures.
     """
     if timeout is None:
-        timeout = oracle_timeout_for(path)
+        timeout = oracle_timeout_for(path, entry_count=entry_count)
     res = _daemon_pool.check(path, timeout)
     if res is not None:
         return res

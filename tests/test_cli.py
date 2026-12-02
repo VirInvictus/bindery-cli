@@ -2016,7 +2016,9 @@ class TestSweepWorkers(unittest.TestCase):
     def test_parallel_sweep_selects_like_the_serial_one(self):
         # a path-keyed oracle: threads complete in any order, but every
         # book's result is pinned to the book, so determinism survives
-        def oracle(path):
+        # entry_count rides every call now (#66): the real oracle accepts
+        # the keyword, so the fake must too
+        def oracle(path, entry_count=None):
             return (
                 CheckResult(1, 0, 0) if path.name == "a.epub" else CheckResult(0, 0, 0)
             )
@@ -2057,7 +2059,9 @@ class TestSweepWorkers(unittest.TestCase):
     def test_limit_stays_lazy_within_one_window(self):
         checked: list[str] = []
 
-        def oracle(path):
+        # entry_count rides every call now (#66): the real oracle accepts
+        # the keyword, so the fake must too
+        def oracle(path, entry_count=None):
             checked.append(path.name)
             # Error-flat, never fatal: a fatal-flat book with a fired core
             # fix reads partial since the masked-axis rule (issue #22), and
@@ -2098,7 +2102,9 @@ class TestSweepWorkers(unittest.TestCase):
     def test_serial_limit_checks_exactly_the_limit(self):
         checked: list[str] = []
 
-        def oracle(path):
+        # entry_count rides every call now (#66): the real oracle accepts
+        # the keyword, so the fake must too
+        def oracle(path, entry_count=None):
             checked.append(path.name)
             # Error-flat, never fatal: see test_limit_stays_lazy_within_one_window.
             return CheckResult(0, 1, 0)
@@ -2443,3 +2449,30 @@ class TestHelpLayout(unittest.TestCase):
         p = self._subparser("repair")
         dests = {a.dest for a in p._actions if isinstance(a, _StoreTrueAction)}
         self.assertNotIn("help_repairs", dests)
+
+
+class TestFastSweepVerb(unittest.TestCase):
+    """The folded sweep's CLI surface (#67): invocation trouble is exit 1
+    with one stderr line, and --summary is extract-only."""
+
+    def test_summary_requires_extract_mode(self):
+        args = build_parser().parse_args(["fast-sweep", "--summary", "/tmp"])
+        err = io.StringIO()
+        with redirect_stderr(err):
+            rc = cli.run_fast_sweep(args)
+        self.assertEqual(rc, 1)
+        self.assertIn("--summary works with --mode=extract", err.getvalue())
+
+    def test_missing_root_exits_one(self):
+        args = build_parser().parse_args(["fast-sweep", "/nonexistent/root"])
+        err = io.StringIO()
+        with redirect_stderr(err):
+            rc = cli.run_fast_sweep(args)
+        self.assertEqual(rc, 1)
+        self.assertIn("not a directory", err.getvalue())
+
+    def test_theme_flag_parses_and_rejects_unknown(self):
+        args = build_parser().parse_args(["--theme", "hacker", "repair", "x.epub"])
+        self.assertEqual(args.theme, "hacker")
+        with self.assertRaises(SystemExit):
+            build_parser().parse_args(["--theme", "bogus", "repair", "x.epub"])

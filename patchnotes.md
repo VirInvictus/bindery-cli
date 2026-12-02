@@ -1,5 +1,52 @@
 # bindery-cli Patch Notes
 
+## v1.4.0 (2026-12-02)
+
+### The sweep folds into the tool, the styling gets one surface, and the hot loops stop rescanning
+
+The first minor release of the 2026-12-01 issue sweep's second half: a new
+verb, a new flag, and the performance work from the vir-tui adoption audit
+(#66, #67).
+
+- **`bindery fast-sweep` (#67).** The multi-core JVM census folded out of
+  `scripts/` into the installed package, so a PyPI user gets minutes-scale
+  full-library sweeps without a checkout. The harness launches through the
+  same JEP 330 single-file source launcher as the oracle daemon: the JVM
+  compiles the embedded source in memory from a tempdir, so there is no
+  javac step, no `--release 25` requirement, and no write into
+  site-packages. Path collection rides the library walker, so `.caltrash`
+  is never swept. `--mode audit` (the default) prints the CSV that
+  `bindery library --audit` consumes; `--mode extract --summary` prints
+  the per-code profile. The retired scripts were removed;
+  `build_plugin.py` and `render_repairs_doc.py` stay as maintainer
+  tooling.
+- **One styling surface (#66).** Every ANSI code bindery emits now comes
+  from `bindery._ui`: the constants are `NO_COLOR`-aware (any non-empty
+  value disables color everywhere; previously the audit console ignored
+  it), cli.py's direct tqdm import routes through the adapter, and the
+  new tool-level `--theme` flag pins vir-tui's theme preset (`hacker`
+  included; `VIR_TUI_THEME` selects the same way when the flag is absent)
+  for the styled surfaces. On 3.12/3.13 the adapter degrades to local
+  shapes under the same gate. The vir-tui floor moves 2.5.4 to 2.6.0 in
+  this batch: the theme verbs it needs shipped there.
+- **The hot loops stop rescanning (#66).** The watermark strip's ancestor
+  walk ran a fresh tag scan from offset 0 per stamp occurrence; on a
+  monolithic document with hundreds of per-page stamps that was quadratic.
+  The scan now runs once per pass and snapshots the open-element stack at
+  each stamp's position, with the same covered-match skip rule the lazy
+  scan's advance carried. The watermark close-tag scanner and the
+  pagination balance net compile their patterns once per name instead of
+  once per call.
+- **The oracle budget stops reopening archives (#66).** The gate computes
+  its epubcheck budget twice per book (before and after), and each
+  computation opened the file once more just to count entries. The repair
+  now reports the totals its own archives already held, and
+  `oracle_timeout_for` accepts them; budgets are unchanged, and a count
+  of 0 (an unreadable archive) earns no entry term exactly as the failed
+  open always did.
+
+Suite: 1154 tests.
+
 ## v1.3.5 (2026-12-01)
 
 ### The rename rewrite escapes the ampersands its rebuilt references carry

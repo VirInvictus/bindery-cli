@@ -460,19 +460,28 @@ commands need the Python 3.14 stack. `bindery repair` on a single file works in 
 **`--reserialize` reports html5lib missing.** Install the extra:
 `uv tool install "bindery-cli[reserialize]"`.
 
-## Companion scripts
+## Fast sweeps
 
-`scripts/` holds standalone, read-only utilities that are useful for EPUB maintenance
-but fall outside the repair contract:
+`bindery fast-sweep` runs a multi-core JVM epubcheck census: one warm JVM over every
+EPUB under a root, paying JVM startup once instead of once per book (from a subprocess
+loop epubcheck costs about three seconds a book, roughly six hours for a 7,000-book
+library; this verb turns that census into minutes). Paths ride the same walker the
+library commands use, so `.caltrash` is never swept.
 
-- `fast_sweep.py`: a parallel epubcheck sweep that starts the JVM once instead of once
-  per book (from a subprocess loop epubcheck costs about three seconds a book, roughly six
-  hours for a 7,000-book library; this script turns that sweep into minutes). `--mode=audit` emits the
-  `fatals,errors,warnings,path` CSV that `bindery library --audit` reads, with counts
-  taken from the same scale the gate measures, so selection and gating always agree.
-  `--mode=extract` emits per-book error codes for aggregation (`--summary` prints the
-  per-code report). The epubcheck jar is located from the `epubcheck` launcher or from
-  `EPUBCHECK_JAR`.
+- `--mode=audit` (the default) emits the `fatals,errors,warnings,path` CSV that
+  `bindery library --audit` reads, with counts taken from the same scale the gate
+  measures, so selection and gating always agree. A book the JVM cannot read produces
+  no row, stays a candidate, and the warning names the count.
+- `--mode=extract` emits per-book error codes; `--summary` prints the per-code report.
+
+The epubcheck jar is located from the `epubcheck` launcher or from `EPUBCHECK_JAR`
+(`--jar` overrides). `java` must be on `PATH`; there is no javac step.
+
+```sh
+bindery fast-sweep ~/docs/"Calibre Library" --mode audit --out census.csv
+bindery library --sweep --audit census.csv
+bindery fast-sweep testing_facility --mode extract --summary
+```
 
 ## Development
 

@@ -47,7 +47,7 @@ implement.
 ## Hard constraints
 
 - **Minimal dependencies.** Runtime deps are exactly `tqdm` (progress), `vir-tui`
-  (shared TUI rendering, `>=2.5.4`) and `cquarry` (read-only Calibre `metadata.db`
+  (shared TUI rendering, `>=2.6.0`) and `cquarry` (read-only Calibre `metadata.db`
   access, `>=1.31.0`). The last two carry `; python_version >= '3.14'` markers because
   every release they publish requires 3.14. The package floor is 3.12: a 3.12/3.13
   install runs the stack-free repair core, and the audit, library, and run surfaces
@@ -269,7 +269,9 @@ The rules that bite. Each states the rule and the one reason behind it.
 - The console renderer loads through the module-level `_LazyUI` proxy. A plain
   `import vir_tui` at module level would make 3.12/3.13 installs unimportable, and
   `LOAD_GLOBAL` never consults a module `__getattr__`, so a proxy object is the lazy
-  shape that works.
+  shape that works. `_ui.py` is the other sanctioned shape: its guarded try-import
+  degrades to local constants below 3.14, and every ANSI code bindery emits
+  originates there (#66).
 
 ### CLI (cli.py)
 
@@ -366,7 +368,7 @@ The rules that bite. Each states the rule and the one reason behind it.
 | `src/bindery/cli.py` | The parser, `_REPAIR_FLAG_TABLE`, the renderers, the exit contracts, `process_book`, the run verbs |
 | `plugin/__init__.py`, `scripts/build_plugin.py` | The Bindery Repair Calibre plugin and its builder |
 | `scripts/render_repairs_doc.py` | Regenerates `docs/repairs.md` |
-| `scripts/fast_sweep.py`, `scripts/FastSweep.java` | The standalone parallel epubcheck sweep |
+| `src/bindery/fastsweep.py` | The multi-core JVM sweep (`bindery fast-sweep`); the FastSweep.java source is an embedded string launched JEP 330-style from a tempdir, no javac |
 
 ## Tests
 
@@ -387,6 +389,7 @@ own synthetic EPUBs and needs no Calibre library.
 | `test_cli.py` | The parser surface, the two help levels, the JSON records, exit codes |
 | `test_help.py` | The closed-Calibre doors and `--help-json` |
 | `test_observe.py` | The `.observe` artifact schema and trend blocks |
+| `test_fastsweep.py` | The fast-sweep module: the `.caltrash` exclusion, the classpath, the summary aggregation, and the JEP 330 run (skipped without a Java toolchain) |
 | `test_audit.py`, `test_contamination.py`, `test_cover_tocdrift.py`, `test_comment_hyphens.py`, `test_space_renames.py`, `test_xml_hardening.py` | The analyzers, the comment fix, the space renames, the XML hardening |
 | `test_plugin.py` | The plugin build's byte-equality drift and its run behavior under Calibre stubs |
 | `test_version.py` | The version carriers, the syntax-floor grammar guard, the newest patchnotes heading |

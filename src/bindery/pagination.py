@@ -519,6 +519,18 @@ def _tag_deltas(s: str) -> Counter:
     )
 
 
+# The p/a balance net, compiled once per name (#66): the splice checker runs
+# per candidate document, and the old shape re-compiled both patterns each call.
+_PA_NET_RES = tuple(
+    (
+        tag,
+        re.compile(rf"<{tag}\b[^>]*?(?<!/)>", re.IGNORECASE),
+        re.compile(rf"</{tag}\b", re.IGNORECASE),
+    )
+    for tag in ("p", "a")
+)
+
+
 def _safe(before: str, after: str, blocks: list[_Block], drop: set[int]) -> bool:
     """Character conservation + tag balance. Either failing means the splice went
     wrong, so the caller keeps the original document."""
@@ -529,12 +541,13 @@ def _safe(before: str, after: str, blocks: list[_Block], drop: set[int]) -> bool
         _char_norm(_visible(before))
     ):
         return False
-    for tag in ("p", "a"):
+    for _tag, open_re, close_re in _PA_NET_RES:
         # Count opening tags that are NOT self-closing (`<p/>` needs no `</p>`), so
         # the pre-existing self-closing tags these messy EPUBs carry do not read as an
-        # imbalance. A correct splice keeps real opens == closes.
-        opens = len(re.findall(rf"<{tag}\b[^>]*?(?<!/)>", after, re.IGNORECASE))
-        closes = len(re.findall(rf"</{tag}\b", after, re.IGNORECASE))
+        # imbalance. A correct splice keeps real opens == closes. Patterns are
+        # compiled once per name, not per call (#66).
+        opens = len(open_re.findall(after))
+        closes = len(close_re.findall(after))
         if opens != closes:
             return False
     # All-tag delta net (v1.2.5): the splice must not change ANY element's open/close

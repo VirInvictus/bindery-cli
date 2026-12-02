@@ -123,13 +123,10 @@ def resolve_library_root() -> Path | None:
     return None
 
 
-# ANSI colours; suppress when stdout isn't a TTY.
-USE_COLOR = sys.stdout.isatty()
-RED = "\033[31m" if USE_COLOR else ""
-YELLOW = "\033[33m" if USE_COLOR else ""
-GREEN = "\033[32m" if USE_COLOR else ""
-BOLD = "\033[1m" if USE_COLOR else ""
-RESET = "\033[0m" if USE_COLOR else ""
+# ANSI colours come from the one styling surface (issue #66): the same
+# pre-gated names, now NO_COLOR-aware, with vir-tui's theme verbs one import
+# away for anything that wants them.
+from bindery._ui import BOLD, GREEN, RED, RESET, YELLOW  # noqa: E402
 
 CONTAINER_NS = {"c": "urn:oasis:names:tc:opendocument:xmlns:container"}
 OPF_NS = "{http://www.idpf.org/2007/opf}"

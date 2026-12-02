@@ -8,7 +8,7 @@ resolution-markers = [
 
 [[package]]
 name = "bindery-cli"
-version = "1.3.5"
+version = "1.4.0"
 source = { editable = "." }
 dependencies = [
     { name = "cquarry", marker = "python_full_version >= '3.14'" },
@@ -26,7 +26,7 @@ requires-dist = [
     { name = "cquarry", marker = "python_full_version >= '3.14'", specifier = ">=1.31.0" },
     { name = "html5lib", marker = "extra == 'reserialize'", specifier = ">=1.1" },
     { name = "tqdm" },
-    { name = "vir-tui", marker = "python_full_version >= '3.14'", specifier = ">=2.5.4" },
+    { name = "vir-tui", marker = "python_full_version >= '3.14'", specifier = ">=2.6.0" },
 ]
 provides-extras = ["reserialize"]
 

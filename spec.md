@@ -1001,6 +1001,14 @@ The archive verdict drives the archive section, the exit code, and `--tag` in
 every mode: a DRM-encrypted book or a book with broken obfuscated fonts fails a
 library audit exactly as a CRC-damaged one does.
 
+The console's ANSI comes from one styling surface (`bindery._ui`, issue #66):
+every escape code bindery emits originates there, `NO_COLOR` (any non-empty
+value) disables it everywhere, and a stdout that is not a TTY never gets codes.
+The `--theme` flag (tool-level) pins vir-tui's theme preset -- `hacker` included,
+`VIR_TUI_THEME` selecting the same way when the flag is absent -- for the styled
+surfaces. Below Python 3.14, where the stack is absent, only `default` is a
+valid choice and pinning it changes nothing.
+
 The archive verdict distinguishes font obfuscation from DRM: entries
 `encryption.xml` declares under a font-obfuscation algorithm (the IDPF `2008/embedding`
 URI and both Adobe forms, including the `ns.adobe.com` URI real-world files carry) that
@@ -1153,6 +1161,31 @@ written, 1 invocation problem (no EPUBs, toolchain missing, output inside the
 scanned root, `--against` schema mismatch), 2 the census harness failed
 mid-run. The library and audit walks skip `.caltrash` (trash is not library
 content).
+
+## Fast sweep subcommand
+
+`bindery fast-sweep [ROOT] [--mode audit|extract] [--from-file PATH] [--jar PATH]
+[--out PATH] [--summary]` runs a multi-core JVM epubcheck census over every EPUB
+under ROOT, paying JVM startup once instead of per book. Paths ride
+`library.iter_epubs`, so `.caltrash` (deletions pending Calibre's own cleanup) is
+never swept; `--from-file` names the paths directly instead (a file, or `-` for
+stdin). The harness embeds its Java like the census and the FastDaemon do (JEP 330,
+no javac, in-memory compile from a tempdir cleaned in a finally), needs only `java`
+on PATH plus the epubcheck jar (the `epubcheck` launcher, `EPUBCHECK_JAR`, or
+`--jar`), and counts the aggregated checker JSON -- the scale the repair gate
+measures -- never raw occurrences.
+
+`--mode audit` (the default) prints the `fatals,errors,warnings,path` CSV
+`bindery library --audit CSV` consumes, header line included, so the census
+round-trips into a gated repair pass (the 2026-12-01 sweep: 7,749 books in
+about 26 minutes multi-core against the serial sweep's books-per-second tail).
+A book the JVM cannot read produces no row, stays a candidate on the bindery
+side, and the stderr warning names the missing-row count. `--mode extract`
+prints `path ||| CODE,CODE` for every book with findings; `--summary`
+aggregates it per code (occurrences and distinct books). `--out PATH` writes
+the raw lines to a file alongside stdout. Exit codes: 0 swept, 1 invocation
+problem (no root, no java, no epubcheck jar, `--summary` without extract
+mode).
 
 ## Run verbs (acquisition slices)
 

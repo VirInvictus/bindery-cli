@@ -330,6 +330,11 @@ class RepairReport:
     files_changed: int = 0
     ncx_uid_synced: bool = False
     watermark_refusals: int = 0
+    # Source and output archive entry totals, captured from the archives the
+    # repair itself opened: the gate feeds them to its oracle budgets, which
+    # otherwise reopen each file once per side just to count names (#66).
+    entry_count: int = 0
+    out_entry_count: int = 0
 
     def add(self, counts: dict[str, int]) -> None:
         for k, v in counts.items():
@@ -2973,6 +2978,7 @@ def repair_epub(
     # output file is created.
     with zipfile.ZipFile(src) as zin, zipfile.ZipFile(dst, "w") as zout:
         zout.comment = zin.comment
+        report.entry_count = len(zin.namelist())
         opf = _locate_opf(zin)
         uid = None
         if opf:
@@ -3956,6 +3962,7 @@ def repair_epub(
 
             zout.writestr(out_item, data, compress_type=item.compress_type)
 
+        report.out_entry_count = len(zout.namelist())
     return report
 
 

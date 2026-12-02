@@ -16,6 +16,7 @@ except where a fixture's own point is a broken book the pass must refuse to touc
 import unittest
 import xml.etree.ElementTree as ET
 
+import bindery.watermark as watermark
 from bindery.watermark import strip_watermark_html
 
 DOC = (
@@ -237,6 +238,99 @@ class TestRemoval(unittest.TestCase):
         self.assertNotIn("OceanofPDF", cleaned)
         self.assertIn("\u0130stanbul is a great city.", cleaned)
         parse(cleaned)
+
+    def test_match_shadowed_by_a_covered_unclosed_anchor_is_still_decided(self):
+        # issue #66 review, bug 1: the lazy loop resumed its search at the
+        # accepted wrapper's close, so an anchor the COLLECTOR chained past
+        # (a covered unclosed stamp anchor swallowing out to a distant
+        # </a>) never hid a match from it. The single-scan shape must
+        # splice those shadowed matches back in or a real stamp survives
+        # and the strip/refusal counts drift.
+        body = (
+            '<div><a href="http://oceanofpdf.com">OceanofPDF.com</a>'
+            '<a href="http://oceanofpdf.com">OceanofPDF.com</div>'
+            'tail<a href="http://oceanofpdf.com">OceanofPDF.com</a>z'
+        )
+        cleaned, n, refused = self._clean(body)
+        self.assertEqual(n, 2, "the div AND the tail anchor go")
+        self.assertEqual(refused, 0)
+        self.assertNotIn("OceanofPDF", cleaned)
+        self.assertIn("tail", cleaned)
+        self.assertNotIn("<a", cleaned)
+
+    def test_shadowed_unsafe_anchor_is_still_refused(self):
+        # the same shape with real prose in the shadowed anchor: the old
+        # loop counted its refusal; losing it would under-report the
+        # manual-repair queue (a contract field CalibreQuarry reads).
+        body = (
+            '<div><a href="http://oceanofpdf.com">OceanofPDF.com</a>'
+            '<a href="http://oceanofpdf.com">OceanofPDF.com</div>'
+            'tail<a href="http://oceanofpdf.com">read real prose here</a>z'
+        )
+        cleaned, n, refused = self._clean(body)
+        self.assertEqual(n, 1)
+        self.assertEqual(refused, 1, "the shadowed prose anchor is refused")
+        self.assertIn("read real prose here", cleaned)
+
+    def test_straddling_start_tag_never_enters_the_snapshot(self):
+        # issue #66 review, bug 2: the old scan's window [0, a_start)
+        # admitted only tags that CLOSE at or before the query position; a
+        # broken start tag whose [^>]* body swallows an embedded <a>
+        # straddles the match and must stay out of the snapshot, or the
+        # wrapper walk deletes markup the old pass never touched.
+        body = (
+            '<div <a href="http://oceanofpdf.com">OceanofPDF.com</a></div>'
+            '<a href="http://oceanofpdf.com">OceanofPDF.com</a>'
+        )
+        cleaned, n, refused = self._clean(body)
+        self.assertEqual(n, 2)
+        self.assertEqual(refused, 0)
+        self.assertIn("<div </div>", cleaned)
+        self.assertNotIn("OceanofPDF", cleaned)
+        self.assertNotIn("<a", cleaned)
+
+    def test_repeated_stamps_in_one_wrapper_removed_once(self):
+        # issue #66's single-scan shape: a footer wrapper holding several
+        # identical stamp paragraphs deletes ONCE (the outermost pure
+        # wrapper swallows every stamp inside it), and the matches the
+        # deletion covers are never decided again -- the same skip rule
+        # the lazy scan's pos advance carried, now driven by one tag pass
+        # instead of a rescan from offset 0 per stamp.
+        body = (
+            '<div class="footer">'
+            + "<p>OceanofPDF.com</p>\n" * 4
+            + "</div><p>Real prose survives.</p>"
+        )
+        cleaned, n, refused = self._clean(body)
+        self.assertEqual(n, 1)
+        self.assertEqual(refused, 0)
+        self.assertNotIn("OceanofPDF", cleaned)
+        self.assertNotIn('class="footer"', cleaned)
+        self.assertIn("Real prose survives.", cleaned)
+        parse(cleaned)
+
+    def test_stack_snapshots_match_the_open_element_stack(self):
+        # the snapshot the single scan builds at each query position is the
+        # state the old per-match [0, a_start) rescan built: nested
+        # non-void elements open outermost first, closed names pop
+        # themselves and everything above, void and self-closing never
+        # enter.
+        html = (
+            '<div id="a"><section id="b"><p>text</p>'
+            '<img src="x.png"/>'
+            "<p>more</p></section>"
+            '<div id="c"><p>OceanofPDF.com</p></div></div>'
+        )
+        # positions: inside p#1, after </section>, inside the stamp's p
+        starts = [
+            html.index("text"),
+            html.index('<div id="c">'),
+            html.index("OceanofPDF"),
+        ]
+        snaps = watermark._stack_snapshots(html, starts)
+        self.assertEqual([n for n, _, _ in snaps[0]], ["div", "section", "p"])
+        self.assertEqual([n for n, _, _ in snaps[1]], ["div"])
+        self.assertEqual([n for n, _, _ in snaps[2]], ["div", "div", "p"])
 
     def test_two_anchorless_stamps_remove_in_one_pass(self):
         # the same fix's splice shape: both stamps must go in one sweep,

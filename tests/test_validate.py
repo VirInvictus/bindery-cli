@@ -276,6 +276,23 @@ class ScaledTimeout(unittest.TestCase):
             book.write_bytes(b"x" * (10 * 2**20))
             self.assertEqual(oracle_timeout_for(book), 360)
 
+    def test_entry_count_supplied_skips_the_zip_open(self) -> None:
+        """The supplied count (#66) drives the entry term directly: the gate
+        holds both totals from the repair's own archives, so the budget
+        computation never reopens either file to count names. The same
+        small non-zip file answers 300 without the count and 480 with a
+        2001-entry count (3 started half-thousands: 1001 over the bar is
+        two full chunks plus the partial one, the size term's exact
+        started-chunk shape)."""
+        with tempfile.TemporaryDirectory() as td:
+            plain = Path(td) / "not-a-zip.epub"
+            plain.write_bytes(b"x" * 1000)
+            self.assertEqual(oracle_timeout_for(plain), 300)
+            self.assertEqual(oracle_timeout_for(plain, entry_count=2001), 480)
+            # 0 entries (an unreadable archive's count) earns no term,
+            # exactly as the failed open always did
+            self.assertEqual(oracle_timeout_for(plain, entry_count=0), 300)
+
     def test_entry_heavy_book_scales_per_started_half_thousand(self) -> None:
         """The Summa entry shape (issue #24): 3,831 tiny entries at
         <= 10 decimal MB compute 300 + 6 x 60 = 660s; the entry term

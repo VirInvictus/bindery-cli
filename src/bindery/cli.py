@@ -18,9 +18,10 @@ from dataclasses import dataclass, field
 from itertools import islice
 from pathlib import Path
 
-from tqdm import tqdm
-
-from . import __version__
+from . import __version__, fastsweep
+from ._ui import available_themes as _ui_available_themes
+from ._ui import configure_theme as _ui_configure_theme
+from ._ui import tqdm
 from .audit import (
     ALL,
     DEFAULT_MAX_DOC_CHARS,
@@ -172,12 +173,12 @@ def process_book(
 
     if before is None:
         try:
-            before = run_epubcheck(epub)
+            before = run_epubcheck(epub, entry_count=report.entry_count)
         except OracleTimeout:
             timed_out = True
     after = None
     try:
-        after = run_epubcheck(repaired)
+        after = run_epubcheck(repaired, entry_count=report.out_entry_count)
     except OracleTimeout:
         timed_out = True
     if before is None or after is None:
@@ -633,6 +634,9 @@ class _HelpJsonAction(argparse.Action):
                     "run phase3": "the library contract: 0 clean; 2 trouble "
                     "(rejected/error/unreadable/partial) and an unscoped "
                     "sweep; 1 invocation problem",
+                    "fast-sweep": "0 swept (a missing audit row warns on "
+                    "stderr; the books stay candidates); 1 invocation "
+                    "problem",
                 },
             },
             "calibre_gates": [
@@ -2956,6 +2960,44 @@ def run_audit_cmd(args: argparse.Namespace) -> int:
     )
 
 
+def run_fast_sweep(args) -> int:
+    """The multi-core JVM sweep (#67): one warm JVM over every EPUB under
+    root, printing the audit CSV or the extract profile. Trouble here is
+    invocation trouble (no root, no java, no jar), exit 1; a swept run
+    exits 0 even when the JVM could not read a book (the missing-row
+    warning names the count, and the books stay candidates)."""
+    if args.summary and args.mode != "extract":
+        print("error: --summary works with --mode=extract", file=sys.stderr)
+        return 1
+    try:
+        jar = fastsweep.find_jar(args.jar)
+        paths = fastsweep.collect_paths(args.root, args.from_file)
+        lines = fastsweep.run(paths, args.mode, jar)
+    except (
+        fastsweep.FastSweepError,
+        subprocess.CalledProcessError,
+        FileNotFoundError,
+        OSError,
+    ) as e:
+        reason = (
+            f"java failed: {e}"
+            if isinstance(e, subprocess.CalledProcessError)
+            else str(e)
+        )
+        print(f"error: {reason}", file=sys.stderr)
+        return 1
+    for line in lines:
+        print(line)
+    if args.out:
+        args.out.write_text("\n".join(lines) + ("\n" if lines else ""))
+    if args.summary:
+        agg = fastsweep.summarize(lines)
+        print(f"\n{len(lines)} book(s) with findings; top error codes:")
+        for code, n in agg["occurrences"].most_common(30):
+            print(f"{code}: {n} occurrence(s) in {agg['books'][code]} book(s)")
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(
         prog="bindery",
@@ -2967,6 +3009,15 @@ def build_parser() -> argparse.ArgumentParser:
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
     ap.add_argument("--version", action="version", version=f"bindery {__version__}")
+    ap.add_argument(
+        "--theme",
+        metavar="PRESET",
+        choices=list(_ui_available_themes()),
+        help="vir-tui theme preset for the styled surfaces (the audit console, "
+        "progress labels); VIR_TUI_THEME selects the same way when this flag "
+        "is absent. Only 'default' is accepted below Python 3.14, where the "
+        "stack is absent, and pinning it changes nothing there.",
+    )
     ap.add_argument(
         "--help-json",
         action=_HelpJsonAction,
@@ -3358,6 +3409,67 @@ def build_parser() -> argparse.ArgumentParser:
         "questions surface in the JSON as decisions_needed",
     )
     p3.set_defaults(func=run_phase3)
+
+    fs = sub.add_parser(
+        "fast-sweep",
+        help="multi-core JVM epubcheck sweep: the audit CSV that "
+        "`library --audit` consumes, or the per-code error profile",
+        usage="bindery fast-sweep [options] [root]",
+        description="Sweep every EPUB under root (or the paths named by "
+        "--from-file) on one parallel JVM, paying JVM startup once instead "
+        "of per book: a full-library census runs in minutes multi-core "
+        "against the serial oracle sweep's books-per-second tail. Paths "
+        "ride the library walker, so .caltrash is never swept. --mode "
+        "audit prints the CSV `bindery library --audit CSV` consumes "
+        "(header line included); --mode extract prints `path ||| CODE,CODE` "
+        "for books with findings and --summary aggregates it per code. "
+        "Needs java and epubcheck on PATH (or --jar / EPUBCHECK_JAR). "
+        "Exit codes: 0 swept (a missing audit row warns on stderr and "
+        "still exits 0; the books stay candidates), 1 invocation problem "
+        "(no root, no java, no epubcheck jar, --summary without extract)",
+        epilog="examples:\n"
+        '  bindery fast-sweep "$HOME/docs/Calibre Library" --mode audit '
+        "--out census.csv\n"
+        "  bindery library --sweep --audit census.csv   # consume it\n"
+        "  bindery fast-sweep testing_facility --mode extract --summary\n"
+        "  find . -name '*.epub' | bindery fast-sweep --from-file - "
+        "--mode extract\n",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    fs.add_argument(
+        "root",
+        nargs="?",
+        type=Path,
+        help="directory to scan for .epub files",
+    )
+    fs.add_argument(
+        "--mode",
+        choices=("audit", "extract"),
+        default="audit",
+        help="audit: the CSV `library --audit` reads; extract: per-code "
+        "profile (default: audit)",
+    )
+    fs.add_argument(
+        "--from-file",
+        metavar="PATH",
+        help="read EPUB paths from this file instead of walking root ('-' = stdin)",
+    )
+    fs.add_argument(
+        "--jar",
+        help="epubcheck.jar path (default: EPUBCHECK_JAR or the epubcheck launcher)",
+    )
+    fs.add_argument(
+        "--out",
+        type=Path,
+        metavar="PATH",
+        help="also write the raw output lines to PATH",
+    )
+    fs.add_argument(
+        "--summary",
+        action="store_true",
+        help="aggregate extract-mode output into a per-code report",
+    )
+    fs.set_defaults(func=run_fast_sweep)
     return ap
 
 
@@ -3369,6 +3481,9 @@ def main(argv: list[str] | None = None) -> int:
     except AttributeError:
         pass
     args = build_parser().parse_args(argv)
+    if getattr(args, "theme", None):
+        # The stack's own preset pin; a no-op below 3.14 (_ui says so).
+        _ui_configure_theme(preset=args.theme)
     try:
         return args.func(args)
     except ModuleNotFoundError as e:
