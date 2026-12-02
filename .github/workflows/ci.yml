@@ -63,6 +63,7 @@ jobs:
           tests.test_comment_hyphens tests.test_flags_wiring
           tests.test_flags_real_core tests.test_spine_guard
           tests.test_observe tests.test_repairs_doc
+          tests.test_fastsweep
   plugin-compat:
     name: Parse-check the plugin zip under the interpreters Calibre embeds
     runs-on: ubuntu-latest

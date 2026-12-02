@@ -2970,8 +2970,11 @@ def run_fast_sweep(args) -> int:
         print("error: --summary works with --mode=extract", file=sys.stderr)
         return 1
     try:
-        jar = fastsweep.find_jar(args.jar)
+        # the root check first: a missing-input path is a usage-class error
+        # and must not be shadowed by the toolchain probe on a machine
+        # without epubcheck (CI's red run on 45a9549 was exactly that)
         paths = fastsweep.collect_paths(args.root, args.from_file)
+        jar = fastsweep.find_jar(args.jar)
         lines = fastsweep.run(paths, args.mode, jar)
     except (
         fastsweep.FastSweepError,
