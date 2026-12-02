@@ -28,6 +28,8 @@ thirty-six **structural repairs** (`--fix-opf-scheme`,`--fix-empty-body`, `--fix
 `--fix-duplicate-ids`, `--fix-cdata-terminator`, `--fix-misnested-inline`,
 `--fix-stray-close`, `--fix-unterminated-attr`, `--fix-unbound-prefix`,
 `--fix-unique-identifier`, `--fix-package-version`, `--fix-doctype`,
+`--fix-ncx-ref`, `--dedupe-opf-entries`, `--strip-empty-identifiers`,
+`--fix-spine-mimes`,
 `--prune-invalid-guide-refs`, `--fix-item-properties`,
 `--strip-presentational-attrs`, `--encode-ref-brackets`, `--encode-ref-delims`,
 `--strip-dead-font-faces`, `--prune-dead-spine`) alter markup structure or fabricate
@@ -446,8 +448,37 @@ EPUB 2 declaration).
   item (the producer's own statement; nothing is guessed), and removed when nothing identifies
   the item. A meta whose id exists in the manifest is never touched here, even when the item's
   file is absent: that class belongs to `--prune-missing-resources` and its edge completion.
-  The EPUB3 `properties="cover-image"` slice is audit-only by ruling. Cover wiring is invisible
+  The EPUB3 `properties="cover-image"` slice is audit-only by ruling. A cover meta whose
+  `content` attribute is spelled before its `name` has the two moved to the attrs region's
+  end in name-then-content order (some readers, the Nook notably, only recognize the cover
+  when `name` comes first). Cover wiring is invisible
   to epubcheck, so the flag rides `no_worse`, with the `partial` rule intact.
+- **`--fix-ncx-ref`**: wire a spine that carries no `toc` attribute onto the manifest's
+  single `application/x-dtbncx+xml` item: the `<spine toc="id">` reference tells readers
+  which NCX renders as the table of contents. Exactly one NCX item with an id is required;
+  two make the wiring ambiguous and zero make it impossible, and either leaves the spine
+  untouched. A spine already carrying `toc` is never touched, even when it points nowhere
+  (that class belongs to the dangling-edge machinery). The wiring is invisible to epubcheck:
+  the flag rides `no_worse`.
+- **`--dedupe-opf-entries`**: remove the OPF's duplicate declarations, all but the first in
+  document order: a manifest `<item>` whose `href` appears twice, or a spine `<itemref>`
+  whose `idref` does. Only self-closing `<item .../>` elements are removed (the spec's only
+  legal shape), ids and fallbacks and cover metas naming the first copy keep resolving, and
+  the gate plus the spine veto guard the edges (a removed duplicate that was some
+  reference's only declaration reads as a regression, not a repair). The change is invisible
+  to epubcheck: the flag rides `no_worse`.
+- **`--strip-empty-identifiers`**: remove `<dc:identifier>` elements with no text, in both
+  the close-tag and the self-closing shape. The element named by the package's
+  `unique-identifier` is never removed (stripping it would break the wiring), and identifier
+  VALUES are never edited: the dc: metadata carve-out stands, this removes only the empty
+  shells. The removal is invisible to epubcheck: the flag rides `no_worse`.
+- **`--fix-spine-mimes`**: normalize the media-type of spine-carried HTML documents to
+  `application/xhtml+xml`: an item the spine carries whose href names an
+  `.xhtml`/`.html`/`.htm` file but declares another media-type reads as non-HTML to most
+  readers, which refuse to render it. The rule is narrowed to the safe slice (only
+  HTML-shaped by suffix are re-typed; a genuinely non-HTML spine item is never
+  mislabeled), the spine order and ids and files are untouched, and the change is invisible
+  to epubcheck: the flag rides `no_worse`.
 - **`--fix-unique-identifier`**: wire the OPF-030 dangling unique-identifier: when
   `<package unique-identifier="X">` names an id no element carries, the id X is
   written onto the first `dc:identifier` start tag. The dc: values are never touched,
@@ -752,6 +783,8 @@ reads whole books as unreadable.
   counts do not measure: the four lossy modes (`--strip-pagination`,
   `--strip-broken-tags`, `--strip-watermarks`, `--strip-stub-docs`, whose gain is
   invisible to epubcheck), `--fix-cover` (cover wiring is not a schema finding),
+  the OPF-hygiene four (`--fix-ncx-ref`, `--dedupe-opf-entries`,
+  `--strip-empty-identifiers`, `--fix-spine-mimes`: none is a schema finding),
   `--encode-url-spaces` (the rename half's PKG-010 gain sits on the warning axis),
   and `--fix-media-types` (the font half's CSS-007 gain sits on the INFO axis). It
   accepts when the result is no worse: no net-new fatals, and no new errors unless
@@ -999,7 +1032,7 @@ Two doors write through `metadata.db` and are lock-class: REFUSED with exit 1 wh
 
 ## Audit subcommand (read-only)
 
-`bindery audit {content,pagenumbers,emptytext,ocr,monolithic,completeness,cover,tocdrift,contamination,shell,imagescan,all} [PATH] [--max-doc-chars N]
+`bindery audit {content,pagenumbers,emptytext,ocr,monolithic,completeness,cover,tocdrift,contamination,shell,imagescan,a11y,all} [PATH] [--max-doc-chars N]
 [--tag TAG] [--id IDs]` (`audit.py`) inspects
 EPUB body text for flaws epubcheck cannot see: non-English script blocks, baked-in page-number
 layers (sliding-window density heuristics), empty or thin books, systemic OCR damage, and
@@ -1057,6 +1090,16 @@ missing content, so the verdict runs on the genuine fraction (missing minus
 recoverable): at 50% or more the book reads SHELL, re-source never repair; a book
 whose "missing" is all recoverable reads ADVISORY naming `--encode-ref-delims`.
 Advisory by contract.
+
+The `a11y` analyzer is advisory by the same contract (issue #70 item 5, the
+Calibre polish check's accessibility slice, narrowed to what a text scan can
+honestly answer): it counts images missing `alt` (decorative roles and
+aria-hidden excluded), names documents whose root carries no `lang`/`xml:lang`,
+reports the absence of `schema:accessMode`/`accessibilityFeature` metadata in
+the OPF, and counts the link-hygiene shapes a string check can name (empty
+`href=""`, root-absolute `href="/..."`). It never flags a book and never moves
+an exit code; the numbers are judgment material for a human, not a repair
+queue.
 
 The contamination analyzer is advisory by the same contract:
 fan-bundle cosmetics are the judge-and-import class, so it never flags a book and
@@ -1256,7 +1299,10 @@ anywhere, so probing a file in a vetted tree cannot litter it with a
 `(repaired).epub` sibling. A probe that would be partial still exits 0,
 with `status` carrying the verdict. An `equal` result (the gate measured
 no gain) is written by neither form: the probe never writes, and the DST
-form reports the measurement and stops.
+form reports the measurement and stops. With `--diff` the verb additionally
+prints a unified diff of every text entry the candidate changed (probe or
+written run alike; per-entry output caps at 3000 lines), display material
+the gate never sees.
 
 ## The Calibre plugin (Bindery Repair)
 

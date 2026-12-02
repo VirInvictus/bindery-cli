@@ -251,9 +251,10 @@ The rules that bite. Each states the rule and the one reason behind it.
   Calibre runs). The scan loop reuses `tag` as its per-book display column, so the
   argument is captured as `audit_tag` at function entry. Do not collapse them.
 - `run_directory` and `run_single` dispatch analyzers through `_dir_dispatch`, one
-  entry per analyzer in `ALL`. `tests/test_contamination.py` pins the key set.
-- Advisory analyzers (`completeness`, `cover`, `tocdrift`, `contamination`, `shell`)
-  never flag a book and never move the exit code.
+  entry per analyzer in `ALL` (twelve as of the a11y analyzer, issue #70 item 5).
+  `tests/test_contamination.py` pins the key set.
+- Advisory analyzers (`completeness`, `cover`, `tocdrift`, `contamination`, `shell`,
+  `a11y`) never flag a book and never move the exit code.
 - Untrusted metadata XML goes through `_safe_xml_parse`: DOCTYPE and ENTITY
   declarations are refused before `xml.etree` sees them (the scan covers the whole
   blob in ASCII and both UTF-16 spellings, not a prefix), and a refused metadata file
@@ -396,6 +397,9 @@ own synthetic EPUBs and needs no Calibre library.
 | `test_cli.py` | The parser surface, the two help levels, the JSON records, exit codes |
 | `test_help.py` | The closed-Calibre doors and `--help-json` |
 | `test_observe.py` | The `.observe` artifact schema and trend blocks |
+| `test_opf_hygiene.py` | The OPF-hygiene transforms (issue #70 item 4): toc= wiring, the dedupe, the empty-identifier strip, the spine mimes, the Nook reorder |
+| `test_a11y.py` | The advisory a11y analyzer: the alt census, the root-language check, the metadata absence, the link-hygiene shapes |
+| `test_upgrade.py` | The 2.0-C readiness ports: the guide-to-landmark map and the root `xml:lang` to `lang` sync |
 | `test_fastsweep.py` | The fast-sweep module: the `.caltrash` exclusion, the classpath, the summary aggregation, and the JEP 330 run (skipped without a Java toolchain) |
 | `test_audit.py`, `test_contamination.py`, `test_cover_tocdrift.py`, `test_comment_hyphens.py`, `test_space_renames.py`, `test_xml_hardening.py` | The analyzers, the comment fix, the space renames, the XML hardening |
 | `test_plugin.py` | The plugin build's byte-equality drift and its run behavior under Calibre stubs |

@@ -362,6 +362,52 @@ def _fixtures() -> dict:
             },
             "cover_meta_repointed",
         ),
+        "--fix-ncx-ref": (
+            {
+                "OEBPS/content.opf": _opf(
+                    [c1, _item("toc1", "toc.ncx", "application/x-dtbncx+xml")],
+                    [r1],
+                ),
+                "OEBPS/c1.xhtml": plain,
+            },
+            "spine_toc_wired",
+        ),
+        "--dedupe-opf-entries": (
+            {
+                "OEBPS/content.opf": _opf(
+                    [
+                        c1,
+                        _item("i", "i.png", "image/png"),
+                        _item("i2", "i.png", "image/png"),
+                    ],
+                    [r1],
+                ),
+                "OEBPS/c1.xhtml": plain,
+                "OEBPS/i.png": PNG_BYTES,
+            },
+            "manifest_dupes_removed",
+        ),
+        "--strip-empty-identifiers": (
+            {
+                "OEBPS/content.opf": _opf(
+                    [c1],
+                    [r1],
+                    meta='<dc:identifier opf:scheme="ISBN"/>',
+                ),
+                "OEBPS/c1.xhtml": plain,
+            },
+            "empty_identifiers_stripped",
+        ),
+        "--fix-spine-mimes": (
+            {
+                "OEBPS/content.opf": _opf(
+                    [_item("h", "legacy.html", "text/html")],
+                    [_ref("h")],
+                ),
+                "OEBPS/legacy.html": plain,
+            },
+            "spine_mimes_normalized",
+        ),
         "--fix-comment-double-hyphen": (
             {
                 "OEBPS/content.opf": _opf([c1], [r1]),
@@ -934,3 +980,57 @@ class FlagEndToEndTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class OpfHygieneEndToEndTests(unittest.TestCase):
+    """The four OPF-hygiene flags (issue #70 item 4), driven from argv
+    through the unmocked core like FlagEndToEndTests."""
+
+    def _fixes_for(self, flag: str) -> dict:
+        entries, _ = _fixtures()[flag]
+        with tempfile.TemporaryDirectory() as td:
+            src = Path(td) / "in.epub"
+            dst = Path(td) / "out.epub"
+            out = Path(td) / "out.json"
+            with zipfile.ZipFile(src, "w") as z:
+                z.writestr("mimetype", "application/epub+zip", zipfile.ZIP_STORED)
+                if "META-INF/container.xml" not in entries:
+                    z.writestr("META-INF/container.xml", CONTAINER)
+                for entry, data in entries.items():
+                    z.writestr(entry, data)
+            buf = io.StringIO()
+            with redirect_stdout(buf):
+                rc = main(
+                    [
+                        "repair",
+                        str(src),
+                        str(dst),
+                        flag,
+                        "--no-validate",
+                        "--json",
+                        str(out),
+                    ]
+                )
+            self.assertEqual(rc, 0, f"{flag}: main() returned {rc}: {buf.getvalue()}")
+            record = json.loads(out.read_text())
+        self.assertEqual(record["status"], "unvalidated", flag)
+        return record["fixes"]
+
+    def test_fix_ncx_ref(self):
+        self.assertGreaterEqual(self._fixes_for("--fix-ncx-ref")["spine_toc_wired"], 1)
+
+    def test_dedupe_opf_entries(self):
+        self.assertGreaterEqual(
+            self._fixes_for("--dedupe-opf-entries")["manifest_dupes_removed"], 1
+        )
+
+    def test_strip_empty_identifiers(self):
+        self.assertGreaterEqual(
+            self._fixes_for("--strip-empty-identifiers")["empty_identifiers_stripped"],
+            1,
+        )
+
+    def test_fix_spine_mimes(self):
+        self.assertGreaterEqual(
+            self._fixes_for("--fix-spine-mimes")["spine_mimes_normalized"], 1
+        )

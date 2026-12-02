@@ -690,3 +690,79 @@ class DelimsBarPrecedenceTests(_TempBook):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class OpfHygienePromotionTests(_TempBook):
+    """The OPF-hygiene flags' gains (issue #70 item 4) sit on axes epubcheck
+    does not score: a wired toc=, a deduped manifest, an empty identifier
+    gone, and a corrected spine media-type fire alone and answer 'equal'
+    from the improvement gate. Same no_worse bar as the cover wiring:
+    net-new fatals reject, a still-fatal candidate stays partial, and the
+    spine veto still overrides everything."""
+
+    def _run(self, src, candidate, fixes, before, after):
+        work = self._path("work")
+        work.mkdir(exist_ok=True)
+
+        def fake_repair(epub, dst, flags=None):
+            if candidate is not None:
+                shutil.copyfile(candidate, dst)
+            return RepairReport(fixes=fixes)
+
+        with (
+            mock.patch("bindery.cli.repair_epub", side_effect=fake_repair),
+            mock.patch("bindery.cli.run_epubcheck", side_effect=[before, after]),
+        ):
+            return process_book(src, work, validate=True)
+
+    def test_equal_counts_accept(self):
+        src = self._fan_book()
+        fine = self._path("fine.epub")
+        shutil.copyfile(src, fine)
+        o = self._run(
+            src,
+            fine,
+            {"spine_toc_wired": 1},
+            CheckResult(0, 3, 0),
+            CheckResult(0, 3, 0),
+        )
+        self.assertEqual(o.status, "accept")
+
+    def test_dedupe_counter_promotes_alone(self):
+        src = self._fan_book()
+        fine = self._path("fine.epub")
+        shutil.copyfile(src, fine)
+        o = self._run(
+            src,
+            fine,
+            {"manifest_dupes_removed": 2, "spine_dupes_removed": 1},
+            CheckResult(0, 0, 2),
+            CheckResult(0, 0, 2),
+        )
+        self.assertEqual(o.status, "accept")
+
+    def test_net_new_fatals_reject(self):
+        src = self._fan_book()
+        fine = self._path("fine.epub")
+        shutil.copyfile(src, fine)
+        o = self._run(
+            src,
+            fine,
+            {"empty_identifiers_stripped": 1},
+            CheckResult(0, 3, 0),
+            CheckResult(1, 0, 0),
+        )
+        self.assertEqual(o.status, "reject")
+
+    def test_still_fatal_stays_partial(self):
+        src = self._fan_book()
+        fine = self._path("fine.epub")
+        shutil.copyfile(src, fine)
+        o = self._run(
+            src,
+            fine,
+            {"spine_mimes_normalized": 1},
+            CheckResult(2, 3, 0),
+            CheckResult(1, 3, 0),
+        )
+        self.assertEqual(o.status, "partial")

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import csv
+import difflib
 import html
 import importlib.util
 import json
@@ -104,6 +105,10 @@ def _flags_from_args(args: argparse.Namespace) -> RepairFlags:
         fix_container=args.fix_container or all_,
         fix_media_types=args.fix_media_types or all_,
         fix_cover=args.fix_cover or all_,
+        fix_ncx_ref=args.fix_ncx_ref or all_,
+        dedupe_opf_entries=args.dedupe_opf_entries or all_,
+        strip_empty_identifiers=args.strip_empty_identifiers or all_,
+        fix_spine_mimes=args.fix_spine_mimes or all_,
         comment_double_hyphens=args.fix_comment_double_hyphen or all_,
         svg_dup_ids=args.fix_svg_dup_ids or all_,
         duplicate_ids=args.fix_duplicate_ids or all_,
@@ -240,14 +245,36 @@ def process_book(
             verdict = "partial"
         else:
             verdict = "accept"
-    if report.fixes.get("cover_meta_repointed") or report.fixes.get(
-        "cover_meta_removed"
+    if (
+        report.fixes.get("cover_meta_repointed")
+        or report.fixes.get("cover_meta_removed")
+        or report.fixes.get("cover_nook_reordered")
     ):
         # Cover wiring is invisible to epubcheck (a dangling meta is not a
         # schema finding), so a cover-only repair always answers 'equal'
         # from the improvement gate. The cover-wiring ruling treats the
         # wiring as worth fixing: same bar as the lossy strips, no_worse
         # with the partial rule intact.
+        if not no_worse(before, after):
+            verdict = "reject"
+            no_worse_rejected = True
+        elif after.fatals > 0:
+            verdict = "partial"
+        else:
+            verdict = "accept"
+    if (
+        report.fixes.get("spine_toc_wired")
+        or report.fixes.get("manifest_dupes_removed")
+        or report.fixes.get("spine_dupes_removed")
+        or report.fixes.get("empty_identifiers_stripped")
+        or report.fixes.get("spine_mimes_normalized")
+    ):
+        # The OPF-hygiene flags' gains (issue #70 item 4, the 2026-12-02
+        # charter approval): a wired toc=, a deduped manifest, an empty
+        # identifier gone, and a corrected spine media-type are not schema
+        # findings epubcheck scores, so a repair they fire alone answers
+        # 'equal'. Same no_worse bar as the cover wiring, partial rule
+        # intact; the spine veto still overrides everything.
         if not no_worse(before, after):
             verdict = "reject"
             no_worse_rejected = True
@@ -1201,6 +1228,52 @@ def run_library(args) -> int:
     )
 
 
+def _print_repair_diff(src: Path, repaired: Path, cap: int = 3000) -> None:
+    """The --diff preview (issue #70 item 6): a unified diff of every text
+    entry the candidate changed, from the source archive to the repaired
+    one. Display material only -- the gate never sees it, and a missing
+    or unreadable candidate prints nothing (the report above already says
+    why). Per-entry output caps at `cap` lines so a reserialized
+    monolithic document cannot flood the terminal."""
+
+    def entries(path: Path):
+        with zipfile.ZipFile(path) as z:
+            return {n: z.read(n) for n in z.namelist() if not n.endswith("/")}
+
+    if not repaired.exists():
+        return
+    try:
+        before = entries(src)
+        after = entries(repaired)
+    except (zipfile.BadZipFile, OSError):
+        return
+    text_suffixes = (
+        ".xhtml",
+        ".html",
+        ".htm",
+        ".xml",
+        ".css",
+        ".xpgt",
+        ".opf",
+        ".ncx",
+        ".svg",
+        ".txt",
+    )
+    for name in before:
+        if name not in after or not name.lower().endswith(text_suffixes):
+            continue
+        a = before[name].decode("utf-8", "replace").splitlines()
+        b = after[name].decode("utf-8", "replace").splitlines()
+        if a == b:
+            continue
+        diff = list(
+            difflib.unified_diff(a, b, fromfile=f"a/{name}", tofile=f"b/{name}")
+        )
+        if len(diff) > cap:
+            diff = diff[:cap] + [f"... (diff truncated at {cap} lines)"]
+        print("\n".join(diff))
+
+
 def run_repair(args) -> int:
     src = Path(args.path).expanduser()
     if not src.is_file():
@@ -1256,6 +1329,8 @@ def run_repair(args) -> int:
                 }
             )
             return 1
+        if getattr(args, "diff", None) and o.status != "error":
+            _print_repair_diff(src, work / "repaired.epub")
         base_record = {
             "mode": "repair",
             "path": str(src),
@@ -2421,12 +2496,70 @@ _REPAIR_FLAG_TABLE: dict[str, list[tuple[str, str, str]]] = {
             'Repair dangling EPUB 2 cover wiring. A `<meta name="cover">` whose '
             "content names no manifest item is re-pointed when the OPF guide's own "
             "cover reference names exactly one existing item, and removed when "
-            'nothing identifies it. EPUB 3\'s `properties="cover-image"` is '
-            "deliberately audit-only, since guessing which image is the cover is not "
-            "deterministic."
+            "nothing identifies it. A cover meta whose `content` attribute is "
+            "spelled before its `name` has the two swapped (some readers, the Nook "
+            "notably, only recognize the cover when `name` comes first). EPUB 3's "
+            '`properties="cover-image"` is deliberately audit-only, since guessing '
+            "which image is the cover is not deterministic."
             "\n\n"
             "Cover wiring is invisible to epubcheck, so cover-only repairs are "
             "accepted under the no-worse bar rather than the normal gate.",
+        ),
+        (
+            "fix_ncx_ref",
+            "wire the spine's missing toc= onto the single NCX (no-worse bar)",
+            "Add the `toc` attribute to a `<spine>` that carries none, naming the "
+            "manifest's single `application/x-dtbncx+xml` item: that reference is "
+            "what tells readers which NCX renders as the table of contents, and a "
+            "book with the NCX declared but unwired shows no ToC in most of them."
+            "\n\n"
+            "Exactly one NCX item with an id is required; two make the wiring "
+            "ambiguous and zero make it impossible, and either leaves the spine "
+            "untouched. A spine that already carries `toc` is never touched, even "
+            "when it points nowhere (that class belongs to the dangling-edge "
+            "machinery). The wiring is invisible to epubcheck, so repairs it fires "
+            "alone are accepted under the no-worse bar.",
+        ),
+        (
+            "dedupe_opf_entries",
+            "remove duplicate manifest hrefs and spine idrefs, all but the first (no-worse bar)",
+            "Remove the OPF's duplicate declarations: a manifest `<item>` whose "
+            "`href` appears twice, or a spine `<itemref>` whose `idref` does, is a "
+            "schema violation whose second spelling no reader needs. All but the "
+            "first occurrence in document order are removed, so ids, fallbacks, and "
+            "cover metas naming the first copy keep resolving."
+            "\n\n"
+            "Only self-closing `<item .../>` elements are removed (the spec's only "
+            "legal shape). The gate and the spine veto guard the edges: a removed "
+            "duplicate that was some reference's only declaration reads as a "
+            "regression, not a repair. The change is invisible to epubcheck, so "
+            "repairs it fires alone are accepted under the no-worse bar.",
+        ),
+        (
+            "strip_empty_identifiers",
+            "remove empty dc:identifier elements (no-worse bar)",
+            "Remove `<dc:identifier>` elements with no text: schema junk the "
+            "readers ignore. The element named by the package's "
+            "`unique-identifier` is never removed (stripping it would break the "
+            "wiring), and identifier VALUES are never edited; this removes only "
+            "the empty shells."
+            "\n\n"
+            "The removal is invisible to epubcheck, so repairs it fires alone are "
+            "accepted under the no-worse bar.",
+        ),
+        (
+            "fix_spine_mimes",
+            "normalize spine-carried HTML documents' media-type to application/xhtml+xml (no-worse bar)",
+            "Normalize the media-type of spine-carried HTML documents: an item the "
+            "spine carries whose href names an `.xhtml`/`.html`/`.htm` file but "
+            "whose declared media-type says something else reads as non-HTML to "
+            "most readers, which refuse to render it."
+            "\n\n"
+            "The rule is narrowed to the safe slice: only HTML-shaped targets are "
+            "re-typed, so a genuinely non-HTML spine item (an SVG, a PDF) is never "
+            "mislabeled. The spine order, the ids, and the files are untouched, "
+            "and the change is invisible to epubcheck, so repairs it fires alone "
+            "are accepted under the no-worse bar.",
         ),
         (
             "fix_comment_double_hyphen",
@@ -2607,8 +2740,8 @@ _REPAIR_REFERENCE_PREAMBLE: tuple[str, ...] = (
     "candidate is applied only when epubcheck accepts it under one of three "
     "acceptance bars. The default gate demands a measured improvement. The "
     "no-worse bar, for the lossy strips, `--fix-cover`, `--encode-url-spaces`, "
-    "and `--fix-media-types`, only forbids a regression, because their gains "
-    "sit where epubcheck's counts do not look. `--encode-ref-delims` rides a "
+    "`--fix-media-types`, and the OPF-hygiene flags, only forbids a "
+    "regression, because their gains sit where epubcheck's counts do not look. `--encode-ref-delims` rides a "
     "bar keyed on its fix having fired. `--all` enables every flag below at "
     "once, and library mode is dry-run by default.",
     "Statuses a record can carry: accept (gate-applied), partial (improved "
@@ -2642,14 +2775,18 @@ _REPAIRS_DOC_ACCEPTED: tuple[tuple[str, str], ...] = (
     ),
     (
         "`no_worse`",
-        "`--fix-cover`, `--encode-url-spaces`, `--fix-media-types`, and the "
-        "four lossy strips are accepted when the result is not worse (no "
+        "`--fix-cover`, `--encode-url-spaces`, `--fix-media-types`, the four "
+        "lossy strips, and the OPF-hygiene flags (`--fix-ncx-ref`, "
+        "`--dedupe-opf-entries`, `--strip-empty-identifiers`, "
+        "`--fix-spine-mimes`) are accepted when the result is not worse (no "
         "net-new fatals, and no new errors unless fatals were already masking "
         "them), because their gains sit on axes "
         "epubcheck's counts do not measure: cover wiring is not a schema "
         "finding, the rename half's PKG-010 gain sits on the warning axis, "
-        "the font half's CSS-007 gain on the INFO axis, and a lossy strip's "
-        "gain is invisible to epubcheck.",
+        "the font half's CSS-007 gain on the INFO axis, a lossy strip's "
+        "gain is invisible to epubcheck, and the OPF-hygiene repairs "
+        "(ToC wiring, dedupes, an empty shell gone, a corrected media-type) "
+        "are not schema findings either.",
     ),
     (
         "the delimiter bar",
@@ -3091,6 +3228,13 @@ def build_parser() -> argparse.ArgumentParser:
         help="write a machine-readable report: one record per file with "
         "mode, path, output, status, before, after, and the per-fix "
         "summary (the library --json per-book shape)",
+    )
+    r.add_argument(
+        "--diff",
+        action="store_true",
+        help="print a unified diff of every text entry the candidate "
+        "changed (probe or written run alike; the diff is display "
+        "material and never part of the gate)",
     )
     _add_repair_flags(r)
     r.set_defaults(func=run_repair)

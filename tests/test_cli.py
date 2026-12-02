@@ -2476,3 +2476,50 @@ class TestFastSweepVerb(unittest.TestCase):
         self.assertEqual(args.theme, "hacker")
         with self.assertRaises(SystemExit):
             build_parser().parse_args(["--theme", "bogus", "repair", "x.epub"])
+
+
+class TestDiffPreview(unittest.TestCase):
+    """--diff (issue #70 item 6): a unified diff of every text entry the
+    candidate changed, display material only, never part of the gate."""
+
+    def test_diff_prints_the_changed_entry(self):
+        with tempfile.TemporaryDirectory() as td:
+            src = Path(td) / "in.epub"
+            with zipfile.ZipFile(src, "w") as z:
+                z.writestr("mimetype", "application/epub+zip")
+                z.writestr(
+                    "OEBPS/content.opf",
+                    '<?xml version="1.0"?><package '
+                    'xmlns="http://www.idpf.org/2007/opf" version="2.0" '
+                    'unique-identifier="uid"><metadata '
+                    'xmlns:dc="http://purl.org/dc/elements/1.1/">'
+                    "<dc:title>t</dc:title><dc:language>en</dc:language>"
+                    '<dc:identifier id="uid" opf:scheme="isbn">9780000000000'
+                    "</dc:identifier></metadata>"
+                    '<manifest><item id="c1" href="c1.xhtml" '
+                    'media-type="application/xhtml+xml"/></manifest>'
+                    '<spine><itemref idref="c1"/></spine></package>',
+                )
+                z.writestr(
+                    "OEBPS/c1.xhtml",
+                    '<?xml version="1.0"?><html '
+                    'xmlns="http://www.w3.org/1999/xhtml"><head><title>t'
+                    "</title></head><body>"
+                    '<span><div class="c">block</div></span></body></html>',
+                )
+            out = io.StringIO()
+            with redirect_stdout(out):
+                rc = main(
+                    [
+                        "repair",
+                        str(src),
+                        "--unwrap-block-in-inline",
+                        "--no-validate",
+                        "--diff",
+                    ]
+                )
+            self.assertEqual(rc, 0)
+            text = out.getvalue()
+            self.assertIn("--- a/OEBPS/c1.xhtml", text)
+            self.assertIn("+++ b/OEBPS/c1.xhtml", text)
+            self.assertIn("block", text)

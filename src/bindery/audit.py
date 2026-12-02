@@ -1895,6 +1895,97 @@ def _shell_dir(r: dict) -> tuple[bool, str, list[str]]:
     return (False, status, lines)
 
 
+def analyze_a11y(book: Book) -> dict:
+    """The advisory accessibility analyzer (issue #70 item 5, the
+    Calibre polish check's a11y slice, narrowed to what a text scan can
+    honestly answer): images missing alt text (decorative roles and
+    aria-hidden excluded), documents with no lang/xml:lang on their root,
+    the EPUB accessibility metadata's absence, and the link-hygiene
+    shapes a string check can name (empty href, root-absolute href).
+    Advisory by contract like completeness and the shell: it never flags
+    a book and never moves an exit code -- the numbers are a human's
+    judgment material, not a repair queue."""
+    no_alt = 0
+    imgs = 0
+    no_lang_docs: list[str] = []
+    empty_hrefs = 0
+    root_absolute = 0
+    doc_surfaces: list[tuple[str, str]] = [(d, book.docs[d]) for d in book.spine]
+    doc_surfaces += list(book.extra_docs.items())
+    for doc, text in doc_surfaces:
+        for m in _A11Y_IMG_TAG_RE.finditer(text):
+            attrs = m.group(1)
+            imgs += 1
+            if not _A11Y_DECORATIVE_RE.search(attrs) and not _A11Y_ALT_RE.search(attrs):
+                no_alt += 1
+        for m in _A11Y_HREF_RE.finditer(text):
+            v = m.group(2)
+            if v == "":
+                empty_hrefs += 1
+            elif v.startswith("/"):
+                root_absolute += 1
+        hm = _A11Y_HTML_ROOT_RE.search(text)
+        if hm is not None and not re.search(
+            r"""\b(?:xml:)?lang\s*=""", hm.group(1), re.IGNORECASE
+        ):
+            no_lang_docs.append(doc)
+    # the EPUB accessibility metadata lives in the parsed OPF: the schema:
+    # prefixed property elements, namespace folded away by the local name
+    has_access_meta = False
+    if book.opf is not None:
+        for el in book.opf.iter():
+            if not isinstance(el.tag, str):
+                continue
+            # the EPUB a11y metadata spells the property in two shapes: a
+            # meta whose `property` attribute names it (EPUB 3) or an
+            # element whose own tag is the property name
+            props = [el.tag.rsplit("}", 1)[-1]]
+            if el.get("property"):
+                props.append(el.get("property").rsplit(":", 1)[-1])
+            if any(pv in ("accessMode", "accessibilityFeature") for pv in props):
+                has_access_meta = True
+                break
+    return {
+        "imgs": imgs,
+        "no_alt": no_alt,
+        "docs_without_lang": no_lang_docs,
+        "empty_hrefs": empty_hrefs,
+        "root_absolute_hrefs": root_absolute,
+        "has_accessibility_metadata": has_access_meta,
+    }
+
+
+def _a11y_dir(r: dict) -> tuple[bool, str, list[str]]:
+    findings: list[str] = []
+    if r["no_alt"]:
+        findings.append(
+            f"{r['no_alt']}/{r['imgs']} images carry no alt attribute "
+            "(decorative roles excluded)"
+        )
+    if r["docs_without_lang"]:
+        names = ", ".join(r["docs_without_lang"][:3])
+        more = (
+            f" (+{len(r['docs_without_lang']) - 3} more)"
+            if len(r["docs_without_lang"]) > 3
+            else ""
+        )
+        findings.append(f"documents with no lang/xml:lang on the root: {names}{more}")
+    if not r["has_accessibility_metadata"]:
+        findings.append("no schema:accessMode/accessibilityFeature metadata in the OPF")
+    if r["empty_hrefs"]:
+        findings.append(f'{r["empty_hrefs"]} empty href="" references')
+    if r["root_absolute_hrefs"]:
+        findings.append(
+            f'{r["root_absolute_hrefs"]} root-absolute href="/..." references'
+        )
+    status = "ADVISORY" if findings else "OK"
+    return (False, status, findings)
+
+
+def scan_a11y(path: Path) -> dict:
+    return analyze_a11y(load_book(path))
+
+
 def _completeness_dir(r: dict) -> tuple[bool, str, list[str]]:
     """Advisory by contract: the archive, spine, and emptytext verdicts own
     the flags; completeness reports the shape a human judges."""
@@ -3221,6 +3312,29 @@ def _obfuscated_sections(hits) -> int:
 # Runner
 # ----------------------------------------------------------------------------
 
+# The a11y analyzer's matchers: the same quote-aware lazy tag shape the
+# other scan matchers use, plus the decorative-role exclusion (a plain
+# attribute search, no walker needed on the pre-read doc text)
+_A11Y_IMG_TAG_RE = re.compile(
+    r"""<img\b(?=[\s/>])((?:"[^"]*"|'[^']*'|[^>"'])*?)\s*(/?)>""",
+    re.IGNORECASE | re.DOTALL,
+)
+_A11Y_DECORATIVE_RE = re.compile(
+    r"""(?:\brole\s*=\s*["'](?:presentation|none)["']|\baria-hidden\s*=\s*["'](?:true|1)["'])""",
+    re.IGNORECASE,
+)
+_A11Y_ALT_RE = re.compile(
+    r"""(?:^|\s)alt\s*=\s*(["'])((?:(?!\1).)*)\1""", re.IGNORECASE
+)
+_A11Y_HREF_RE = re.compile(
+    r"""(?:^|\s)(?:[\w.-]+:)?href\s*=\s*(["'])((?:(?!\1).)*)\1""",
+    re.IGNORECASE,
+)
+_A11Y_HTML_ROOT_RE = re.compile(
+    r"""<html\b(?=[\s/>])((?:"[^"]*"|'[^']*'|[^>"'])*?)\s*(/?)>""",
+    re.IGNORECASE | re.DOTALL,
+)
+
 ALL: tuple[str, ...] = (
     "content",
     "pagenumbers",
@@ -3233,6 +3347,7 @@ ALL: tuple[str, ...] = (
     "contamination",
     "shell",
     "imagescan",
+    "a11y",
 )
 
 
@@ -3267,6 +3382,7 @@ def _dir_dispatch(
         "contamination": lambda b: _contamination_dir(analyze_contamination(b)),
         "shell": lambda b: _shell_dir(analyze_shell(b)),
         "imagescan": lambda b: _imagescan_dir(analyze_imagescan(b)),
+        "a11y": lambda b: _a11y_dir(analyze_a11y(b)),
     }
 
 

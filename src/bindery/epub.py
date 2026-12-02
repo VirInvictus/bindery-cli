@@ -301,6 +301,10 @@ class RepairFlags:
     fix_media_types: bool = False
     fix_opf_scheme: bool = False
     fix_cover: bool = False
+    fix_ncx_ref: bool = False
+    dedupe_opf_entries: bool = False
+    strip_empty_identifiers: bool = False
+    fix_spine_mimes: bool = False
     comment_double_hyphens: bool = False
     svg_dup_ids: bool = False
     duplicate_ids: bool = False
@@ -853,6 +857,33 @@ def fix_cover_meta(opf_text: str, opf_dir: str) -> tuple[str, dict[str, int]]:
     """
     counts: dict[str, int] = {}
 
+    # The Nook compatibility half (issue #70 item 4, Calibre's NookCover):
+    # some readers only recognize the cover meta when `name` precedes
+    # `content` in the tag's attribute order. A meta carrying both with
+    # content spelled first has its two attributes swapped, byte-otherwise
+    # verbatim.
+    def reorder_nook(m: re.Match) -> str:
+        tag = m.group(0)
+        raw = tag.encode("utf-8")
+        try:
+            n_at = raw.index(b'name="')
+            c_at = raw.index(b'content="')
+        except ValueError:
+            return tag
+        if n_at < c_at:
+            return tag
+        nm = re.search(r"""\s+name\s*=\s*(?:"[^"]*"|'[^']*')""", tag, re.IGNORECASE)
+        cm2 = re.search(r"""\s+content\s*=\s*(?:"[^"]*"|'[^']*')""", tag, re.IGNORECASE)
+        if not nm or not cm2:
+            return tag
+        counts["cover_nook_reordered"] = counts.get("cover_nook_reordered", 0) + 1
+        close = "/>" if tag.rstrip().endswith("/>") else ">"
+        body = tag[: -len(close)].rstrip()
+        body = body.replace(nm.group(0), "", 1).replace(cm2.group(0), "", 1).rstrip()
+        return f"{body}{nm.group(0)}{cm2.group(0)}{close}"
+
+    opf_text = _COVER_META_RE.sub(reorder_nook, opf_text)
+
     # the guide's cover statement, resolved to an archive path
     guide_target: str | None = None
     for m in _GUIDE_REF_RE.finditer(opf_text):
@@ -903,6 +934,204 @@ def fix_cover_meta(opf_text: str, opf_dir: str) -> tuple[str, dict[str, int]]:
 
 def _manifest_ids(opf_text: str) -> frozenset[str]:
     return frozenset(m.group(3) for m in _ITEM_ID_RE.finditer(opf_text))
+
+
+_SPINE_TAG_RE = re.compile(
+    r"""<(?:[\w.-]+:)?spine\b(?:(?:"[^"]*"|'[^']*'|[^>])*+)>""", re.IGNORECASE
+)
+_NCX_MEDIA_RE = re.compile(
+    r"""\bmedia-type\s*=\s*["']application/x-dtbncx\+xml["']""", re.IGNORECASE
+)
+_SPINE_HAS_TOC_RE = re.compile(r"""\b(?<![\w:.-])toc\s*=\s*["']""", re.IGNORECASE)
+_ITEMREF_RE = re.compile(
+    r"""<(?:[\w.-]+:)?itemref\b[^>]*?\bidref\s*=\s*["']([^"']+)["'][^>]*?/?>""",
+    re.IGNORECASE,
+)
+# The two empty-shell shapes: an element with a close tag and no text,
+# and a self-closing element (which has no close tag to anchor the first)
+_EMPTY_IDENTIFIER_RE = re.compile(
+    r"""<(dc:identifier\b[^>]*?)\s*>(\s*)</dc:identifier>""", re.IGNORECASE
+)
+_EMPTY_IDENTIFIER_SELF_CLOSING_RE = re.compile(
+    r"""<(dc:identifier\b[^>]*?)/>""", re.IGNORECASE
+)
+_ITEM_HREF_VAL_RE = re.compile(r"""\bhref\s*=\s*["']([^"']+)["']""", re.IGNORECASE)
+_ITEM_MIME_VAL_RE = re.compile(
+    r"""\bmedia-type\s*=\s*["']([^"']+)["']""", re.IGNORECASE
+)
+_UNIQUE_IDENTIFIER_RE = re.compile(
+    r"""\bunique-identifier\s*=\s*["']([^"']+)["']""", re.IGNORECASE
+)
+_CONTENT_SUFFIX_RE = re.compile(r"""\.(xhtml|html|htm)$""", re.IGNORECASE)
+
+
+def fix_spine_toc_ref(opf_text: str) -> tuple[str, int]:
+    """Wire a spine that carries no ``toc`` attribute onto the manifest's
+    single NCX item (issue #70 item 4, Calibre's MissingNCXRef): the
+    ``<spine toc="id">`` reference is what tells readers which NCX renders
+    as the table of contents, and a book with the NCX declared but unwired
+    shows no ToC in most of them.
+
+    Exactly one NCX manifest item with an id is required: two NCX items
+    make the wiring ambiguous, and zero make it impossible. A spine that
+    already carries ``toc`` (even one pointing nowhere -- that class is
+    the prune/dangling-edge machinery's) is never touched. The NCX
+    itself, its navPoints, and the reading order are untouched."""
+    if _SPINE_HAS_TOC_RE.search(_spine_start_tag(opf_text)):
+        return opf_text, 0
+    ncx_ids: list[str] = []
+    for im in _ITEM_TAG_RE.finditer(opf_text):
+        if not _NCX_MEDIA_RE.search(im.group(0)):
+            continue
+        idm = re.search(r"""\bid\s*=\s*["']([^"']+)["']""", im.group(0))
+        if idm:
+            ncx_ids.append(idm.group(1))
+    if len(ncx_ids) != 1:
+        return opf_text, 0
+    tag = _spine_start_tag(opf_text)
+    if tag is None:
+        return opf_text, 0
+    new_tag = tag[:-1] + f' toc="{ncx_ids[0]}">'
+    return opf_text.replace(tag, new_tag, 1), 1
+
+
+def _spine_start_tag(opf_text: str) -> str | None:
+    m = _SPINE_TAG_RE.search(opf_text)
+    return m.group(0) if m else None
+
+
+def dedupe_opf_entries(opf_text: str) -> tuple[str, dict[str, int]]:
+    """Remove the OPF's duplicate declarations, all but the first (issue #70
+    item 4, Calibre's DuplicateHref): a manifest ``item`` whose ``href``
+    appears twice (or a spine ``itemref`` whose ``idref`` does) is a
+    schema violation the second spelling of which no reader needs.
+
+    Only self-closing ``<item .../>`` elements are removed (the spec's
+    only legal shape; an item with content is a different defect). The
+    kept spelling is the FIRST in document order, so ids, fallbacks, and
+    cover metas that name the first copy keep resolving; the gate and the
+    spine veto guard the edges (a removed duplicate that was something's
+    only declaration reads as a regression, not a repair). Returns (text,
+    counts) with manifest_dupes_removed and spine_dupes_removed."""
+    counts: dict[str, int] = {}
+
+    def dedupe(pattern: re.Pattern[str], attr_re: re.Pattern[str], key: str):
+        nonlocal opf_text
+        seen: set[str] = set()
+        removed: list[str] = []
+
+        def repl(m: re.Match) -> str:
+            tag = m.group(0)
+            # only the spec's self-closing shape is removed; a pattern's
+            # possessive attribute body would otherwise swallow the slash
+            # and make a trailing /?> unreachable, so the shape check
+            # lives here
+            if not tag.rstrip().endswith("/>"):
+                return tag
+            value = attr_re.search(tag)
+            if not value:
+                return tag
+            if value.group(1) in seen:
+                removed.append(tag)
+                return ""
+            seen.add(value.group(1))
+            return tag
+
+        opf_text = pattern.sub(repl, opf_text)
+        if removed:
+            counts[key] = len(removed)
+
+    dedupe(_ITEM_TAG_RE, _ITEM_HREF_VAL_RE, "manifest_dupes_removed")
+    dedupe(
+        re.compile(
+            r"""<(?:[\w.-]+:)?itemref\b(?:(?:"[^"]*"|'[^']*'|[^>])*+)>""",
+            re.IGNORECASE,
+        ),
+        re.compile(r"""\bidref\s*=\s*["']([^"']+)["']""", re.IGNORECASE),
+        "spine_dupes_removed",
+    )
+    return opf_text, counts
+
+
+def strip_empty_identifiers(opf_text: str) -> tuple[str, int]:
+    """Remove empty ``<dc:identifier>`` elements (issue #70 item 4,
+    Calibre's EmptyIdentifier, with the wiring guard Calibre's fix lacks):
+    an identifier with no text is schema junk. The element named by the
+    package's ``unique-identifier`` is never removed -- stripping it would
+    break the wiring, and a book whose only identifier is empty is a
+    metadata-validity case, not this one. Element VALUES are never
+    edited: the dc: metadata carve-out stands, this removes only the
+    empty shells."""
+    uid_m = _UNIQUE_IDENTIFIER_RE.search(opf_text)
+    uid = uid_m.group(1) if uid_m else None
+    count = 0
+
+    def is_wired(attrs: str) -> bool:
+        return bool(
+            uid and re.search(rf"""\bid\s*=\s*["']{re.escape(uid)}["']""", attrs)
+        )
+
+    def repl(m: re.Match) -> str:
+        nonlocal count
+        if is_wired(m.group(1)):
+            return m.group(0)
+        count += 1
+        return ""
+
+    out = _EMPTY_IDENTIFIER_RE.sub(repl, opf_text)
+    out = _EMPTY_IDENTIFIER_SELF_CLOSING_RE.sub(repl, out)
+    return out, count
+
+
+def fix_spine_mimes(opf_text: str) -> tuple[str, int]:
+    """Normalize the media-type of spine-carried HTML documents to
+    ``application/xhtml+xml`` (issue #70 item 4, Calibre's BadSpineMime,
+    narrowed to the safe slice): an item the spine carries whose href
+    names an .xhtml/.html/.htm file but whose declared media-type says
+    something else reads as non-HTML to most readers, which refuse to
+    render it. Calibre's fix would re-type ANY spine target (an SVG, a
+    PDF); this one only fires when the file is HTML-shaped by suffix, so
+    a genuinely non-HTML spine item is never mislabeled. The spine order,
+    the ids, and the files are untouched."""
+    manifest: dict[str, tuple[str, str]] = {}
+    for im in _ITEM_TAG_RE.finditer(opf_text):
+        tag = im.group(0)
+        idm = re.search(r"""\bid\s*=\s*["']([^"']+)["']""", tag)
+        hm = _ITEM_HREF_VAL_RE.search(tag)
+        mm = _ITEM_MIME_VAL_RE.search(tag)
+        if idm and hm and mm:
+            manifest[idm.group(1)] = (hm.group(1), mm.group(1))
+    spine_ids: list[str] = []
+    for rm in _ITEMREF_RE.finditer(opf_text):
+        spine_ids.append(rm.group(1))
+    fixes: dict[str, str] = {}
+    for idref in spine_ids:
+        href, mime = manifest.get(idref, ("", ""))
+        if (
+            href
+            and mime
+            and mime.lower() != "application/xhtml+xml"
+            and _CONTENT_SUFFIX_RE.search(href)
+        ):
+            fixes[idref] = href
+    if not fixes:
+        return opf_text, 0
+    count = 0
+
+    def repl(im: re.Match) -> str:
+        nonlocal count
+        tag = im.group(0)
+        idm = re.search(r"""\bid\s*=\s*["']([^"']+)["']""", tag)
+        if not idm or idm.group(1) not in fixes:
+            return tag
+        mm = _ITEM_MIME_VAL_RE.search(tag)
+        if not mm:
+            return tag
+        count += 1
+        start, end = mm.span(1)
+        return tag[:start] + "application/xhtml+xml" + tag[end:]
+
+    return _ITEM_TAG_RE.sub(repl, opf_text), count
 
 
 def prune_dangling_edges(opf_text: str, pruned_ids: set[str]) -> tuple[str, int]:
@@ -3773,8 +4002,36 @@ def repair_epub(
                 or flags.encode_ref_brackets
                 or flags.encode_ref_delims
                 or flags.prune_dead_spine
+                or flags.fix_ncx_ref
+                or flags.dedupe_opf_entries
+                or flags.strip_empty_identifiers
+                or flags.fix_spine_mimes
             ):
                 opf_changed = False
+                # The OPF-hygiene block runs FIRST: the dedupe drops
+                # doomed duplicates before the id renames can spend edits
+                # on them, and the toc= wiring reads the deduped
+                # manifest's NCX count.
+                if flags.dedupe_opf_entries:
+                    text, dcounts = dedupe_opf_entries(text)
+                    if dcounts:
+                        report.add(dcounts)
+                        opf_changed = True
+                if flags.strip_empty_identifiers:
+                    text, n = strip_empty_identifiers(text)
+                    if n:
+                        report.add({"empty_identifiers_stripped": n})
+                        opf_changed = True
+                if flags.fix_spine_mimes:
+                    text, n = fix_spine_mimes(text)
+                    if n:
+                        report.add({"spine_mimes_normalized": n})
+                        opf_changed = True
+                if flags.fix_ncx_ref:
+                    text, n = fix_spine_toc_ref(text)
+                    if n:
+                        report.add({"spine_toc_wired": n})
+                        opf_changed = True
                 if flags.fix_opf_scheme:
                     # First in the branch, with the version gate: the
                     # attribute is EPUB 2 vocabulary on a 3.x package

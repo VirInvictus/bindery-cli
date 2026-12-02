@@ -16,10 +16,11 @@ self-close void tags), the NCX pipeline, and the mimetype fix. Everything below
 is opt-in, and every repair is epubcheck-gated: a candidate is applied only
 when epubcheck accepts it under one of three acceptance bars. The default gate
 demands a measured improvement. The no-worse bar, for the lossy strips,
-`--fix-cover`, `--encode-url-spaces`, and `--fix-media-types`, only forbids a
-regression, because their gains sit where epubcheck's counts do not look.
-`--encode-ref-delims` rides a bar keyed on its fix having fired. `--all`
-enables every flag below at once, and library mode is dry-run by default.
+`--fix-cover`, `--encode-url-spaces`, `--fix-media-types`, and the OPF-hygiene
+flags, only forbids a regression, because their gains sit where epubcheck's
+counts do not look. `--encode-ref-delims` rides a bar keyed on its fix having
+fired. `--all` enables every flag below at once, and library mode is dry-run by
+default.
 
 Statuses a record can carry: accept (gate-applied), partial (improved but still
 failing epubcheck; written only by the single-file form with an output path,
@@ -39,12 +40,15 @@ to a library, and no repair form writes it: the probe never writes, and a DST
 run reports the measurement and stops.
 
 - **`no_worse`**: `--fix-cover`, `--encode-url-spaces`, `--fix-media-types`,
-and the four lossy strips are accepted when the result is not worse (no net-new
-fatals, and no new errors unless fatals were already masking them), because
-their gains sit on axes epubcheck's counts do not measure: cover wiring is not
-a schema finding, the rename half's PKG-010 gain sits on the warning axis, the
-font half's CSS-007 gain on the INFO axis, and a lossy strip's gain is
-invisible to epubcheck.
+the four lossy strips, and the OPF-hygiene flags (`--fix-ncx-ref`,
+`--dedupe-opf-entries`, `--strip-empty-identifiers`, `--fix-spine-mimes`) are
+accepted when the result is not worse (no net-new fatals, and no new errors
+unless fatals were already masking them), because their gains sit on axes
+epubcheck's counts do not measure: cover wiring is not a schema finding, the
+rename half's PKG-010 gain sits on the warning axis, the font half's CSS-007
+gain on the INFO axis, a lossy strip's gain is invisible to epubcheck, and the
+OPF-hygiene repairs (ToC wiring, dedupes, an empty shell gone, a corrected
+media-type) are not schema findings either.
 
 - **the delimiter bar**: `--encode-ref-delims` is accepted by a bar keyed on
 its fix having fired (the missing-file mask): net-new fatals reject, a
@@ -616,12 +620,71 @@ re-point or remove a dangling EPUB2 cover meta (no-worse bar).
 
 Repair dangling EPUB 2 cover wiring. A `<meta name="cover">` whose content
 names no manifest item is re-pointed when the OPF guide's own cover reference
-names exactly one existing item, and removed when nothing identifies it. EPUB
-3's `properties="cover-image"` is deliberately audit-only, since guessing which
-image is the cover is not deterministic.
+names exactly one existing item, and removed when nothing identifies it. A
+cover meta whose `content` attribute is spelled before its `name` has the two
+swapped (some readers, the Nook notably, only recognize the cover when `name`
+comes first). EPUB 3's `properties="cover-image"` is deliberately audit-only,
+since guessing which image is the cover is not deterministic.
 
 Cover wiring is invisible to epubcheck, so cover-only repairs are accepted
 under the no-worse bar rather than the normal gate.
+
+### `--fix-ncx-ref`
+
+wire the spine's missing toc= onto the single NCX (no-worse bar).
+
+Add the `toc` attribute to a `<spine>` that carries none, naming the manifest's
+single `application/x-dtbncx+xml` item: that reference is what tells readers
+which NCX renders as the table of contents, and a book with the NCX declared
+but unwired shows no ToC in most of them.
+
+Exactly one NCX item with an id is required; two make the wiring ambiguous and
+zero make it impossible, and either leaves the spine untouched. A spine that
+already carries `toc` is never touched, even when it points nowhere (that class
+belongs to the dangling-edge machinery). The wiring is invisible to epubcheck,
+so repairs it fires alone are accepted under the no-worse bar.
+
+### `--dedupe-opf-entries`
+
+remove duplicate manifest hrefs and spine idrefs, all but the first (no-worse bar).
+
+Remove the OPF's duplicate declarations: a manifest `<item>` whose `href`
+appears twice, or a spine `<itemref>` whose `idref` does, is a schema violation
+whose second spelling no reader needs. All but the first occurrence in document
+order are removed, so ids, fallbacks, and cover metas naming the first copy
+keep resolving.
+
+Only self-closing `<item .../>` elements are removed (the spec's only legal
+shape). The gate and the spine veto guard the edges: a removed duplicate that
+was some reference's only declaration reads as a regression, not a repair. The
+change is invisible to epubcheck, so repairs it fires alone are accepted under
+the no-worse bar.
+
+### `--strip-empty-identifiers`
+
+remove empty dc:identifier elements (no-worse bar).
+
+Remove `<dc:identifier>` elements with no text: schema junk the readers ignore.
+The element named by the package's `unique-identifier` is never removed
+(stripping it would break the wiring), and identifier VALUES are never edited;
+this removes only the empty shells.
+
+The removal is invisible to epubcheck, so repairs it fires alone are accepted
+under the no-worse bar.
+
+### `--fix-spine-mimes`
+
+normalize spine-carried HTML documents' media-type to application/xhtml+xml (no-worse bar).
+
+Normalize the media-type of spine-carried HTML documents: an item the spine
+carries whose href names an `.xhtml`/`.html`/`.htm` file but whose declared
+media-type says something else reads as non-HTML to most readers, which refuse
+to render it.
+
+The rule is narrowed to the safe slice: only HTML-shaped targets are re-typed,
+so a genuinely non-HTML spine item (an SVG, a PDF) is never mislabeled. The
+spine order, the ids, and the files are untouched, and the change is invisible
+to epubcheck, so repairs it fires alone are accepted under the no-worse bar.
 
 ### `--fix-comment-double-hyphen`
 

@@ -1,5 +1,45 @@
 # bindery-cli Patch Notes
 
+## v1.6.0 (2026-12-02)
+
+### The OPF-hygiene flags, an advisory accessibility lens, and a window into the diff
+
+The second half of #70's deepening, on the maintainer's discrete charter
+approval: four narrowly-bounded opt-in OPF repairs, the Nook cover
+attribute swap riding `--fix-cover`, the advisory `a11y` analyzer, and a
+`--diff` preview on the repair verb.
+
+- **The OPF-hygiene four (#70 item 4).** Each targets one bounded defect
+  and rides the no-worse bar, because none is a schema finding epubcheck
+  scores. `--fix-ncx-ref` wires a spine that carries no `toc` attribute
+  onto the manifest's single NCX (exactly one is required; a spine that
+  already carries the reference is never touched). `--dedupe-opf-entries`
+  removes duplicate manifest hrefs and duplicate spine idrefs, all but
+  the first in document order, self-closing items only, with the gate and
+  the spine veto guarding the edges. `--strip-empty-identifiers` removes
+  empty `dc:identifier` shells in both shapes, never the element the
+  `unique-identifier` names, and never an identifier's value (the dc:
+  metadata carve-out stands). `--fix-spine-mimes` normalizes
+  spine-carried HTML documents' media-type to `application/xhtml+xml`,
+  narrowed to HTML-shaped targets so a genuinely non-HTML spine item is
+  never mislabeled.
+- **The Nook cover swap rides `--fix-cover`.** A cover meta whose
+  `content` attribute is spelled before its `name` has the two moved
+  where `name` comes first; some readers only recognize the cover in
+  that order.
+- **The `a11y` analyzer (#70 item 5).** Advisory by contract like
+  completeness and the shell: images missing alt (decorative roles
+  excluded), documents whose root carries no language, the EPUB
+  accessibility metadata's absence, and the link-hygiene shapes a string
+  check can name. It never flags a book and never moves an exit code.
+- **`--diff` previews the candidate (#70 item 6).** The repair verb
+  prints a unified diff of every text entry the candidate changed,
+  probe or written run alike, per-entry output capped so a reserialized
+  monolith cannot flood the terminal. Display material; the gate never
+  sees it.
+
+Suite: 1220 tests.
+
 ## v1.5.0 (2026-12-02)
 
 ### The resource graph sees the whole book, and a renamed id stops stranding its accessibility references
