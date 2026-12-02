@@ -100,6 +100,12 @@ The rules that bite. Each states the rule and the one reason behind it.
   `(?<![\w:.-])attr=` lookbehind or a whitespace anchor. `data-id`, `data-value`,
   `data-class`, `data-fallback`, `data-toc`, `data-content`, `data-name`,
   `data-version`, and `data-type` have each been mistaken for the real attribute.
+- **An id rename syncs its IDREF attributes.** `fix_id_colons` renames the
+  ARIA and form references (`aria-labelledby`, `aria-describedby`,
+  `headers`, label/output `for`) in the same document with the id, token by
+  token through the walker; a token with no rename here survives. IDREF is
+  same-document by definition, so the rename map is the whole graph (issue
+  #70's item 1).
 - **Anchor id sets include `xml:id`.** `ids_by_doc` collects through
   `_ANCHOR_ID_RE`, and the id matchers (`_ITEM_ID_RE`, `_XML_ID_RE`) carry the
   `(?<![\w:.-])` lookbehind. In-tag attribute reads go through `walk_attrs`
@@ -361,6 +367,7 @@ The rules that bite. Each states the rule and the one reason behind it.
 | `src/bindery/pagination.py` | The page-number strip, and the canonical roman and number grammar (audit imports from it; it vendors into the plugin) |
 | `src/bindery/watermark.py` | The watermark strip |
 | `src/bindery/reserialize.py` | The html5lib rebuild |
+| `src/bindery/upgrade.py` | The 2.0-C readiness ports (the guide-to-landmark map, the root `xml:lang` to `lang` sync); pure functions, no flag consumes them yet |
 | `src/bindery/validate.py` | The epubcheck wrapper, `gate`, `no_worse`, `oracle_timeout_for`, the daemon |
 | `src/bindery/library.py` | The Calibre walk, `atomic_replace`, `make_backup`, `CalibreIdResolver`, `install_format` |
 | `src/bindery/audit.py` | The ten read-only analyzers and the `_LazyUI` console proxy |

@@ -1,5 +1,48 @@
 # bindery-cli Patch Notes
 
+## v1.5.0 (2026-12-02)
+
+### The resource graph sees the whole book, and a renamed id stops stranding its accessibility references
+
+The first half of the polish-parity deepening (#70's part 1): four pieces,
+all behind existing flags, plus the migration lane's first deterministic
+ports.
+
+- **A renamed id keeps its IDREF attributes (#70 item 1).** `--fix-id-colons`
+  renamed ids and their fragment references but left `aria-labelledby`,
+  `aria-describedby`, the table `headers` list, and label/output `for`
+  pointing at the old spelling: a dangling accessibility reference the
+  oracle never names. The rename now syncs those attributes in the same
+  document, token by token; a token naming no renamed id survives
+  verbatim, and `data-aria-*` spellings are not the ARIA attributes.
+- **The reference census and the prune see the media elements (#70 item
+  2).** `audio`/`video`/`source` `src`, video `poster`, `object` `data`,
+  and SVG `image` `href`/`xlink:href` reference archive files exactly the
+  way an `img src` does, and every pass that reads references missed
+  them: `--declare-missing-items`' census never saw the files (the RSC-008
+  repair never fired), the rename and encode rewrites never repointed
+  them (a renamed entry's old references dangled), and
+  `--prune-missing-resources` never stripped them. The census and the
+  reference passes now cover the kinds, in markup and in `.svg` files,
+  and the prune takes the attribute while the element stays: video and
+  object fallback content is text the author wrote.
+- **Bare CSS imports join the graph (#70 item 2).** `@import "sheet.css"`
+  without a `url()` wrapper rode outside the stylesheet scans; the census
+  and the stylesheet-side rewrite and encodes read it now.
+- **`mathml` and `switch` properties declare themselves (#70 item 3a).**
+  The whole-book census behind `--fix-item-properties` detected
+  `scripted`, `svg`, and `remote-resources` but not the `<math>` element
+  or an `epub:switch`, so a book carrying either read OPF-014 (the
+  property is required when the feature is present). Both tokens ride the
+  existing EPUB 3 gate.
+- **The 2.0 migration's first ports land (#70 item 3b).** `bindery.upgrade`
+  carries the OPF guide to landmark `epub:type` mapping (the one
+  Calibre's upgrade ships, `notes` mapping to no landmark) and the root
+  `xml:lang` to `lang` sync, as pure functions with their tests. No flag
+  consumes them yet; the 2.0-C flags inherit green paths when they land.
+
+Suite: 1187 tests.
+
 ## v1.4.0 (2026-12-02)
 
 ### The sweep folds into the tool, the styling gets one surface, and the hot loops stop rescanning

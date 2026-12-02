@@ -851,6 +851,43 @@ class TestFixIdColons(unittest.TestCase):
         self.assertIn('href="#sec_1"', out)
         self.assertIn('href="ch1.xhtml#sec_2"', out)
 
+    def test_idref_attributes_sync_with_the_rename(self):
+        # issue #70 item 1: the id rename without the IDREF half leaves
+        # aria-labelledby / aria-describedby / headers / label for pointing
+        # at the old id -- a dangling accessibility reference
+        doc = (
+            '<p id="sec:1" aria-labelledby="cap:1">body</p>'
+            '<p id="cap:1" aria-describedby="note:1">caption</p>'
+            '<p id="note:1">the note</p>'
+            '<table><tr><td headers="h:1 h:2">cell</td></tr></table>'
+            '<p id="h:1">h1</p><p id="h:2">h2</p>'
+            '<label for="field:1">name</label><p id="field:1">value</p>'
+            '<a href="#sec:1">link</a>'
+        )
+        out, n = fix_id_colons(doc)
+        self.assertIn('id="sec_1"', out)
+        self.assertIn('aria-labelledby="cap_1"', out)
+        self.assertIn('aria-describedby="note_1"', out)
+        self.assertIn('headers="h_1 h_2"', out)
+        self.assertIn('for="field_1"', out)
+        self.assertIn('href="#sec_1"', out)
+        # the count: 6 ids + 1 href + 4 idref attributes
+        self.assertEqual(n, 11)
+
+    def test_idref_token_without_a_rename_survives(self):
+        # an idref naming an id this document does not rename is left
+        # verbatim: the sync never guesses across documents
+        doc = '<p id="sec:1" aria-labelledby="elsewhere:1">x</p>'
+        out, n = fix_id_colons(doc)
+        self.assertIn('aria-labelledby="elsewhere:1"', out)
+        self.assertIn('id="sec_1"', out)
+
+    def test_data_labelledby_is_not_aria(self):
+        doc = '<p id="sec:1" data-aria-labelledby="sec:1">x</p>'
+        out, n = fix_id_colons(doc)
+        self.assertIn('data-aria-labelledby="sec:1"', out)
+        self.assertIn('id="sec_1"', out)
+
     def test_external_url_fragment_survives(self):
         # reported 2026-09-08: the fragment of an external URL names a
         # position in that other document; translating it broke the link

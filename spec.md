@@ -212,7 +212,11 @@ part of the default pipeline:
   same invalid-name check and `id_`+sanitized scheme as the manifest half (`id_`
   is prefixed only when the name cannot start with its own first character),
   whatever makes the name invalid (a colon; a leading
-  digit, as in `<body id="0-25c121ec...">`; an apostrophe). Only the bare
+  digit, as in `<body id="0-25c121ec...">`; an apostrophe). The rename also
+  syncs the same document's IDREF attributes (`aria-labelledby`,
+  `aria-describedby`, the table `headers` list, and label/output `for`):
+  tokens naming a renamed id follow it, tokens naming anything else survive
+  verbatim, and a `data-aria-*` spelling is not one of them. Only the bare
   `id` attribute is in scope (`data-id` values are arbitrary data and are never
   touched), the fragment of an external URL names a position in that other
   document and survives verbatim, and the NCX's `content src` fragments follow
@@ -292,8 +296,11 @@ EPUB 2 declaration).
 - **`--prune-missing-resources`**: remove references to files the archive does not
   contain (RSC-007/PKG-010): dead `<link>` elements, anchors' `href` to absent files
   (the anchor and its text stay), absent `<img>` sources (replaced by their escaped
-  alt text when they carry one, dropped otherwise), and orphaned non-spine OPF manifest
-  `<item>` declarations. Spine documents are never pruned: a missing spine document is
+  alt text when they carry one, dropped otherwise), the media elements' missing
+  references (`audio`/`video`/`source` `src`, video `poster`, `object` `data`, SVG
+  `image` `href`/`xlink:href`: the attribute is removed and the element stays, because
+  those elements' fallback content is text the author wrote), and orphaned non-spine
+  OPF manifest `<item>` declarations. Spine documents are never pruned: a missing spine document is
   a damaged fragment for the audit's spine-integrity check, never a silent drop. The
   shared href resolver decodes the five predefined XML entities and numeric character
   references before the fragment split (an attribute value arrives escaped:
@@ -333,9 +340,11 @@ EPUB 2 declaration).
   in the stylesheet). Runs on `.css` entries only.
 - **`--declare-missing-items`**: the RSC-008 inverse of the prune: add the manifest
   `<item>` declarations the OPF never wrote for files the archive carries and the
-  book references: content `<img src>` and `<link href>` targets, CSS `url()`
-  resources (inline `<style>` blocks and stylesheet entries), and OPF guide
-  `<reference href>`s. NCX `<content src>` targets are not part of this census. The
+  book references: content `<img src>` and `<link href>` targets, the media
+  references (`audio`/`video`/`source` `src`, video `poster`, `object` `data`, SVG
+  `image` `href`/`xlink:href`, in markup and in `.svg` files), bare-string CSS
+  `@import "..."` targets beside the `url()` resources (inline `<style>` blocks and
+  stylesheet entries), and OPF guide `<reference href>`s. NCX `<content src>` targets are not part of this census. The
   referencing elements are untouched; only the OPF grows. Deterministic: targets in
   sorted order, ids `bindery-dN` (`_`-prefixed until free), media types from a
   blessed extension map only (anything else is skipped rather than guessed, because a
@@ -388,13 +397,14 @@ EPUB 2 declaration).
   contract-gated re-sequencing the fragment strip uses), so the rescue is one gate
   pass.
 - **`--encode-url-spaces`**: repairs raw-space URLs two ways. The reference half
-  percent-encodes raw spaces in `src`/`href` attribute values across the package
-  (OPF manifest, NCX `content src`, content documents): a URL with a literal space
+  percent-encodes raw spaces in reference attribute values (`src`, `href`,
+  `poster`, `data`) across the package (OPF manifest, NCX `content src`, content
+  documents): a URL with a literal space
   is not a valid URL (RSC-020 "not a valid URL") and unresolvable on strict readers;
   the encoded form denotes the same file and renders identically. The rename half
   renames archive entries whose names carry raw spaces to their underscore spellings
-  and rewrites every reference to them (OPF, NCX, content `src`/`href`, stylesheet
-  `url()`), clearing PKG-010: underscore, never percent-encoding, because epubcheck
+  and rewrites every reference to them (OPF, NCX, content `src`/`href`, SVG files,
+  stylesheet `url()` and bare-string `@import`), clearing PKG-010: underscore, never percent-encoding, because epubcheck
   decodes references before entry lookup (a both-sides-%20 spelling breaks
   lookups). Ambiguous renames (a target that already exists, two names converging, a
   duplicated entry name) are refused per entry, and a book with any non-UTF-8
@@ -567,8 +577,10 @@ EPUB 2 declaration).
 - **`--fix-item-properties`**: the OPF-014 inverse of the attribute scrub:
   declare what the document contains instead of stripping it. A whole-book
   census reads each content document (`scripted` from a `<script>` element
-  or a `<form>`; `svg` from an `<svg>`; `remote-resources` from an
-  absolute-scheme `src`, a remote `<link href>`, or a remote CSS `url()`)
+  or a `<form>`; `svg` from an `<svg>`; `mathml` from a `<math>`;
+  `switch` from an `epub:switch` element, any namespace prefix;
+  `remote-resources` from an absolute-scheme `src`, a remote `<link href>`,
+  or a remote CSS `url()`)
   and merges the tokens into the owning manifest item's `properties`
   attribute, sorted and deduplicated; the insertion branch appends the
   attribute before a self-closed item's solidus, never after it. EPUB 3
@@ -592,8 +604,9 @@ EPUB 2 declaration).
   edit is anchored to real start tags, attribute-counted, and never touches
   CDATA or comments.
 - **`--encode-ref-brackets`**: percent-encode raw `[`/`]` in the PATH
-  portion of internal `src`/`href` references whose archive target exists
-  with the raw brackets (RSC-020 'Illegal character in path segment').
+  portion of internal `src`/`href`/`poster`/`data` references whose archive
+  target exists with the raw brackets (RSC-020 'Illegal character in path
+  segment').
   epubcheck decodes references before entry lookup, so the encoded spelling
   resolves to the raw-spelled entry; `encode-url-spaces` performs this
   encoding only while renaming space-bearing entries, and brackets WITHOUT

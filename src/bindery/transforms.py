@@ -936,6 +936,13 @@ def _ncname_rename(old: str) -> str:
     return new
 
 
+# The IDREF-bearing attributes the id rename keeps in sync: the ARIA
+# reference pair, the table `headers` list, and label/output `for`. All are
+# unprefixed (ARIA and form attributes carry no namespace in the HTML
+# serialization); a prefixed spelling is not one of these attributes.
+_IDREF_SYNC_ATTRS = frozenset({"aria-labelledby", "aria-describedby", "headers", "for"})
+
+
 @_outside_protected
 def fix_id_colons(s: str) -> tuple[str, int]:
     """Rename content-document `id` values that cannot be XML NCNames, and
@@ -969,6 +976,7 @@ def fix_id_colons(s: str) -> tuple[str, int]:
     """
     count = 0
     edits: list[tuple[int, int, str]] = []
+    id_renames: dict[str, str] = {}
 
     for tag_m in _START_TAG_OR_PI_RE.finditer(s):
         tag = tag_m.group(0)
@@ -982,6 +990,7 @@ def fix_id_colons(s: str) -> tuple[str, int]:
                 if not _is_invalid_ncname(val):
                     continue
                 count += 1
+                id_renames[val] = _ncname_rename(val)
                 edits.append(
                     (
                         base + vs,
@@ -1011,6 +1020,34 @@ def fix_id_colons(s: str) -> tuple[str, int]:
 
     if not edits:
         return s, 0
+
+    # The IDREF half (the Calibre polish check's intra-document sync): an
+    # id rename without it leaves every aria-labelledby, aria-describedby,
+    # headers, and label `for` pointing at the OLD id -- a dangling
+    # accessibility reference epubcheck's RSC-005 pass never names. The
+    # values are space-separated id lists (`headers` and output `for`
+    # carry several), so tokens are renamed individually and a token with
+    # no rename in this document survives verbatim. IDREF is same-document
+    # by definition, so the map above is the whole reference graph.
+    for tag_m in _START_TAG_OR_PI_RE.finditer(s):
+        tag = tag_m.group(0)
+        base = tag_m.start()
+        walk_from = 2 if tag.startswith("<?") else 1
+        for name, q, val, _a, _b, vs, ve in walk_attrs(tag, walk_from):
+            if not q:
+                continue
+            local = name.rpartition(":")[2].lower()
+            if local not in _IDREF_SYNC_ATTRS or ":" in name:
+                continue
+            tokens = val.split()
+            if not any(t in id_renames for t in tokens):
+                continue
+            new_val = " ".join(id_renames.get(t, t) for t in tokens)
+            if new_val == val:
+                continue
+            count += 1
+            edits.append((base + vs, base + ve, new_val))
+
     out = s
     for a, b, rep in sorted(edits, reverse=True):
         out = out[:a] + rep + out[b:]
@@ -1089,7 +1126,8 @@ def _rewrite_src_attrs(s: str, count: int, repl_value) -> tuple[str, int]:
     return out, count
 
 
-# A src/href attribute with a quoted value. A raw space can only survive inside
+# A reference attribute (src/href/poster/data) with a quoted value. A raw space can
+# only survive inside
 # quotes (an unquoted value ends at the first space). The optional namespaced
 # prefix must end in a colon, so `xlink:href` is covered while `data-href` and
 # friends are not. The value is the tempered-quote idiom (possessive, so a
@@ -1099,7 +1137,7 @@ def _rewrite_src_attrs(s: str, count: int, repl_value) -> tuple[str, int]:
 # 2026-09-16: 270 raw-space hrefs survived the encode pass because their
 # filenames carried apostrophes).
 _SRC_HREF_ATTR_RE = re.compile(
-    r"""((?:^|\s)(?:[\w.-]+:)?(?:src|href)\s*=\s*)(["'])((?:(?!\2)[\s\S])*+)(\2)""",
+    r"""((?:^|\s)(?:[\w.-]+:)?(?:src|href|poster|data)\s*=\s*)(["'])((?:(?!\2)[\s\S])*+)(\2)""",
     re.IGNORECASE,
 )
 
@@ -1168,8 +1206,10 @@ def walk_attrs(tag: str, start: int):
 
 
 def encode_url_spaces(s: str) -> tuple[str, int]:
-    """Percent-encode raw spaces in src/href attribute values
-    (`href="a b.htm"` -> `href="a%20b.htm"`).
+    """Percent-encode raw spaces in reference attribute values
+    (`href="a b.htm"` -> `href="a%20b.htm"`; `poster` and `data` encode
+    too, the media attributes the rename rewrite covers, so a
+    rename-refused entry still gets a resolvable reference).
 
     Opt-in (--encode-url-spaces): it rewrites URL references across the
     package, so it never runs in the core pass. A URL with a literal space is

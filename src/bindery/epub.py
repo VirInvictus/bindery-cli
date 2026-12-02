@@ -673,6 +673,13 @@ def prune_invalid_guide_refs(opf_text: str, opf_dir: str) -> tuple[str, int]:
 _SCRIPT_TAG_RE = re.compile(r"<script\b", re.IGNORECASE)
 _FORM_TAG_RE = re.compile(r"<form\b", re.IGNORECASE)
 _SVG_TAG_RE = re.compile(r"<svg\b", re.IGNORECASE)
+# EPUB 3's mathml and switch property tokens, same demand-side shape as
+# scripted/svg: the document's own bytes declare the feature, and a
+# manifest item that carries the content without the token is OPF-014
+# (the property is required when the feature is present, issue #70's
+# Calibre upgrade.py parity item).
+_MATHML_TAG_RE = re.compile(r"<math\b", re.IGNORECASE)
+_SWITCH_TAG_RE = re.compile(r"<(?:\w+:)?switch\b", re.IGNORECASE)
 _REMOTE_SRC_RE = re.compile(r"""\ssrc\s*=\s*(["'])https?://""", re.IGNORECASE)
 _REMOTE_LINK_HREF_RE = re.compile(
     r"""<link\b[^>]*?\shref\s*=\s*(["'])https?://""", re.IGNORECASE
@@ -687,9 +694,11 @@ def collect_item_properties(zin: zipfile.ZipFile) -> dict[str, frozenset[str]]:
     """The item-properties census: resolved content-doc path -> the EPUB3
     property tokens the document's own bytes demand. `scripted` from a
     `<script>` element or a `<form>`; `svg` from an `<svg>` element;
-    `remote-resources` from an absolute-scheme src attribute, a remote
-    `<link href>`, or a remote CSS url(). Non-UTF-8 documents are skipped
-    (their contents are nobody's guess)."""
+    `mathml` from a `<math>` element; `switch` from an `epub:switch`
+    element (any namespace prefix); `remote-resources` from an
+    absolute-scheme src attribute, a remote `<link href>`, or a remote
+    CSS url(). Non-UTF-8 documents are skipped (their contents are
+    nobody's guess)."""
     props: dict[str, set[str]] = {}
     for item in zin.infolist():
         low = item.filename.lower()
@@ -704,6 +713,10 @@ def collect_item_properties(zin: zipfile.ZipFile) -> dict[str, frozenset[str]]:
             found.add("scripted")
         if _SVG_TAG_RE.search(text):
             found.add("svg")
+        if _MATHML_TAG_RE.search(text):
+            found.add("mathml")
+        if _SWITCH_TAG_RE.search(text):
+            found.add("switch")
         if (
             _REMOTE_SRC_RE.search(text)
             or _REMOTE_LINK_HREF_RE.search(text)
@@ -1312,12 +1325,13 @@ def space_rename_map(names) -> dict[str, str]:
     return renames
 
 
-# src/href with a quoted, tempered value (apostrophes inside double quotes
+# Reference attributes (src/href/poster/data) with a quoted, tempered value
+# (apostrophes inside double quotes
 # are ordinary filenames; see transforms._SRC_HREF_ATTR_RE), and CSS url()
 # in its quoted and bare forms. The bare form can never carry a raw space,
 # so only its percent-encoded spelling can resolve.
 _RENAME_REF_ATTR_RE = re.compile(
-    r"""((?:^|\s)(?:[\w.-]+:)?(?:src|href)\s*=\s*)(["'])((?:(?!\2)[\s\S])*+)(\2)""",
+    r"""((?:^|\s)(?:[\w.-]+:)?(?:src|href|poster|data)\s*=\s*)(["'])((?:(?!\2)[\s\S])*+)(\2)""",
     re.IGNORECASE,
 )
 _RENAME_CSS_URL_QUOTED_RE = re.compile(
@@ -1452,8 +1466,23 @@ def rewrite_space_renames_css(
         count += 1
         return m.group(1) + new_value + m.group(3)
 
+    def sub_import(m: re.Match) -> str:
+        # the bare-string import rides the same rename map as url(): its
+        # target is a stylesheet the renamed layout may have moved
+        nonlocal count
+        hit = _resolve_rename_target(m.group(3), lookup_dir, resolved_map)
+        if hit is None:
+            return m.group(0)
+        resolved, fragment = hit
+        new_value = _encode_ref_path(
+            posixpath.relpath(resolved_map[resolved], out_dir or ".")
+        ) + (f"#{fragment}" if fragment else "")
+        count += 1
+        return m.group(1) + m.group(2) + new_value + m.group(2)
+
     text = _RENAME_CSS_URL_QUOTED_RE.sub(sub_quoted, text)
     text = _RENAME_CSS_URL_BARE_RE.sub(sub_bare, text)
+    text = _CSS_BARE_IMPORT_RE.sub(sub_import, text)
     return text, count
 
 
@@ -1473,6 +1502,42 @@ _ALT_ATTR_RE = re.compile(
 _IDREF_ATTR_RE = re.compile(
     r"""((?:^|\s)idref\s*=\s*)([\"'])((?:(?!\2).)+)(\2)""", re.IGNORECASE
 )
+# The media/reference elements beyond img and link (issue #70's complete
+# resource graph): an `<audio src>`, a `<video src>` and its `poster`, a
+# `<source src>`, an `<object data>`, and an SVG `<image>` whose target
+# rides `href` (SVG 2) or `xlink:href` (SVG 1.1) reference archive files
+# exactly the way an img src does, and every one of them used to miss the
+# undeclared census and the prune.
+_MEDIA_REF_TAG_RE = re.compile(
+    r"""<(audio|video|source|object|image)(?=[\s/>])((?:"[^"]*"|'[^']*'|[^>"'])*?)\s*(/?)>""",
+    re.IGNORECASE | re.DOTALL,
+)
+_MEDIA_REF_ATTRS = {
+    "audio": ("src",),
+    "video": ("src", "poster"),
+    "source": ("src",),
+    "object": ("data",),
+    "image": ("href",),
+}
+# The media elements' own reference attributes, compiled once per name:
+# poster and data are their own attributes, a src search does not answer
+# for them.
+_MEDIA_ATTR_RES = {
+    attr: re.compile(
+        rf"""(?:^|\s){attr}\s*=\s*(["'])((?:(?!\1).)*)\1""",
+        re.IGNORECASE,
+    )
+    for attr in ("src", "poster", "data")
+}
+# SVG 1.1 spells the image target `xlink:href`; the plain `href` accessor
+# cannot see it (the character before `href` is a colon, not whitespace).
+_XLINK_HREF_ATTR_RE = re.compile(
+    r"""(?:^|\s)(?:[\w.-]+:)?href\s*=\s*(["'])((?:(?!\1).)*)\1""",
+    re.IGNORECASE,
+)
+# Bare-string `@import "sheet.css";` (no url() wrapper): the quoted form of
+# the CSS import, distinct from the url() iterator the dead-font rule reads.
+_CSS_BARE_IMPORT_RE = re.compile(r"""(@import\s+)(["'])([^"']+?)\2""", re.IGNORECASE)
 # Removes the href attribute (with its leading whitespace) from a tag body.
 _DROP_HREF_ATTR_RE = re.compile(r"""\s+href\s*=\s*(?:"[^"]*"|'[^']*')""", re.IGNORECASE)
 
@@ -1586,6 +1651,13 @@ _DECLARE_MEDIA_TYPES = {
 _CSS_URL_RES = (_RENAME_CSS_URL_QUOTED_RE, _RENAME_CSS_URL_BARE_RE)
 
 
+def _iter_css_imports(css: str) -> list[str]:
+    """The bare-string `@import "sheet.css";` targets of a CSS fragment. The
+    url() form is the url iterator's territory; only the quoted-string form
+    needs this (issue #70's complete resource graph)."""
+    return [m.group(3) for m in _CSS_BARE_IMPORT_RE.finditer(css)]
+
+
 def _iter_css_urls(css: str):
     """Every url() target in a CSS fragment: group 3 of the quoted form, but
     group 2 of the bare form (whose group 3 is the closing paren)."""
@@ -1611,8 +1683,19 @@ def _collect_undeclared_urls(
         hm = _HREF_ATTR_RE.search(m.group(1))
         if hm:
             found.add(hm.group(2))
+    for m in _MEDIA_REF_TAG_RE.finditer(text):
+        attrs = m.group(2)
+        for attr in _MEDIA_REF_ATTRS[m.group(1).lower()]:
+            am = (
+                _XLINK_HREF_ATTR_RE.search(attrs)
+                if attr == "href"
+                else _MEDIA_ATTR_RES[attr].search(attrs)
+            )
+            if am:
+                found.add(am.group(2))
     for sm in _STYLE_BLOCK_RE.finditer(text):
         found.update(_iter_css_urls(sm.group(1)))
+        found.update(_iter_css_imports(sm.group(1)))
     out: set[str] = set()
     for ref in found:
         if not ref or "#" in ref or " " in ref or _URL_SCHEME_RE.match(ref):
@@ -1664,10 +1747,17 @@ def collect_undeclared_resources(
         except (UnicodeDecodeError, RuntimeError):
             continue
         doc_dir = posixpath.dirname(item.filename)
-        if low.endswith(CONTENT_SUFFIXES):
+        if low.endswith(CONTENT_SUFFIXES) or low.endswith(".svg"):
+            # svg rides the same reference census (an `<image xlink:href>`
+            # targets an archive file exactly like an img src; the HTML
+            # transforms stay off it, this is the reference scan only)
             targets |= _collect_undeclared_urls(text, doc_dir, declared, present)
         elif low.endswith((".css", ".xpgt")):
             for ref in _iter_css_urls(text):
+                r = resolvable(ref, doc_dir)
+                if r:
+                    targets.add(r)
+            for ref in _iter_css_imports(text):
                 r = resolvable(ref, doc_dir)
                 if r:
                     targets.add(r)
@@ -2093,6 +2183,56 @@ def strip_missing_file_hrefs(
     return outside_protected_map(text, fix)
 
 
+def strip_missing_media_refs(
+    text: str, doc_dir: str, present: frozenset[str]
+) -> tuple[str, int]:
+    """Remove the missing-file reference attributes of the media elements
+    (audio/video `src`, video `poster`, source `src`, object `data`, svg
+    `image` href/xlink:href): a file the archive does not contain never
+    plays or renders, and the attribute is what epubcheck's RSC-007 names.
+    The element itself stays: video and object carry fallback content the
+    reader shows instead, so dropping the element would delete text the
+    author wrote (the img prune's unwrap shape does not transfer -- those
+    elements' fallback is their content). Scheme-carrying, fragment, and
+    raw-space values are skipped, the census's refusal rules."""
+
+    def fix(part: str) -> tuple[str, int]:
+        count = 0
+
+        def repl(m: re.Match) -> str:
+            nonlocal count
+            tag_name, attrs, slash = m.group(1).lower(), m.group(2), m.group(3)
+            new_attrs = attrs
+            changed = False
+            for attr in _MEDIA_REF_ATTRS[tag_name]:
+                am = (
+                    _XLINK_HREF_ATTR_RE.search(new_attrs)
+                    if attr == "href"
+                    else _MEDIA_ATTR_RES[attr].search(new_attrs)
+                )
+                if not am:
+                    continue
+                resolved = _resolve_href(doc_dir, am.group(2))
+                if resolved is None or resolved in present:
+                    continue
+                drop = re.compile(
+                    rf"\s+(?:[\w.-]+:)?{attr}\s*=\s*(?:\"[^\"]*\"|'[^']*')",
+                    re.IGNORECASE,
+                )
+                candidate = drop.sub("", new_attrs, count=1)
+                if candidate != new_attrs:
+                    new_attrs = candidate
+                    changed = True
+            if not changed:
+                return m.group(0)
+            count += 1
+            return f"<{tag_name}{new_attrs}{slash}>"
+
+        return _MEDIA_REF_TAG_RE.sub(repl, part), count
+
+    return outside_protected_map(text, fix)
+
+
 def prune_missing_images(
     text: str, doc_dir: str, present: frozenset[str]
 ) -> tuple[str, dict[str, int]]:
@@ -2151,6 +2291,9 @@ def prune_missing_resources_doc(
     text, img_counts = prune_missing_images(text, doc_dir, present)
     for k, v in img_counts.items():
         counts[k] = counts.get(k, 0) + v
+    text, n = strip_missing_media_refs(text, doc_dir, present)
+    if n:
+        counts["missing_media_refs_stripped"] = n
     return text, counts
 
 
@@ -3144,7 +3287,7 @@ def repair_epub(
                 for i in zin.infolist():
                     low_i = i.filename.lower()
                     if low_i.endswith(
-                        (".ncx", ".opf", ".css", ".xpgt")
+                        (".ncx", ".opf", ".css", ".xpgt", ".svg")
                     ) or low_i.endswith(CONTENT_SUFFIXES):
                         try:
                             zin.read(i).decode("utf-8")
@@ -3879,21 +4022,68 @@ def repair_epub(
                     report.add(counts)
                     report.files_changed += 1
                     data = text.encode("utf-8")
-            elif low.endswith(".svg") and flags.svg_dup_ids:
-                # Old calibre SVG page renders repeat glyph ids within one
-                # document (hundreds of RSC-005s); the first occurrence keeps
-                # its name, later ones are suffixed, and references still
-                # resolve (they always hit the first definition).
+            elif low.endswith(".svg") and (
+                flags.svg_dup_ids
+                or space_renames
+                or flags.encode_ref_brackets
+                or flags.encode_ref_delims
+                or flags.prune_missing
+            ):
+                # SVG joins the reference passes (issue #70's complete
+                # resource graph): an `<image xlink:href>` targets an
+                # archive file exactly like an img src, so the rename
+                # rewrite, the encodes, and the missing-reference prune
+                # run over it. The HTML transforms stay off: svg is XML
+                # the content pipeline's doc dispatch never claims. Old
+                # calibre SVG page renders also repeat glyph ids within
+                # one document (hundreds of RSC-005s); the first
+                # occurrence keeps its name, later ones are suffixed, and
+                # references still resolve (they always hit the first
+                # definition).
                 try:
                     svg_text = data.decode("utf-8")
                 except UnicodeDecodeError:
                     report.add({"non_utf8_docs_skipped": 1})
-                else:
+                    zout.writestr(out_item, data, compress_type=item.compress_type)
+                    continue
+                svg_original = svg_text
+                if flags.svg_dup_ids:
                     svg_text, n = fix_svg_dup_ids(svg_text)
                     if n:
                         report.add({"fix_svg_dup_ids": n})
-                        report.files_changed += 1
-                        data = svg_text.encode("utf-8")
+                if space_renames:
+                    svg_text, n = rewrite_space_renames(
+                        svg_text,
+                        posixpath.dirname(name),
+                        posixpath.dirname(out_item.filename),
+                        space_resolved,
+                    )
+                    if n:
+                        report.add({"renamed_refs_rewritten": n})
+                # the encodes after the rewrite, the content pipeline's
+                # order (issue #49): their existence checks read the
+                # renamed layout
+                if flags.encode_ref_brackets:
+                    svg_text, n = encode_bracket_refs(
+                        svg_text, posixpath.dirname(out_item.filename), present
+                    )
+                    if n:
+                        report.add({"bracket_refs_encoded": n})
+                if flags.encode_ref_delims:
+                    svg_text, n = encode_delim_refs(
+                        svg_text, posixpath.dirname(out_item.filename), present
+                    )
+                    if n:
+                        report.add({"refs_delim_encoded": n})
+                if flags.prune_missing:
+                    svg_text, n = strip_missing_media_refs(
+                        svg_text, posixpath.dirname(out_item.filename), present
+                    )
+                    if n:
+                        report.add({"missing_media_refs_stripped": n})
+                if svg_text != svg_original:
+                    report.files_changed += 1
+                    data = svg_text.encode("utf-8")
             elif low.endswith((".css", ".xpgt")) and (
                 space_renames
                 or flags.encode_ref_brackets
@@ -4045,8 +4235,23 @@ def encode_bracket_refs_css(
         new_value = path.replace("[", "%5B").replace("]", "%5D") + value[len(path) :]
         return m.group(1) + new_value + m.group(3)
 
+    def sub_import(m: re.Match) -> str:
+        nonlocal count
+        value = m.group(3)
+        split_at = re.search(r"[?#]", value)
+        path = value[: split_at.start()] if split_at else value
+        if "[" not in path and "]" not in path:
+            return m.group(0)
+        resolved = _resolve_href(lookup_dir, value)
+        if resolved is None or resolved not in present:
+            return m.group(0)
+        count += 1
+        new_value = path.replace("[", "%5B").replace("]", "%5D") + value[len(path) :]
+        return m.group(1) + m.group(2) + new_value + m.group(2)
+
     text = _RENAME_CSS_URL_QUOTED_RE.sub(sub_quoted, text)
     text = _RENAME_CSS_URL_BARE_RE.sub(sub_bare, text)
+    text = _CSS_BARE_IMPORT_RE.sub(sub_import, text)
     return text, count
 
 
@@ -4192,6 +4397,14 @@ def encode_delim_refs_css(
         count += 1
         return m.group(1) + _encode_delim_value(m.group(2)) + m.group(3)
 
+    def sub_import(m: re.Match) -> str:
+        nonlocal count
+        if not gate(m.group(3)):
+            return m.group(0)
+        count += 1
+        return m.group(1) + m.group(2) + _encode_delim_value(m.group(3)) + m.group(2)
+
     text = _RENAME_CSS_URL_QUOTED_RE.sub(sub_quoted, text)
     text = _RENAME_CSS_URL_BARE_RE.sub(sub_bare, text)
+    text = _CSS_BARE_IMPORT_RE.sub(sub_import, text)
     return text, count

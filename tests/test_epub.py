@@ -5485,3 +5485,289 @@ class TestRenameComposition(unittest.TestCase):
         with zipfile.ZipFile(self.dst) as z:
             opf_out = z.read("OEBPS/content.opf").decode()
         self.assertIn("img_1.jpg", opf_out)
+
+
+class TestMediaRefGraph(unittest.TestCase):
+    """Issue #70 item 2: the reference kinds beyond img/link/url() -- the
+    audio/video/source/object/poster attributes, the SVG image target, and
+    the bare-string CSS import -- join the census, the rename and encode
+    rewrites, and the missing-reference prune."""
+
+    def _book(self, td, entries):
+        src = Path(td) / "in.epub"
+        with zipfile.ZipFile(src, "w") as z:
+            for name, data in entries.items():
+                z.writestr(name, data)
+        return src
+
+    def _census(self, src, opf_name="OEBPS/content.opf", opf_dir="OEBPS"):
+        with zipfile.ZipFile(src) as z:
+            opf_text = z.read(opf_name).decode()
+            return collect_undeclared_resources(
+                z, opf_text, opf_dir, frozenset(z.namelist())
+            )
+
+    def test_census_sees_media_refs_and_the_svg_image(self):
+        entries = {
+            "OEBPS/c1.xhtml": (
+                '<?xml version="1.0"?><html xmlns="http://www.w3.org/1999/xhtml">'
+                "<body>"
+                '<video src="media/clip.mp4" poster="media/shot.png"></video>'
+                '<audio src="media/audio.mp3"></audio>'
+                '<object data="media/obj.dat"></object>'
+                '<svg xmlns="http://www.w3.org/2000/svg" '
+                'xmlns:xlink="http://www.w3.org/1999/xlink">'
+                '<image xlink:href="media/pic.svg"/></svg>'
+                "</body></html>"
+            ),
+            "OEBPS/content.opf": (
+                '<?xml version="1.0"?><package xmlns="http://www.idpf.org/2007/opf">'
+                "<manifest>"
+                '<item id="c1" href="c1.xhtml" media-type="application/xhtml+xml"/>'
+                '</manifest><spine><itemref idref="c1"/></spine></package>'
+            ),
+            "OEBPS/media/clip.mp4": b"0",
+            "OEBPS/media/shot.png": b"0",
+            "OEBPS/media/audio.mp3": b"0",
+            "OEBPS/media/obj.dat": b"0",
+            "OEBPS/media/pic.svg": b"<svg/>",
+        }
+        with tempfile.TemporaryDirectory() as td:
+            src = self._book(td, entries)
+            self.assertEqual(
+                self._census(src),
+                frozenset(
+                    {
+                        "OEBPS/media/clip.mp4",
+                        "OEBPS/media/shot.png",
+                        "OEBPS/media/audio.mp3",
+                        "OEBPS/media/obj.dat",
+                        "OEBPS/media/pic.svg",
+                    }
+                ),
+            )
+
+    def test_census_sees_a_bare_css_import(self):
+        entries = {
+            "OEBPS/c1.xhtml": (
+                '<?xml version="1.0"?><html xmlns="http://www.w3.org/1999/xhtml">'
+                "<head><style>@import 'extra.css';</style></head>"
+                "<body><p>x</p></body></html>"
+            ),
+            "OEBPS/content.opf": (
+                '<?xml version="1.0"?><package xmlns="http://www.idpf.org/2007/opf">'
+                "<manifest>"
+                '<item id="c1" href="c1.xhtml" media-type="application/xhtml+xml"/>'
+                '</manifest><spine><itemref idref="c1"/></spine></package>'
+            ),
+            "OEBPS/extra.css": "p { color: red; }",
+        }
+        with tempfile.TemporaryDirectory() as td:
+            src = self._book(td, entries)
+            self.assertEqual(self._census(src), frozenset({"OEBPS/extra.css"}))
+
+    def test_rename_rewrites_poster_and_data_and_the_svg_image(self):
+        entries = {
+            "OEBPS/c1.xhtml": (
+                '<?xml version="1.0"?><html xmlns="http://www.w3.org/1999/xhtml">'
+                "<body>"
+                '<video src="a clip.mp4" poster="a shot.png"></video>'
+                '<object data="an obj.dat"></object>'
+                "</body></html>"
+            ),
+            "OEBPS/pic.svg": (
+                '<svg xmlns="http://www.w3.org/2000/svg" '
+                'xmlns:xlink="http://www.w3.org/1999/xlink">'
+                '<image xlink:href="an img.png"/></svg>'
+            ),
+            "OEBPS/content.opf": (
+                '<?xml version="1.0"?><package xmlns="http://www.idpf.org/2007/opf">'
+                "<manifest>"
+                '<item id="c1" href="c1.xhtml" media-type="application/xhtml+xml"/>'
+                '</manifest><spine><itemref idref="c1"/></spine></package>'
+            ),
+            "OEBPS/a clip.mp4": b"0",
+            "OEBPS/a shot.png": b"0",
+            "OEBPS/an obj.dat": b"0",
+            "OEBPS/an img.png": b"0",
+        }
+        with tempfile.TemporaryDirectory() as td:
+            src = self._book(td, entries)
+            dst = Path(td) / "out.epub"
+            report = repair_epub(src, dst, RepairFlags(url_spaces=True))
+            self.assertEqual(report.fixes.get("entries_renamed"), 4)
+            with zipfile.ZipFile(dst) as z:
+                c1 = z.read("OEBPS/c1.xhtml").decode()
+                svg = z.read("OEBPS/pic.svg").decode()
+            self.assertIn('src="a_clip.mp4"', c1)
+            self.assertIn('poster="a_shot.png"', c1)
+            self.assertIn('data="an_obj.dat"', c1)
+            self.assertIn('xlink:href="an_img.png"', svg)
+            self.assertNotIn("a clip.mp4", c1)
+
+    def test_prune_strips_missing_media_refs_but_keeps_the_element(self):
+        entries = {
+            "OEBPS/c1.xhtml": (
+                '<?xml version="1.0"?><html xmlns="http://www.w3.org/1999/xhtml">'
+                "<body>"
+                '<video src="gone.mp4">Fallback text stays.</video>'
+                '<audio src="also-gone.mp3"></audio>'
+                '<img src="here.png" alt="ok"/>'
+                "</body></html>"
+            ),
+            "OEBPS/content.opf": (
+                '<?xml version="1.0"?><package xmlns="http://www.idpf.org/2007/opf">'
+                "<manifest>"
+                '<item id="c1" href="c1.xhtml" media-type="application/xhtml+xml"/>'
+                '</manifest><spine><itemref idref="c1"/></spine></package>'
+            ),
+            "OEBPS/here.png": b"0",
+        }
+        with tempfile.TemporaryDirectory() as td:
+            src = self._book(td, entries)
+            dst = Path(td) / "out.epub"
+            report = repair_epub(src, dst, RepairFlags(prune_missing=True))
+            self.assertEqual(report.fixes.get("missing_media_refs_stripped"), 2)
+            with zipfile.ZipFile(dst) as z:
+                c1 = z.read("OEBPS/c1.xhtml").decode()
+            self.assertIn("Fallback text stays.", c1)
+            self.assertIn("<video>Fallback text stays.</video>", c1)
+            self.assertNotIn("gone.mp4", c1)
+            self.assertNotIn("also-gone.mp3", c1)
+            self.assertIn('src="here.png"', c1)
+
+    def test_mathml_and_switch_properties_declared(self):
+        entries = {
+            "OEBPS/c1.xhtml": (
+                '<?xml version="1.0"?><html xmlns="http://www.w3.org/1999/xhtml">'
+                "<body><p>plain</p></body></html>"
+            ),
+            "OEBPS/c2.xhtml": (
+                '<?xml version="1.0"?><html xmlns="http://www.w3.org/1999/xhtml">'
+                "<body><math xmlns='http://www.w3.org/1998/Math/MathML'/></body>"
+                "</html>"
+            ),
+            "OEBPS/c3.xhtml": (
+                '<?xml version="1.0"?><html xmlns="http://www.w3.org/1999/xhtml" '
+                'xmlns:epub="http://www.idpf.org/2007/ops">'
+                "<body><epub:switch><epub:case required-namespace='x'/>"
+                "</epub:switch></body></html>"
+            ),
+            "OEBPS/content.opf": (
+                '<?xml version="1.0"?><package xmlns="http://www.idpf.org/2007/opf">'
+                "<manifest>"
+                '<item id="c1" href="c1.xhtml" media-type="application/xhtml+xml"/>'
+                '<item id="c2" href="c2.xhtml" media-type="application/xhtml+xml"/>'
+                '<item id="c3" href="c3.xhtml" media-type="application/xhtml+xml"/>'
+                '</manifest><spine><itemref idref="c1"/></spine></package>'
+            ),
+        }
+        with tempfile.TemporaryDirectory() as td:
+            src = self._book(td, entries)
+            with zipfile.ZipFile(src) as z:
+                props = collect_item_properties(z)
+            self.assertEqual(props["OEBPS/c2.xhtml"], frozenset({"mathml"}))
+            self.assertEqual(props["OEBPS/c3.xhtml"], frozenset({"switch"}))
+            self.assertNotIn("OEBPS/c1.xhtml", props)
+
+
+class TestCssBareImports(unittest.TestCase):
+    """The three stylesheet passes ride the bare-string @import beside
+    url(): the rename rewrite, the bracket encode, and the delim encode
+    (issue #70 item 2)."""
+
+    def test_rename_rewrites_a_bare_import(self):
+        from bindery.epub import rewrite_space_renames_css
+
+        text = '@import "old sheet.css";\np { color: red; }'
+        out, n = rewrite_space_renames_css(
+            text,
+            "Styles",
+            "Styles",
+            {"Styles/old sheet.css": "Styles/old_sheet.css"},
+        )
+        self.assertEqual(n, 1)
+        self.assertIn('@import "old_sheet.css";', out)
+
+    def test_bracket_encode_covers_a_bare_import(self):
+        from bindery.epub import encode_bracket_refs_css
+
+        text = '@import "sub/pic [1].css";'
+        out, n = encode_bracket_refs_css(text, "Styles", {"Styles/sub/pic [1].css"})
+        self.assertEqual(n, 1)
+        self.assertIn('@import "sub/pic %5B1%5D.css";', out)
+
+    def test_delim_encode_covers_a_bare_import(self):
+        from bindery.epub import encode_delim_refs_css
+
+        text = '@import "sub/a#b.css";'
+        out, n = encode_delim_refs_css(text, "Styles", {"Styles/sub/a#b.css"})
+        self.assertEqual(n, 1)
+        self.assertIn('@import "sub/a%23b.css";', out)
+
+
+class TestCensusCoverage(unittest.TestCase):
+    """The census coverage the review called out: a stylesheet ENTRY's bare
+    @import, and a standalone .svg file's image reference, both feed
+    --declare-missing-items (issue #70 item 2)."""
+
+    def _census_of(self, entries):
+        with tempfile.TemporaryDirectory() as td:
+            src = Path(td) / "in.epub"
+            with zipfile.ZipFile(src, "w") as z:
+                for name, data in entries.items():
+                    z.writestr(name, data)
+            with zipfile.ZipFile(src) as z:
+                opf_text = z.read("OEBPS/content.opf").decode()
+                return collect_undeclared_resources(
+                    z, opf_text, "OEBPS", frozenset(z.namelist())
+                )
+
+    def test_stylesheet_entry_bare_import_is_census_material(self):
+        entries = {
+            "OEBPS/content.opf": (
+                '<?xml version="1.0"?><package xmlns="http://www.idpf.org/2007/opf">'
+                "<manifest>"
+                '<item id="c1" href="c1.xhtml" media-type="application/xhtml+xml"/>'
+                '<item id="st" href="main.css" media-type="text/css"/>'
+                '</manifest><spine><itemref idref="c1"/></spine></package>'
+            ),
+            "OEBPS/c1.xhtml": (
+                '<?xml version="1.0"?><html xmlns="http://www.w3.org/1999/xhtml">'
+                "<body><p>x</p></body></html>"
+            ),
+            # the DECLARED sheet imports an undeclared one: the census must
+            # see the import the same way it sees a url() target
+            "OEBPS/main.css": "@import 'extra.css';\np { color: red; }",
+            "OEBPS/extra.css": "b { color: blue; }",
+        }
+        self.assertEqual(
+            self._census_of(entries),
+            frozenset({"OEBPS/extra.css"}),
+        )
+
+    def test_standalone_svg_image_reference_is_census_material(self):
+        entries = {
+            "OEBPS/content.opf": (
+                '<?xml version="1.0"?><package xmlns="http://www.idpf.org/2007/opf">'
+                "<manifest>"
+                '<item id="c1" href="c1.xhtml" media-type="application/xhtml+xml"/>'
+                '<item id="sv" href="plate.svg" media-type="image/svg+xml"/>'
+                '</manifest><spine><itemref idref="c1"/></spine></package>'
+            ),
+            "OEBPS/c1.xhtml": (
+                '<?xml version="1.0"?><html xmlns="http://www.w3.org/1999/xhtml">'
+                "<body><p>x</p></body></html>"
+            ),
+            # the declared svg references a file the OPF never declared
+            "OEBPS/plate.svg": (
+                '<svg xmlns="http://www.w3.org/2000/svg" '
+                'xmlns:xlink="http://www.w3.org/1999/xlink">'
+                '<image xlink:href="plate-art.png"/></svg>'
+            ),
+            "OEBPS/plate-art.png": b"\x89PNG\r\n\x1a\n",
+        }
+        self.assertEqual(
+            self._census_of(entries),
+            frozenset({"OEBPS/plate-art.png"}),
+        )

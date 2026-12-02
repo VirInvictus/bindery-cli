@@ -201,6 +201,11 @@ contents never dangles against the ids it references. The fragment matchers
 translate an apostrophe-bearing value such as `href="c1.xhtml#Lisey's_story"`
 whole.
 
+The rename also syncs the same document's IDREF attributes: `aria-labelledby`,
+`aria-describedby`, the table `headers` list, and label/output `for` follow the
+id they name, so a renamed id never leaves a dangling accessibility reference
+behind. A token that names no renamed id survives verbatim.
+
 Three things are never touched: the fragment of an external URL (it names a
 position in another document), `data-id` values, and an escaped fragment (a
 percent-escape like `#caf%C3%A9` or an entity reference). An escaped fragment
@@ -364,16 +369,17 @@ chapter is reported, not removed.
 
 percent-encode raw [ ] in internal references whose target exists (RSC-020).
 
-Percent-encode `[` and `]` in the path portion of internal `src`/`href`
-references whose archive target exists with the raw brackets (RSC-020, "Illegal
-character in path segment"). epubcheck decodes a reference before it looks the
-entry up, so the encoded spelling resolves to the raw-spelled entry.
-`--encode-url-spaces` performs this encoding only while renaming space-bearing
-entries; this flag covers brackets without spaces.
+Percent-encode `[` and `]` in the path portion of internal
+`src`/`href`/`poster`/`data` references whose archive target exists with the
+raw brackets (RSC-020, "Illegal character in path segment"). epubcheck decodes
+a reference before it looks the entry up, so the encoded spelling resolves to
+the raw-spelled entry. `--encode-url-spaces` performs this encoding only while
+renaming space-bearing entries; this flag covers brackets without spaces.
 
 The fragment and query portions are left untouched, entry names are never
 renamed, and unresolvable references stay as written. Runs on content
-documents, the OPF, the NCX, and stylesheet `url()` tokens.
+documents, the OPF, the NCX, SVG files, and stylesheet `url()` tokens and
+bare-string `@import` targets.
 
 ### `--encode-ref-delims`
 
@@ -396,8 +402,8 @@ character reference anywhere (`&#`; the entity's own spelling contains a raw
 `#`, and the rewrite would corrupt it), and one whose path portion is empty
 (`#intro` is an in-document anchor, never filename damage). Entry names stay
 raw-spelled, and a genuinely missing file stays as written. Runs on content
-documents, the OPF, the NCX, and stylesheet `url()` tokens, beside
-`--encode-ref-brackets`.
+documents, the OPF, the NCX, SVG files, and stylesheet `url()` tokens and
+bare-string `@import` targets, beside `--encode-ref-brackets`.
 
 Acceptance has its own bar, keyed on this flag having fired: net-new fatals
 reject, a candidate that is still fatal stays partial, and a fatal-free
@@ -424,7 +430,10 @@ remove references to files the archive does not contain (RSC-007).
 Remove references to files the archive does not contain (RSC-007, PKG-010):
 dead `<link>` elements, anchors' `href` to absent files (the anchor text is
 preserved), absent `<img>` sources (replaced by their alt text when they carry
-one), and orphaned non-spine OPF manifest items.
+one), the media elements' missing references (`audio`/`video`/`source` `src`,
+video `poster`, `object` `data`, SVG `image` targets; the attribute goes, the
+element and its fallback content stay), and orphaned non-spine OPF manifest
+items.
 
 Every package edge that pointed at a pruned item is rewritten: the spine's
 `toc`, `media-overlay`, `fallback`, the EPUB 2 cover meta, and the OPF guide
@@ -476,12 +485,14 @@ table of contents stays valid in one run.
 
 encode raw spaces in URLs; rename space-bearing entries (PKG-010).
 
-Repair raw-space URLs two ways. It percent-encodes raw spaces in `src`/`href`
-values across the package (OPF manifest, NCX, content documents), because a URL
-with a literal space is not a valid URL (RSC-020) and does not resolve on
-strict readers. And it renames archive entries whose names carry raw spaces to
-their underscore spellings, rewriting every reference to them (OPF, NCX,
-content, CSS `url()`), which clears the PKG-010 space-in-filename advisories.
+Repair raw-space URLs two ways. It percent-encodes raw spaces in reference
+attribute values (`src`, `href`, `poster`, `data`) across the package (OPF
+manifest, NCX, content documents), because a URL with a literal space is not a
+valid URL (RSC-020) and does not resolve on strict readers. And it renames
+archive entries whose names carry raw spaces to their underscore spellings,
+rewriting every reference to them (OPF, NCX, content, SVG files, CSS `url()`
+and bare-string `@import`), which clears the PKG-010 space-in-filename
+advisories.
 
 The rename uses underscores, never percent-encoding, because epubcheck decodes
 references before entry lookup. `[` and `]` in a renamed reference are
@@ -570,7 +581,10 @@ declare referenced-but-undeclared files present in the archive (RSC-008).
 
 Add the manifest `<item>` declarations the OPF never wrote for files the book
 references and the archive carries (RSC-008): content `<img src>` and `<link
-href>` targets, CSS `url()` resources, and OPF guide references.
+href>` targets, the media references (`audio`/`video`/`source` `src`, video
+`poster`, `object` `data`, SVG `image` `href` and `xlink:href`, in markup and
+in `.svg` files), bare-string CSS `@import "..."` targets alongside the `url()`
+resources, and OPF guide references.
 
 Ids are deterministic (`bindery-dN`, numbered in sorted-target order and
 `_`-prefixed until free) and media types come from a blessed extension map

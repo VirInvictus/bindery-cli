@@ -217,6 +217,40 @@ class LazyMatcherDisjointBranch(unittest.TestCase):
         )
         self.assertIsNotNone(epub._ANCHOR_TAG_RE.search('<a href="b.xhtml">text</a>'))
 
+    def test_media_ref_unterminated_quote_skipped(self):
+        # the new quote-aware lazy tag matcher of the media-reference graph
+        # (#70): an unterminated quote must skip, never pair with a distant
+        # quote and swallow markup
+        self.assertIsNone(epub._MEDIA_REF_TAG_RE.search('<video src="a> prose'))
+
+    def test_media_ref_wellformed_match(self):
+        m = epub._MEDIA_REF_TAG_RE.search(
+            '<video src="clip.mp4" poster="shot.png"></video>'
+        )
+        self.assertIsNotNone(m)
+        self.assertEqual(m.group(1).lower(), "video")
+        self.assertIsNotNone(
+            epub._MEDIA_REF_TAG_RE.search("<audio src='a.mp3'></audio>")
+        )
+
+
+class UpgradeRootTagMatcher(unittest.TestCase):
+    """_HTML_ROOT_TAG_RE (the 2.0-C port's root-element matcher) is the same
+    quote-aware lazy class: an unterminated quote skips, well-formed roots
+    match."""
+
+    def test_unterminated_quote_skipped(self):
+        from bindery.upgrade import _HTML_ROOT_TAG_RE
+
+        self.assertIsNone(_HTML_ROOT_TAG_RE.search('<html lang="a> prose'))
+
+    def test_wellformed_root_matches(self):
+        from bindery.upgrade import _HTML_ROOT_TAG_RE
+
+        m = _HTML_ROOT_TAG_RE.search('<html xmlns="u" xml:lang="fr"><body/></html>')
+        self.assertIsNotNone(m)
+        self.assertIn('xml:lang="fr"', m.group(1))
+
 
 if __name__ == "__main__":
     unittest.main()

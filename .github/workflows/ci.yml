@@ -34,7 +34,7 @@ jobs:
       # stays stdlib-only); installing it here lets CI exercise the
       # --reserialize tests instead of skipping them.
       - run: pip install . html5lib
-      - run: PYTHONPATH=src python -m unittest discover -s tests
+      - run: PYTHONPATH=src python -m unittest discover -s tests -b
   core-compat:
     name: Run the stack-free suite on the 3.12/3.13 floor
     runs-on: ubuntu-latest
@@ -56,14 +56,14 @@ jobs:
           python-version: ${{ matrix.python-version }}
       - run: pip install . html5lib
       - run: >
-          PYTHONPATH=src python -m unittest
+          PYTHONPATH=src python -m unittest -b
           tests.test_transforms tests.test_epub tests.test_pagination
           tests.test_watermark tests.test_reserialize tests.test_version
           tests.test_plugin tests.test_validate
           tests.test_comment_hyphens tests.test_flags_wiring
           tests.test_flags_real_core tests.test_spine_guard
           tests.test_observe tests.test_repairs_doc
-          tests.test_fastsweep
+          tests.test_fastsweep tests.test_upgrade
   plugin-compat:
     name: Parse-check the plugin zip under the interpreters Calibre embeds
     runs-on: ubuntu-latest
