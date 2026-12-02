@@ -307,6 +307,11 @@ _MAX_EXTRA_HTML_BYTES = 64 * 1024 * 1024
 # Archive suffixes that count as content documents for that corpus.
 CONTENT_EXTS = (".xhtml", ".html", ".htm")
 
+# Manifest media types that count as content documents regardless of the
+# archive name's extension: an extensionless XHTML spine doc (issue #75)
+# is prose, not an unknown binary.
+_CONTENT_MEDIA_TYPES = ("application/xhtml+xml", "text/html")
+
 # a stand-in root for a refused metadata parse: iter() over it is empty
 _ET_EMPTY = ET.Element("empty")
 
@@ -426,6 +431,11 @@ def load_book(path: Path) -> Book:
         dup_entries = len(names) - len(nameset)  # zip resolves last-wins
         raw: dict[str, bytes] = {}
         image_dims: dict[str, tuple[int, int]] = {}
+        # Declared before `_read` (which consults them on every call) and
+        # populated once the OPF resolves, ahead of the CRC sweep: the early
+        # META-INF/OPF reads hit the empty sets and key on suffixes alone.
+        spine_set: set[str] = set()
+        manifest_content: set[str] = set()
 
         # Entries declared encrypted (DRM): an unreadable one is the book's
         # business model, not a damaged archive, so it gets its own verdict.
@@ -470,7 +480,15 @@ def load_book(path: Path) -> Book:
             # Only text surfaces are ever consulted again (spine docs, nav,
             # extra html, OPF/NCX/container/encryption); caching every image
             # and font held the whole archive in memory for nothing (#52).
-            if name.lower().endswith(_RAW_CACHE_SUFFIXES):
+            # Spine and manifest-declared content docs whose archive names
+            # carry no extension key on membership instead: the suffix-only
+            # gate decompressed a book's whole extensionless spine in the
+            # CRC sweep and dropped it, and the analyzers read EMPTY (#75).
+            if (
+                name.lower().endswith(_RAW_CACHE_SUFFIXES)
+                or name in spine_set
+                or name in manifest_content
+            ):
                 raw[name] = blob
             return blob
 
@@ -591,12 +609,14 @@ def load_book(path: Path) -> Book:
         base = os.path.dirname(opf_path)
 
         manifest: dict[str, str] = {}
+        manifest_types: dict[str, str] = {}
         nav_href: str | None = None
         for it in opf.iter(OPF_NS + "item"):
             item_id, href = it.get("id"), it.get("href")
             if not item_id or not href:
                 continue
             manifest[item_id] = href
+            manifest_types[item_id] = it.get("media-type") or ""
             if "nav" in (it.get("properties") or "").split():
                 nav_href = href
 
@@ -646,6 +666,16 @@ def load_book(path: Path) -> Book:
                     spine_missing_delim += 1
         nav = full(nav_href) if nav_href else None
 
+        # The cache-membership sets resolve against the same normalization
+        # the spine used, and before the CRC sweep runs: `_read` keys every
+        # extensionless content doc off these (issue #75).
+        spine_set = set(spine)
+        manifest_content = {
+            full(href)
+            for item_id, href in manifest.items()
+            if (manifest_types.get(item_id) or "").lower() in _CONTENT_MEDIA_TYPES
+        }
+
         # The single full pass: every archive entry is fully read here (the
         # CRC sweep), so the text analysis below runs on what actually
         # decompressed. Corrupt entries are named, not averaged away.
@@ -679,9 +709,10 @@ def load_book(path: Path) -> Book:
         # sit entirely off the spine), nothing else reads them.
         extra_docs: dict[str, str] = {}
         extra_bytes = 0
-        spine_set = set(spine)
         for name in names:
-            if name in spine_set or not name.lower().endswith(CONTENT_EXTS):
+            if name in spine_set or not (
+                name.lower().endswith(CONTENT_EXTS) or name in manifest_content
+            ):
                 continue
             blob = raw.get(name)
             if blob is None:

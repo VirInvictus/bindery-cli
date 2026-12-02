@@ -1041,7 +1041,12 @@ The contamination analyzer is advisory by the same contract:
 fan-bundle cosmetics are the judge-and-import class, so it never flags a book and
 never moves an exit code. Three sweeps run over the archive's content documents
 (the spine plus the non-spine html the loader retains on `Book.extra_docs`,
-archive order, 64 MiB retention cap): *foreign titles* name a title or series that
+archive order, 64 MiB retention cap). The loader counts a document as content
+by its manifest media-type (`application/xhtml+xml` or `text/html`, compared
+case-insensitively) as well as by suffix, so a spine or manifest doc whose
+archive name carries no extension is prose, not an unknown binary; the
+body-text analyzers read it and `emptytext` never calls an extensionless
+prose spine EMPTY: *foreign titles* name a title or series that
 matches none of the package's own metadata (dc:title, creator, publisher, series),
 flagged either by a volume/book marker with named words in front of it or by a
 head `<title>` repeated across the book (a part label whose marker leads, "BOOK

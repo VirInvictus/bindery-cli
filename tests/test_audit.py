@@ -262,6 +262,123 @@ class TestEmptyTextScan(unittest.TestCase):
         self.assertEqual(audit.classify(r, 2000, 20000), "THIN")
 
 
+class TestExtensionlessSpineDocs(unittest.TestCase):
+    """Issue #75: a spine doc's archive name carries no extension (the
+    html_split_NNN converter shape), so the manifest media-type is the only
+    content signal. The suffix-only raw cache decompressed those docs in the
+    CRC sweep and dropped them; a book full of prose read as EMPTY."""
+
+    CONTAINER = (
+        '<container xmlns="urn:oasis:names:tc:opendocument:xmlns:container">'
+        '<rootfiles><rootfile full-path="content.opf" '
+        'media-type="application/oebps-package+xml"/></rootfiles></container>'
+    )
+    OPF = (
+        '<package xmlns="http://www.idpf.org/2007/opf">'
+        "<manifest>"
+        '<item id="tp" href="Text/titlepage.xhtml" '
+        'media-type="application/xhtml+xml"/>'
+        '<item id="c1" href="Text/html_split_000" '
+        'media-type="application/xhtml+xml"/>'
+        '<item id="c2" href="Text/html_split_001" '
+        'media-type="application/xhtml+xml"/>'
+        "</manifest>"
+        '<spine><itemref idref="tp"/><itemref idref="c1"/>'
+        '<itemref idref="c2"/></spine></package>'
+    )
+    # ~22k visible chars per doc, so the two-doc book clears the OK bar
+    # (20,000) instead of reading as THIN
+    PARA = "<p>Ordinary chapter prose in every document. </p>" * 520
+
+    def _epub(self, tmp):
+        import zipfile as zf
+
+        p = pathlib.Path(tmp) / "t.epub"
+        with zf.ZipFile(p, "w") as z:
+            z.writestr("mimetype", "application/epub+zip")
+            z.writestr("META-INF/container.xml", self.CONTAINER)
+            z.writestr("content.opf", self.OPF)
+            z.writestr(
+                "Text/titlepage.xhtml", "<html><body><h1>Ice Hunt</h1></body></html>"
+            )
+            z.writestr("Text/html_split_000", f"<html><body>{self.PARA}</body></html>")
+            z.writestr("Text/html_split_001", f"<html><body>{self.PARA}</body></html>")
+        return p
+
+    def test_extensionless_spine_docs_count_as_prose(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = self._epub(tmp)
+            book = audit.load_book(path)
+            self.assertIn("Text/html_split_000", book.docs)
+            self.assertIn("Ordinary chapter prose", book.docs["Text/html_split_000"])
+            r = audit.scan_emptytext(path)
+            self.assertEqual(audit.classify(r, 2000, 20000), "OK")
+            c = audit.scan_completeness(path)
+            self.assertEqual(c["prose_docs"], 2)
+            self.assertEqual(c["blank_docs"], 0)
+
+    def test_extensionless_nonspine_declared_doc_joins_extra_docs(self):
+        # The same membership rule covers non-spine manifest content: an
+        # undeclared-on-the-spine extensionless xhtml is text for the
+        # contamination corpus, not an unknown binary.
+        opf = self.OPF.replace(
+            "</manifest>",
+            '<item id="x1" href="Text/extra" '
+            'media-type="application/xhtml+xml"/></manifest>',
+        )
+        import zipfile as zf
+
+        with tempfile.TemporaryDirectory() as tmp:
+            p = pathlib.Path(tmp) / "t.epub"
+            with zf.ZipFile(p, "w") as z:
+                z.writestr("mimetype", "application/epub+zip")
+                z.writestr("META-INF/container.xml", self.CONTAINER)
+                z.writestr("content.opf", opf)
+                z.writestr(
+                    "Text/titlepage.xhtml", "<html><body><h1>T</h1></body></html>"
+                )
+                z.writestr(
+                    "Text/html_split_000", f"<html><body>{self.PARA}</body></html>"
+                )
+                z.writestr(
+                    "Text/html_split_001", f"<html><body>{self.PARA}</body></html>"
+                )
+                z.writestr("Text/extra", f"<html><body>{self.PARA}</body></html>")
+            book = audit.load_book(p)
+            self.assertIn("Text/extra", book.extra_docs)
+
+    def test_media_type_compare_is_case_insensitive(self):
+        # Media types are case-insensitive (RFC 2046); the same file's NCX
+        # lookup lowercases before comparing, and the manifest content
+        # membership matches must not re-introduce a case-sensitive gate.
+        opf = self.OPF.replace(
+            '<item id="c1" href="Text/html_split_000" '
+            'media-type="application/xhtml+xml"/>',
+            '<item id="c1" href="Text/html_split_000" '
+            'media-type="Application/XHTML+XML"/>',
+        )
+        import zipfile as zf
+
+        with tempfile.TemporaryDirectory() as tmp:
+            p = pathlib.Path(tmp) / "t.epub"
+            with zf.ZipFile(p, "w") as z:
+                z.writestr("mimetype", "application/epub+zip")
+                z.writestr("META-INF/container.xml", self.CONTAINER)
+                z.writestr("content.opf", opf)
+                z.writestr(
+                    "Text/titlepage.xhtml",
+                    "<html><body><h1>T</h1></body></html>",
+                )
+                z.writestr(
+                    "Text/html_split_000", f"<html><body>{self.PARA}</body></html>"
+                )
+                z.writestr(
+                    "Text/html_split_001", f"<html><body>{self.PARA}</body></html>"
+                )
+            book = audit.load_book(p)
+            self.assertIn("Ordinary chapter prose", book.docs["Text/html_split_000"])
+
+
 class TestPctDecode(unittest.TestCase):
     def test_reserved_char(self):
         self.assertEqual(

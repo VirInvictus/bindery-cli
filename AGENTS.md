@@ -47,8 +47,8 @@ implement.
 ## Hard constraints
 
 - **Minimal dependencies.** Runtime deps are exactly `tqdm` (progress), `vir-tui`
-  (shared TUI rendering, `>=2.5.0`) and `cquarry` (read-only Calibre `metadata.db`
-  access, `>=1.19.0`). The last two carry `; python_version >= '3.14'` markers because
+  (shared TUI rendering, `>=2.5.4`) and `cquarry` (read-only Calibre `metadata.db`
+  access, `>=1.31.0`). The last two carry `; python_version >= '3.14'` markers because
   every release they publish requires 3.14. The package floor is 3.12: a 3.12/3.13
   install runs the stack-free repair core, and the audit, library, and run surfaces
   degrade through `cli.py`'s dispatch guard instead of failing resolution. `html5lib`
@@ -254,8 +254,11 @@ The rules that bite. Each states the rule and the one reason behind it.
   yields the shell book. A single entry above `_MAX_ENTRY_BYTES` (32 MiB) is refused
   before decompression and lands in `book.corrupt`: the refusal must surface in the
   archive verdict, never in a list nothing reads (the 2026-11-30 sweep found the
-  discard reading oversized books as CLEAN). The blob cache keeps only text surfaces;
-  images and fonts are read for the CRC sweep and dropped. `Book.extra_docs` retains
+  discard reading oversized books as CLEAN). The blob cache keeps only text surfaces:
+  suffix-matched text files, plus spine and manifest-declared content docs by
+  membership, because an extensionless XHTML spine doc has no suffix to key on
+  (issue #75) and the suffix-only gate read a full novel as EMPTY. Images and
+  fonts are read for the CRC sweep and dropped. `Book.extra_docs` retains
   non-spine html under a 64 MiB cap.
 - The library mode's archive collection is verdict-driven (`_corrupt_verdict` says
   problem), not `corrupt_r["n"]`-driven: an encrypted or broken-obfuscated-font book

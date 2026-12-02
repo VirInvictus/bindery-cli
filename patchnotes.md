@@ -1,5 +1,46 @@
 # bindery-cli Patch Notes
 
+## v1.3.4 (2026-12-01)
+
+### Extensionless spine documents count as prose, and the dependency floors move
+
+Three changes from the 2026-12-01 issue sweep's fourth batch: one false
+verdict on a real book shape, and the two dependency floors the shared
+libraries earned since the last wave.
+
+- **The audit loader no longer reads an extensionless spine as an empty
+  book (#75).** The raw cache keyed on filename suffixes alone, so a spine
+  document whose archive name carries no extension (the `html_split_000`
+  converter shape, declared `application/xhtml+xml` in the manifest) was
+  fully decompressed in the CRC sweep and then dropped: `emptytext` counted
+  5 characters on a book with about 830,000, and `completeness` reported 39
+  blank spine documents on a 40-document spine. Spine and manifest-declared
+  content documents are now cached by membership as well as suffix, and the
+  contamination corpus picks up non-spine declared content the same way.
+  The fix is loader-only: the analyzers' contracts were already correct,
+  they had just been handed empty text.
+- **cquarry floor 1.19.0 to 1.31.0 (#57, #73).** The write path
+  (`--install-to-calibre`, `audit --tag`) gains the batch commit-integrity
+  fixes: a rejected batch commit now compensates like a failed batch
+  (rollback, queue drop, directory cleanup, re-raise) instead of stranding
+  copied format files with no catalog row, and a per-setter savepoint
+  rollback discards the file operations that setter queued. The bump also
+  carries the rename-collision preservation and the `set_format` follow-up
+  fix, so a repair that swaps a file's bytes without changing its size no
+  longer silently skips Calibre's rescan. One behavior change arrives with
+  it: a database lock that outlasts cquarry's snapshot leash (10 seconds)
+  now raises an actionable error instead of serving a snapshot that can
+  read uncommitted rows. The closed-Calibre doors already guard every write
+  path, so only a plain audit run against a busy library can see it.
+- **vir-tui floor 2.5.0 to 2.5.4 (#72).** `ui.info` keeps its ANSI color on
+  plain interactive terminals (2.5.1 stopped counting import-time curses
+  capability as TUI activity), and the descriptor-based TTY gate removes a
+  closed-stdout import-crash class the doctor's stack probe could hit. The
+  lock resolves 2.6.0; adopting the hacker theme is the next feature
+  batch's floor move, deliberately not this one.
+
+Suite: 1133 tests.
+
 ## v1.3.3 (2026-12-01)
 
 ### The oracle budget survives a slow book, and the detectors read the real formats
