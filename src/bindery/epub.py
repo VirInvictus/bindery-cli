@@ -1366,9 +1366,19 @@ def _rewrite_rename_ref(
         return m.group(0)
     resolved, fragment = hit
     target = resolved_map[resolved]
-    new_value = _encode_ref_path(posixpath.relpath(target, out_dir or ".")) + (
-        f"#{fragment}" if fragment else ""
-    )
+    # The rebuilt path is the renamed entry's raw archive spelling, and a
+    # filename can carry a literal `&` (`Title B&W.png`). The author's
+    # original value escaped it (`&amp;`); writing the raw spelling back
+    # into an XML attribute manufactured the fatal the source never had:
+    # `&W.png` parses as an unterminated entity reference (RSC-016), and
+    # the gate rejected every such candidate (issue #74). The writer's
+    # side escapes what the attribute context forbids. The fragment is
+    # re-emitted as written, so it keeps the source's own escaping.
+    new_value = (
+        _encode_ref_path(posixpath.relpath(target, out_dir or "."))
+        .replace("&", "&amp;")
+        .replace("<", "&lt;")
+    ) + (f"#{fragment}" if fragment else "")
     return m.group(1) + m.group(2) + new_value + m.group(4)
 
 

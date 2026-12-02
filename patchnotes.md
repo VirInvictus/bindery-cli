@@ -1,5 +1,31 @@
 # bindery-cli Patch Notes
 
+## v1.3.5 (2026-12-01)
+
+### The rename rewrite escapes the ampersands its rebuilt references carry
+
+Diagnosed from the sweep's five rejecting books (issue #74): every candidate
+that renamed a space-bearing entry whose name also carries a literal `&`
+manufactured exactly one fatal and was rejected for the regression.
+
+- **The rebuilt reference is attribute text again (#74).** The space-rename
+  rewrite resolves each reference the way the XML parser does (entities
+  decoded), matches the renamed spelling, and writes the rebuilt path into
+  the attribute. A filename can carry a literal `&` alongside the space the
+  rename targets (`Title B&W.png`; the Designers & Dragons series' image
+  and chapter names, Thieves' World's spine documents), and the author's
+  original value escaped it. Writing the renamed entry's raw spelling
+  emitted `&W.png`, which epubcheck parses as an unterminated entity
+  reference (RSC-016 fatal): five books went from 0f/Xe to 1f/0e and the
+  gate correctly rejected every one, leaving them safely unrepaired. The
+  writer's side now escapes the rebuilt path (`&amp;`, `&lt;`), the same
+  shape the author's value already carried; the CSS url() variant stays raw
+  because a stylesheet entry is not XML. All five books now accept: the
+  three Dragons volumes land at 0f/1e/0w or better, the 80s volume fully
+  clean, and Thieves' World at 0f/5e/0w.
+
+Suite: 1134 tests.
+
 ## v1.3.4 (2026-12-01)
 
 ### Extensionless spine documents count as prose, and the dependency floors move

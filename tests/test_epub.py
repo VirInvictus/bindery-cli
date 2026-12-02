@@ -2067,6 +2067,56 @@ class TestEncodeUrlSpacesEpub(unittest.TestCase):
                 z.read("OEBPS/content.opf").decode("utf-8"),
             )
 
+    def test_renamed_ref_ampersand_stays_escaped(self):
+        # issue #74: an entry name can carry a literal `&` alongside the
+        # space the rename half targets (`Title B&W.png`). The author's
+        # value escaped it (`&amp;`), and the rename rewrite rebuilt the
+        # reference from the renamed entry's RAW spelling, writing the
+        # bare `&` back into the XML attribute: `&W.png` parses as an
+        # unterminated entity reference (RSC-016 fatal), and five library
+        # books went 0f/Xe -> 1f/0e and were rejected for the regression.
+        # The rebuilt path is attribute text and must be escaped; the CSS
+        # url() variant is standalone text and keeps the raw form.
+        with zipfile.ZipFile(self.src, "w", zipfile.ZIP_DEFLATED) as z:
+            z.writestr("mimetype", "application/epub+zip")
+            z.writestr(
+                "OEBPS/content.opf",
+                '<?xml version="1.0"?>'
+                '<package xmlns="http://www.idpf.org/2007/opf" '
+                'unique-identifier="bookid">'
+                '<metadata xmlns:dc="http://purl.org/dc/elements/1.1/">'
+                '<dc:identifier id="bookid">urn:uuid:U</dc:identifier>'
+                "</metadata>"
+                "<manifest>"
+                '<item href="c1.xhtml" id="c1" '
+                'media-type="application/xhtml+xml"/>'
+                '<item href="pic B&W.png" id="p" media-type="image/png"/>'
+                "</manifest>"
+                '<spine><itemref idref="c1"/></spine>'
+                "</package>",
+            )
+            z.writestr(
+                "OEBPS/c1.xhtml",
+                '<?xml version="1.0"?>'
+                '<html xmlns="http://www.w3.org/1999/xhtml"><head><title>t'
+                "</title></head><body><p>"
+                '<img src="pic B&amp;W.png" alt="p"/></p>'
+                '<a href="pic B&amp;W.png">x</a></body></html>',
+            )
+            z.writestr("OEBPS/pic B&W.png", b"\x89PNG")
+        report = repair_epub(self.src, self.dst, RepairFlags(url_spaces=True))
+        self.assertEqual(report.fixes.get("entries_renamed"), 1)
+        self.assertEqual(report.fixes.get("renamed_refs_rewritten"), 3)
+        with zipfile.ZipFile(self.dst) as z:
+            self.assertIn("OEBPS/pic_B&W.png", z.namelist())
+            opf = z.read("OEBPS/content.opf").decode("utf-8")
+            c1 = z.read("OEBPS/c1.xhtml").decode("utf-8")
+        self.assertIn('href="pic_B&amp;W.png"', opf)
+        self.assertIn('src="pic_B&amp;W.png"', c1)
+        self.assertIn('href="pic_B&amp;W.png"', c1)
+        self.assertNotIn('href="pic_B&W.png"', opf)
+        self.assertNotIn('"pic_B&W.png"', c1)
+
 
 class TestFixUniqueIdentifier(unittest.TestCase):
     """The OPF-030 wiring repair (v0.56.0): add the id the package names to
