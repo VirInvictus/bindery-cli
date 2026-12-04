@@ -1,5 +1,18 @@
 # bindery-cli Patch Notes
 
+## v1.7.4 (2026-12-04)
+
+### Overlapping repairs reuse source text reads
+
+The archive reader caches source text by ZIP member identity. Raw and
+decoded values share a 24 MiB limit, and binary payloads still pass
+through the copy loop. Strict reads preserve the non-UTF-8 refusal even
+when a census has already read the same document with replacement
+characters. Combining three overlapping text passes reduced the chapter
+decompressions from four to one in the regression fixture (#69).
+
+Suite: 1233 tests.
+
 ## v1.7.3 (2026-12-04)
 
 ### Repair flag selection and acceptance share one inventory

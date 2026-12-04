@@ -233,6 +233,9 @@ The rules that bite. Each states the rule and the one reason behind it.
 
 ### Archive writing (epub.py)
 
+- Repeated source text passes share a bounded cache keyed by `ZipInfo` identity.
+  Raw and decoded values share the 24 MiB budget, and binary payloads bypass it.
+  A forgiving decode never supplies the text for a strict rewrite.
 - **Every `zout.writestr` gets a private `ZipInfo`** (a `copy.copy` of the source's,
   a fresh one on a rename). `writestr` stamps the info it is handed with the
   destination's offsets. A shared info repoints the open source archive's name
@@ -352,7 +355,7 @@ The rules that bite. Each states the rule and the one reason behind it.
 ### Plugin compatibility (plugin/, scripts/build_plugin.py)
 
 - The vendored modules (`transforms.py`, `epub.py`, `pagination.py`,
-  `watermark.py`, `reserialize.py`, `_checks.py`) are byte-identical to `src/bindery/`, and a
+  `watermark.py`, `reserialize.py`, `_checks.py`, `_archive.py`) are byte-identical to `src/bindery/`, and a
   drift test pins the equality. The zip root is a package, so their relative imports
   resolve unchanged.
 - **Grammar floor: everything Calibre embeds must parse these modules.** Calibre 7.x

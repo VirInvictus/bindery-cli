@@ -27,6 +27,8 @@ from urllib.parse import unquote
 from xml.sax.saxutils import escape as _xml_escape
 from xml.sax.saxutils import unescape as _xml_unescape
 
+from ._archive import TEXT_CACHE_BYTES, EpubArchive, read_archive_text
+from ._archive import norm_path as _norm_path
 from .pagination import (
     collect_internal_numbering,
     collect_runheads,
@@ -116,7 +118,7 @@ def _locate_opf(z: zipfile.ZipFile) -> str | None:
     sync the wrong uid into the NCX.
     """
     try:
-        container = z.read("META-INF/container.xml").decode("utf-8", "replace")
+        container = read_archive_text(z, "META-INF/container.xml", errors="replace")
     except KeyError:
         container = ""
     m = _ROOTFILE_RE.search(container)
@@ -711,7 +713,7 @@ def collect_item_properties(zin: zipfile.ZipFile) -> dict[str, frozenset[str]]:
         if not low.endswith(CONTENT_SUFFIXES):
             continue
         try:
-            text = zin.read(item).decode("utf-8")
+            text = read_archive_text(zin, item)
         except (UnicodeDecodeError, RuntimeError):
             continue
         found: set[str] = set()
@@ -1547,11 +1549,6 @@ _URL_SCHEME_RE = re.compile(r"^[a-zA-Z][a-zA-Z0-9+.\-]*:")
 _RESOLVABLE_SCHEMES = {"http", "https", "mailto"}
 
 
-def _norm_path(p: str) -> str:
-    """Archive-path shape for comparisons: percent-decoded, posix-normalized."""
-    return posixpath.normpath(unquote(p))
-
-
 # Numeric character references (&#38; / &#x26;): every XML parser decodes them
 # in attribute values, and saxutils' unescape covers only the named five. A
 # reference outside the decode set reads as absent to the existence checks,
@@ -2098,7 +2095,7 @@ def collect_undeclared_resources(
     for item in zin.infolist():
         low = item.filename.lower()
         try:
-            text = zin.read(item).decode("utf-8")
+            text = read_archive_text(zin, item)
         except (UnicodeDecodeError, RuntimeError):
             continue
         doc_dir = posixpath.dirname(item.filename)
@@ -2339,7 +2336,7 @@ def detect_stub_docs(z: zipfile.ZipFile, opf_text: str, opf_dir: str) -> frozens
         doc = ""
         if h and h in nameset:
             try:
-                doc = z.read(h).decode("utf-8", "replace")
+                doc = read_archive_text(z, h, errors="replace")
             except Exception:
                 doc = ""
         if doc:
@@ -3477,28 +3474,39 @@ def repair_epub(
     report = RepairReport()
     flags = flags or RepairFlags()
 
-    # `src` is opened before `dst`, so an unreadable archive still raises before the
-    # output file is created.
-    with zipfile.ZipFile(src) as zin, zipfile.ZipFile(dst, "w") as zout:
+    # Only passes that revisit source text benefit from retaining decoded entries.
+    needs_cache = (
+        flags.strip_anchors
+        or flags.strip_pagination
+        or flags.item_properties
+        or flags.declare_missing
+        or flags.strip_stub_docs
+        or flags.illegal_tags
+        or flags.downgrade_epub3
+        or flags.fix_media_types
+        or flags.url_spaces
+    )
+    # Open the source first so opening a broken archive never creates a candidate.
+    cache_limit = TEXT_CACHE_BYTES if needs_cache else 0
+    with (
+        EpubArchive(src, cache_bytes=cache_limit) as zin,
+        zipfile.ZipFile(dst, "w") as zout,
+    ):
         zout.comment = zin.comment
         report.entry_count = len(zin.namelist())
         opf = _locate_opf(zin)
         uid = None
+        opf_text = None
         if opf:
             opf_bytes = zin.read(opf)
-            opf_text = opf_bytes.decode("utf-8", "replace")
             try:
-                opf_bytes.decode("utf-8")
+                opf_text = zin.read_text(opf, data=opf_bytes)
             except UnicodeDecodeError:
-                # a non-strict-UTF-8 OPF is skipped byte-for-byte by the copy
-                # loop (never re-encoded), but a uid read from the
-                # replacement-decoded text could drive a mojibake dtb:uid into
-                # the NCX; the sync is skipped instead (the counts stay true)
+                # Read damaged text for the package probes, but skip NCX UID sync.
+                opf_text = zin.read_text(opf, errors="replace", data=opf_bytes)
                 uid = ""
             else:
                 uid = opf_unique_id(opf_text)
-        else:
-            opf_text = None
         # The EPUB2-targeted structural fixes are licensed by the package
         # version: on an EPUB3 book they strip legal epub:type/aria attributes
         # and downgrade legal semantic elements (under --all, every EPUB3 book
@@ -3589,7 +3597,7 @@ def repair_epub(
             for i in zin.infolist():
                 info_by_name.setdefault(i.filename, i)
             htmls = [
-                zin.read(info_by_name[fn]).decode("utf-8", "replace")
+                zin.read_text(info_by_name[fn], errors="replace")
                 for fn in doc_index_by_name
             ]
             runheads = collect_runheads(htmls)
@@ -3610,7 +3618,7 @@ def repair_epub(
         downgrade_css_tags: frozenset[str] = frozenset()
         if flags.illegal_tags or flags.downgrade_epub3:
             css_texts = [
-                zin.read(i).decode("utf-8", "replace")
+                zin.read_text(i, errors="replace")
                 for i in zin.infolist()
                 if i.filename.lower().endswith((".css", ".xpgt"))
             ]
@@ -3631,16 +3639,12 @@ def repair_epub(
         # --encode-url-spaces's rename half, decided up front: every
         # existence check and fragment snapshot below must describe the
         # archive as the OUTPUT carries it (renamed spellings), while the
-        # zin.open sites keep needing the raw source names (norm_to_raw's
-        # values). A book with any non-UTF-8 document refuses its renames
+        # source probes still need the raw source names. A book with any non-UTF-8 document refuses its renames
         # entirely: those entries pass through byte-for-byte with no
         # chance to rewrite the references pointing at renamed targets.
         space_renames = space_rename_map(zin.namelist()) if flags.url_spaces else {}
         image_media_types: dict[str, str] = {}
-        media_src_names: dict[str, str] = {}
         if flags.fix_media_types:
-            for name in zin.namelist():
-                media_src_names.setdefault(_norm_path(name), name)
             if opf_text is not None:
                 image_renames, image_media_types = _plan_placeholder_images(
                     zin, opf_text, opf_dir, space_renames
@@ -3652,7 +3656,7 @@ def repair_epub(
                     (".ncx", ".opf", ".css", ".xpgt", ".svg") + CONTENT_SUFFIXES
                 ):
                     try:
-                        zin.read(i).decode("utf-8")
+                        zin.read_text(i)
                     except UnicodeDecodeError:
                         space_renames.clear()
                         image_media_types.clear()
@@ -3678,11 +3682,13 @@ def repair_epub(
             or flags.strip_dead_font_faces
             or flags.prune_dead_spine
         ):
-            present = frozenset(
-                _norm_path(space_renames.get(n, n)) for n in zin.namelist()
-            )
             if space_renames:
-                present_src = frozenset(_norm_path(n) for n in zin.namelist())
+                present_src = frozenset(zin.raw_names)
+                present = frozenset(
+                    _norm_path(space_renames.get(n, n)) for n in zin.namelist()
+                )
+            else:
+                present = frozenset(zin.raw_names)
         # --declare-missing-items: the whole-book reference census (which
         # present files does the book reference without declaring?), computed
         # once like the prune's existence set.
@@ -3829,7 +3835,7 @@ def repair_epub(
                     continue
                 out_name = space_renames.get(i.filename, i.filename)
                 try:
-                    text_i = raw.decode("utf-8")
+                    text_i = zin.read_text(i, data=raw)
                 except UnicodeDecodeError:
                     # The copy loop passes a non-UTF-8 document through
                     # byte-for-byte: untransformed, never anchor-stripped.
@@ -3840,7 +3846,9 @@ def repair_epub(
                     # a document the output never becomes.
                     ids_by_doc[_norm_path(out_name)] = frozenset(
                         m.group(2)
-                        for m in _ANCHOR_ID_RE.finditer(raw.decode("utf-8", "replace"))
+                        for m in _ANCHOR_ID_RE.finditer(
+                            zin.read_text(i, errors="replace", data=raw)
+                        )
                     )
                     continue
                 # The pipeline IS the chain the anchor pass will see: the
@@ -3895,7 +3903,7 @@ def repair_epub(
             cm = None
             if "META-INF/container.xml" in zin.namelist():
                 cm = _ROOTFILE_RE.search(
-                    zin.read("META-INF/container.xml").decode("utf-8", "replace")
+                    zin.read_text("META-INF/container.xml", errors="replace")
                 )
             rootfile = _xml_unescape(cm.group(2), _XML_ATTR_ENTITIES) if cm else None
             # A container whose rootfile survives the renames unchanged is
@@ -3976,7 +3984,7 @@ def repair_epub(
             else:
                 out_item = copy.copy(item)
             # read(item), not read(name): with duplicate entry names (seen in broken
-            # EPUBs), read(name) returns the first entry's bytes for every duplicate.
+            # EPUBs), read(name) resolves to one copy of the name for every duplicate.
             data = zin.read(item)
             low = name.lower()
 
@@ -3993,7 +4001,7 @@ def repair_epub(
                 or _is_content_doc(name, data)
             ):
                 try:
-                    text = data.decode("utf-8")
+                    text = zin.read_text(item, data=data)
                 except UnicodeDecodeError:
                     report.add({"non_utf8_docs_skipped": 1})
                     zout.writestr(out_item, data, compress_type=item.compress_type)
@@ -4307,9 +4315,7 @@ def repair_epub(
                     def peek(resolved: str) -> bytes | None:
                         # open the RAW archive name: a resolved (normalized)
                         # path silently missed the entry on wild-style books
-                        return _peek_member(
-                            zin, media_src_names.get(resolved, resolved)
-                        )
+                        return _peek_member(zin, zin.raw_names.get(resolved, resolved))
 
                     text, n = fix_manifest_media_types(
                         text, opf_dir, peek, image_media_types
@@ -4428,7 +4434,7 @@ def repair_epub(
                 # references still resolve (they always hit the first
                 # definition).
                 try:
-                    svg_text = data.decode("utf-8")
+                    svg_text = zin.read_text(item, data=data)
                 except UnicodeDecodeError:
                     report.add({"non_utf8_docs_skipped": 1})
                     zout.writestr(out_item, data, compress_type=item.compress_type)
@@ -4491,7 +4497,7 @@ def repair_epub(
                 # windows-1252 stylesheet is copied byte-for-byte, never
                 # decoded with replacement and re-encoded.
                 try:
-                    text = data.decode("utf-8")
+                    text = zin.read_text(item, data=data)
                 except UnicodeDecodeError:
                     report.add({"non_utf8_docs_skipped": 1})
                     zout.writestr(out_item, data, compress_type=item.compress_type)

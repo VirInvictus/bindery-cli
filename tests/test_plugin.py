@@ -28,6 +28,7 @@ VENDOR_MODULES = (
     "watermark.py",
     "reserialize.py",
     "_checks.py",
+    "_archive.py",
 )
 
 

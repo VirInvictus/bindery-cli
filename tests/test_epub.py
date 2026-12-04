@@ -6,8 +6,10 @@ import unittest
 import warnings
 import zipfile
 from pathlib import Path
+from unittest.mock import patch
 from xml.etree import ElementTree as ET
 
+from bindery._archive import EpubArchive
 from bindery.epub import (
     RepairFlags,
     _decode_numeric_refs,
@@ -87,6 +89,83 @@ def build(path: Path) -> None:
         ),
         compression=zipfile.ZIP_DEFLATED,
     )
+
+
+class TestArchiveReuse(unittest.TestCase):
+    def test_budget_evicts_text_and_binary_members_are_not_retained(self):
+        with tempfile.TemporaryDirectory() as temp:
+            src = Path(temp) / "src.epub"
+            write_zip(
+                src,
+                [
+                    ("a.xhtml", b"a" * 45),
+                    ("b.xhtml", b"b" * 45),
+                    ("img.jpg", b"x" * 20),
+                ],
+            )
+            with (
+                EpubArchive(src, cache_bytes=100) as archive,
+                patch.object(archive, "open", wraps=archive.open) as opens,
+            ):
+                for name in (
+                    "a.xhtml",
+                    "a.xhtml",
+                    "b.xhtml",
+                    "a.xhtml",
+                    "img.jpg",
+                    "img.jpg",
+                ):
+                    self.assertTrue(archive.read(name))
+                self.assertEqual(opens.call_count, 5)
+
+    def test_replacement_decode_does_not_satisfy_a_strict_read(self):
+        with tempfile.TemporaryDirectory() as temp:
+            src = Path(temp) / "src.epub"
+            write_zip(src, [("bad.xhtml", b"<p>\xff</p>")])
+            with (
+                EpubArchive(src) as archive,
+                patch.object(archive, "open", wraps=archive.open) as opens,
+            ):
+                self.assertEqual(
+                    archive.read_text("bad.xhtml", errors="replace"), "<p>\ufffd</p>"
+                )
+                with self.assertRaises(UnicodeDecodeError):
+                    archive.read_text("bad.xhtml")
+                self.assertEqual(opens.call_count, 1)
+
+    def test_overlapping_text_passes_decompress_each_chapter_once(self):
+        with tempfile.TemporaryDirectory() as temp:
+            src, dst = Path(temp) / "src.epub", Path(temp) / "dst.epub"
+            manifest = "".join(
+                f'<item id="d{i}" href="d{i}.xhtml" media-type="application/xhtml+xml"/>'
+                for i in range(3)
+            )
+            spine = "".join(f'<itemref idref="d{i}"/>' for i in range(3))
+            package = f'<package xmlns="http://www.idpf.org/2007/opf" version="3.0"><manifest>{manifest}</manifest><spine>{spine}</spine></package>'
+            with zipfile.ZipFile(src, "w", zipfile.ZIP_DEFLATED) as z:
+                z.writestr("content.opf", package)
+                for i in range(3):
+                    z.writestr(f"d{i}.xhtml", CONTENT)
+            opens: list[str] = []
+            original = zipfile.ZipFile.open
+
+            def observe(archive, member, *args, **kwargs):
+                name = (
+                    member.filename if isinstance(member, zipfile.ZipInfo) else member
+                )
+                if archive.filename == str(src) and name.endswith(".xhtml"):
+                    opens.append(name)
+                return original(archive, member, *args, **kwargs)
+
+            with patch.object(zipfile.ZipFile, "open", observe):
+                repair_epub(
+                    src,
+                    dst,
+                    RepairFlags(
+                        strip_anchors=True, strip_pagination=True, item_properties=True
+                    ),
+                )
+            self.assertCountEqual(opens, ["d0.xhtml", "d1.xhtml", "d2.xhtml"])
 
 
 class TestParts(unittest.TestCase):
