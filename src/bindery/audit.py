@@ -86,9 +86,13 @@ import re
 import zipfile
 from collections import Counter
 from pathlib import Path
+from urllib.parse import unquote as _pct_decode
 from xml.etree import ElementTree as ET
 
 from bindery.pagination import ROMAN_MAX, ROMAN_RE, roman_value
+from bindery.transforms import body_visible_text as _body_visible_text
+from bindery.transforms import has_image_element, without_script_or_style
+from bindery.transforms import visible_text as _visible_text
 
 from ._audit_analyzers import analyze_a11y as analyze_a11y
 from ._audit_analyzers import analyze_corrupt as analyze_corrupt
@@ -151,19 +155,6 @@ OBFUSCATION_ALGOS = {
     "http://www.adobe.com/2005/pdf/enc#RC",
     "http://ns.adobe.com/pdf/enc#RC",
 }
-
-_PCT = re.compile(r"(?:%[0-9A-Fa-f]{2})+")
-
-
-def _pct_decode(href: str) -> str:
-    """Percent-decode an OPF href (UTF-8). OPF manifest hrefs are IRIs, so a
-    reserved char like '!' is written '%21' and a multi-byte char as a run of
-    %XX (e.g. 'ö' -> '%C3%B6'); each run must be decoded as bytes together.
-    Stdlib-only stand-in for urllib.parse.unquote; invalid escapes stay literal."""
-    return _PCT.sub(
-        lambda m: bytes.fromhex(m.group(0).replace("%", "")).decode("utf-8", "replace"),
-        href,
-    )
 
 
 class Book:
@@ -1442,21 +1433,6 @@ PLACEHOLDER_STUB_MAX = 600  # a placeholder stub is short
 PLACEHOLDER_MIN_REPEAT = 3  # the same stub across at least this many spine docs
 PLACEHOLDER_MIN_FRAC = 0.30  # ...and at least this fraction of the spine
 
-_SCRIPT_STYLE_RE = re.compile(r"<(script|style)\b.*?</\1>", re.IGNORECASE | re.DOTALL)
-_TAG_RE = re.compile(r"<[^>]+>")
-_WS_RE = re.compile(r"\s+")
-
-
-def _visible_text(html: str) -> str:
-    """Rendered text: drop script/style, strip tags, decode entities, collapse
-    whitespace."""
-    from html import unescape
-
-    html = _SCRIPT_STYLE_RE.sub(" ", html)
-    text = _TAG_RE.sub(" ", html)
-    text = unescape(text)
-    return _WS_RE.sub(" ", text).strip()
-
 
 def _visible_chars(html: str) -> int:
     return len(_visible_text(html))
@@ -1473,20 +1449,10 @@ def _visible_chars(html: str) -> int:
 # the oceanofpdf cover that read as the stub class), while this audit side
 # keeps the empty-text carrier rule so an ad-stamped gutting still reads as
 # the placeholder class it is.
-_BODY_SPAN_RE = re.compile(r"<body\b[^>]*>(.*)</body>", re.IGNORECASE | re.DOTALL)
-_IMAGE_CARRIER_RE = re.compile(r"<(?:img|image)\b", re.IGNORECASE)
-
-
-def _body_visible_text(html: str) -> str:
-    """Visible text of the <body> span (whole document when there is none)."""
-    m = _BODY_SPAN_RE.search(html)
-    return _visible_text(m.group(1)) if m else _visible_text(html)
-
-
 def _is_image_carrier(html: str, body_text: str) -> bool:
     """True for a doc with no body text that carries an image element: a
     divider page (furniture), never a stub."""
-    return body_text == "" and bool(_IMAGE_CARRIER_RE.search(html))
+    return body_text == "" and has_image_element(html)
 
 
 def analyze_emptytext(book: Book) -> dict:
@@ -1772,7 +1738,7 @@ def _trailing_toc(html_src: str) -> bool:
     """Is this document a chapter list? Short link lines dominate and no
     block runs to paragraph length; a heading followed by real prose (the
     Mattimeo split-doc case) keeps a document out."""
-    body = _SCRIPT_STYLE_RE.sub(" ", html_src)
+    body = without_script_or_style(html_src)
     blocks: list[str] = []
     for chunk in _TOC_BLOCK_SPLIT_RE.split(body):
         text = _visible_text(chunk)

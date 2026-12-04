@@ -1,5 +1,21 @@
 # bindery-cli Patch Notes
 
+## v1.7.5 (2026-12-04)
+
+### The anchor census and archive writer use the same prepared document
+
+Package profiling, content selection, reference layouts, package censuses,
+and OPF and NCX rewrites have named stages. The anchor census indexes the
+prepared text and the archive writer uses that result, so the pre-anchor
+pipeline runs once per document. Prepared text spills to a temporary file
+beyond 4 MiB. Shared text helpers preserve the audit and repair callers'
+existing extraction rules.
+
+Across 147 default, individual-flag, and all-flag runs, candidate bytes
+and repair reports matched the v1.7.0 baseline (#69).
+
+Suite: 1234 tests.
+
 ## v1.7.4 (2026-12-04)
 
 ### Overlapping repairs reuse source text reads

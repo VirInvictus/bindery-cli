@@ -16,13 +16,14 @@ from __future__ import annotations
 import copy
 import posixpath
 import re
+import tempfile
 import zipfile
 from collections import Counter
 from collections.abc import Callable
+from contextlib import ExitStack
 from dataclasses import dataclass, field, replace
-from html import unescape as _html_unescape
 from pathlib import Path
-from typing import NamedTuple
+from typing import BinaryIO, NamedTuple
 from urllib.parse import unquote
 from xml.sax.saxutils import escape as _xml_escape
 from xml.sax.saxutils import unescape as _xml_unescape
@@ -46,6 +47,7 @@ from .transforms import (
     _sanitize_ncname,
     add_img_alt,
     apply_transforms,
+    body_visible_text,
     css_protected_tags,
     encode_url_spaces,
     escape_unknown_entities,
@@ -63,6 +65,7 @@ from .transforms import (
     fix_svg_dup_ids,
     fix_unbound_prefixes,
     fix_unterminated_attr,
+    has_image_element,
     outside_protected_map,
     strip_attrs_in_start_tags,
     strip_broken_tags,
@@ -2248,46 +2251,6 @@ PLACEHOLDER_STUB_MAX = 600
 STUB_MIN_REPEAT = 3
 STUB_MIN_FRAC = 0.30
 
-_STUB_SCRIPT_STYLE_RE = re.compile(
-    r"<(script|style)\b.*?</\1>", re.IGNORECASE | re.DOTALL
-)
-_STUB_TAG_RE = re.compile(r"<[^>]+>")
-_STUB_WS_RE = re.compile(r"\s+")
-
-
-def _stub_visible_text(html: str) -> str:
-    """Rendered text for stub identity (mirrors audit._visible_text): drop
-    script/style, strip tags, unescape entities, collapse whitespace."""
-    t = _STUB_SCRIPT_STYLE_RE.sub(" ", html)
-    t = _STUB_TAG_RE.sub(" ", t)
-    t = _html_unescape(t)
-    return _STUB_WS_RE.sub(" ", t).strip()
-
-
-# Body-scoped stub identity (the image-carrier fix, 2026-10-06): a converter
-# stamps the same head <title> on every shell page, so whole-document text
-# welded unrelated docs into a fake stub class; the body span is what a stub
-# actually repeats. An image-carrier rule mirrors audit._is_image_carrier.
-_STUB_BODY_SPAN_RE = re.compile(r"<body\b[^>]*>(.*)</body>", re.IGNORECASE | re.DOTALL)
-_STUB_IMAGE_CARRIER_RE = re.compile(r"<(?:img|image)\b", re.IGNORECASE)
-
-
-def _stub_body_text(html: str) -> str:
-    """Visible text of the <body> span (whole document when there is none)."""
-    m = _STUB_BODY_SPAN_RE.search(html)
-    return _stub_visible_text(m.group(1)) if m else _stub_visible_text(html)
-
-
-def _stub_is_image_carrier(html: str) -> bool:
-    """True for a doc that carries an image element: furniture (a divider,
-    a cover), never a stub, whatever short text it carries. The exemption
-    launched scoped to docs with EMPTY body text, and placeholder text
-    leaked past it: the oceanofpdf shells stamp a one-line ad link on every
-    page they gut, so the cover and titlepage -- image carriers the book
-    needs -- counted as the stub class and dropped with their guide
-    references left dangling (2026-11-23, the Morimoto cookbook)."""
-    return bool(_STUB_IMAGE_CARRIER_RE.search(html))
-
 
 def _manifest_href_map(opf_text: str, opf_dir: str) -> dict[str, str]:
     """Manifest item id -> resolved archive path, resolved the way the text
@@ -2340,9 +2303,9 @@ def detect_stub_docs(z: zipfile.ZipFile, opf_text: str, opf_dir: str) -> frozens
             except Exception:
                 doc = ""
         if doc:
-            body = _stub_body_text(doc)
+            body = body_visible_text(doc)
             texts.append(body)
-            carriers.append(_stub_is_image_carrier(doc))
+            carriers.append(has_image_element(doc))
         else:
             texts.append("")
             carriers.append(False)
@@ -2585,6 +2548,20 @@ def strip_missing_media_refs(
     return outside_protected_map(text, fix)
 
 
+def _counted_map_outside_protected(
+    text: str, fix: Callable[[str], tuple[str, dict[str, int]]]
+) -> tuple[str, dict[str, int]]:
+    total: Counter[str] = Counter()
+
+    def apply(segment: str) -> tuple[str, int]:
+        transformed, counts = fix(segment)
+        total.update(counts)
+        return transformed, 0
+
+    transformed, _ = outside_protected_map(text, apply)
+    return transformed, dict(total)
+
+
 def prune_missing_images(
     text: str, doc_dir: str, present: frozenset[str]
 ) -> tuple[str, dict[str, int]]:
@@ -2594,8 +2571,7 @@ def prune_missing_images(
     nothing or the alt text. With alt text, the element is replaced by that
     text (it arrives escaped from the attribute, so the words survive);
     without, the dead element goes entirely. External schemes are untouched.
-    Returns per-shape counters, so this one does its protected-span split
-    manually (outside_protected_map sums one int; here two counters merge).
+    The counters distinguish empty image drops from alt-text substitutions.
     """
 
     def fix_part(part: str) -> tuple[str, dict[str, int]]:
@@ -2620,15 +2596,7 @@ def prune_missing_images(
 
         return _PRUNE_IMG_TAG_RE.sub(repl, part), counts
 
-    total: dict[str, int] = {}
-    if "<!" in text:
-        parts = _PROTECTED_RE.split(text)
-        for i in range(0, len(parts), 2):
-            parts[i], c = fix_part(parts[i])
-            for k, v in c.items():
-                total[k] = total.get(k, 0) + v
-        return "".join(parts), total
-    return fix_part(text)
+    return _counted_map_outside_protected(text, fix_part)
 
 
 def prune_missing_resources_doc(
@@ -2699,15 +2667,7 @@ def strip_broken_anchors_doc(
 
         return _ANCHOR_TAG_RE.sub(repl, part), counts
 
-    total: dict[str, int] = {}
-    if "<!" in text:
-        parts = _PROTECTED_RE.split(text)
-        for i in range(0, len(parts), 2):
-            parts[i], c = fix_part(parts[i])
-            for k, v in c.items():
-                total[k] = total.get(k, 0) + v
-        return "".join(parts), total
-    return fix_part(text)
+    return _counted_map_outside_protected(text, fix_part)
 
 
 def strip_ncx_broken_fragments(
@@ -3135,8 +3095,8 @@ class _ContentFixCtx:
     archive loop (`repair_epub`): the package version the doctype fix
     targets, the stylesheet-derived protected tag sets, the pagination
     census, the stub and rename maps, and the two existence sets the
-    reference rewrites and the prune consult. One object, built once, so
-    the pipeline and the anchor pre-pass run on provably identical inputs.
+    reference rewrites and the prune consult. The anchor census reads the
+    pipeline's actual output before the final anchor pass.
     """
 
     pkg_major: int
@@ -3164,10 +3124,9 @@ def _content_fix_pipeline(
     """Run every opt-in content-doc fix, in the order `repair_epub` applies
     them, and return (text, per-doc fix counts, watermark refusals).
 
-    This function is THE content-doc chain, single-sourced: the archive loop
-    and the --strip-anchors id pre-pass both call it, so the pre-pass
-    snapshot can never drift from the documents the anchor pass actually
-    sees (issue #68: the old pre-pass replicated a seven-transform subset by
+    This is the single content-document chain. A repair with anchor cleanup
+    prepares the result before the ID census and reuses it at archive write
+    time (issue #68: the old pre-pass replicated a seven-transform subset by
     hand, and five later transforms -- the two unwraps' siblings, the
     watermark and pagination strips, the structural repairs -- could move or
     delete an id the snapshot still counted alive). A new content-doc fix
@@ -3338,6 +3297,753 @@ def _content_fix_pipeline(
     return text, counts, refused
 
 
+@dataclass(frozen=True)
+class _RepairProfile:
+    name: str | None
+    text: str | None
+    uid: str | None
+    major: int | None
+    wired_uid: str | None
+    flags: RepairFlags
+
+    @property
+    def directory(self) -> str:
+        return posixpath.dirname(self.name) if self.name else ""
+
+
+def _read_repair_profile(zin: EpubArchive, flags: RepairFlags) -> _RepairProfile:
+    """Read the package and license version-specific repairs before any census."""
+    opf = _locate_opf(zin)
+    uid = None
+    opf_text = None
+    if opf:
+        opf_bytes = zin.read(opf)
+        try:
+            opf_text = zin.read_text(opf, data=opf_bytes)
+        except UnicodeDecodeError:
+            # Read damaged text for the package probes, but skip NCX UID sync.
+            opf_text = zin.read_text(opf, errors="replace", data=opf_bytes)
+            uid = ""
+        else:
+            uid = opf_unique_id(opf_text)
+    # The EPUB2-targeted structural fixes are licensed by the package
+    # version: on an EPUB3 book they strip legal epub:type/aria attributes
+    # and downgrade legal semantic elements (under --all, every EPUB3 book
+    # in a sweep took that damage; reported 2026-09-08). An unknown
+    # version licenses nothing.
+    pkg_major = package_version(opf_text)
+    if pkg_major is None or pkg_major >= 3:
+        flags = replace(flags, strip_epub3_attrs=False, downgrade_epub3=False)
+    if pkg_major is None or pkg_major < 3:
+        # opf:scheme is EPUB 2 vocabulary: on a 2.x package it is legal,
+        # and an unknown version licenses nothing (issue #45).
+        flags = replace(flags, fix_opf_scheme=False)
+    # The wiring repair creates the id->identifier link the NCX uid sync
+    # needs: on a dangling-uid book the source has no resolvable uid, so
+    # `uid` above is None and the default-pass sync would skip, leaving
+    # the NCX-001 that the broken wiring was masking to a second run.
+    # Predict the post-wiring uid by running the SAME pure transformation
+    # the OPF branch applies below -- nothing between here and there
+    # touches the package attribute or the dc:identifier tags, so the
+    # prediction is the branch's result, not a snapshot guess. Skipped
+    # when uid is "" (the non-strict-UTF-8 OPF case: never drive a
+    # mojibake uid into the NCX).
+    wired_uid = None
+    if flags.unique_identifier and uid is None and opf_text is not None:
+        wired_uid = opf_unique_id(fix_unique_identifier_wiring(opf_text)[0])
+    return _RepairProfile(opf, opf_text, uid, pkg_major, wired_uid, flags)
+
+
+def _index_content_entries(
+    zin: EpubArchive, profile: _RepairProfile
+) -> tuple[set[zipfile.ZipInfo], dict[str, int]]:
+    """Classify source documents once for both the anchor census and the writer."""
+    # Content dispatch gate (issue #55): `.xml` sits in CONTENT_SUFFIXES
+    # for the XHTML-with-an-xml-extension shape, but a non-HTML .xml
+    # sidecar (page-map.xml, the iBooks display options) must never
+    # receive the HTML transforms: the default self_close_void rewrote
+    # any sidecar element whose local name matches an HTML void tag
+    # (`<link>keep</link>` -> `<link/>keep`) into broken XML. A .xml
+    # entry is content only when the manifest declares it XHTML or HTML
+    # (either spelling resolves) or -- unmanifested -- its own bytes
+    # carry an `<html` root; META-INF/ entries are never content. The
+    # strip's collection below and the copy loop's dispatch use this
+    # one predicate, so their views can never disagree.
+    xhtml_xml: frozenset[str] = frozenset()
+    if profile.name and profile.text:
+        xhtml_xml = frozenset(
+            _norm_path(resolved)
+            for resolved, mt in _manifest_media_type_map(
+                profile.text, profile.directory
+            ).items()
+            if mt.lower() in ("application/xhtml+xml", "text/html")
+            and resolved.lower().endswith(".xml")
+        )
+
+    def _is_content_doc(nm: str, blob: bytes | None = None) -> bool:
+        low = nm.lower()
+        if low.endswith((".xhtml", ".html", ".htm")):
+            return not nm.upper().startswith("META-INF/")
+        if not low.endswith(".xml") or nm.upper().startswith("META-INF/"):
+            return False
+        if _norm_path(nm) in xhtml_xml:
+            return True
+        return blob is not None and b"<html" in blob[:2048].lower()
+
+    # The content-name map (issue #46): the strip's per-document
+    # verdicts are looked up by archive name, not by a positional
+    # counter -- three earlier `continue` branches (a dropped stub, a
+    # replaced container, a non-UTF-8 skip) never advanced the counter,
+    # so every later content document read a SHIFTED document's verdict
+    # and lost its own numbering. Duplicate names resolve first-wins (CPython's by-NAME reads resolve
+    # the LAST duplicate; first-wins keeps the map deterministic). Only an .xml candidate's head is read
+    # here (the `<html` sniff); full text waits for the strip.
+    doc_index_by_name: dict[str, int] = {}
+    content_entries: set[zipfile.ZipInfo] = set()
+    for i in zin.infolist():
+        fn = i.filename
+        if not fn.lower().endswith(CONTENT_SUFFIXES) or fn.upper().startswith(
+            "META-INF/"
+        ):
+            continue
+        blob = None
+        if fn.lower().endswith(".xml"):
+            with zin.open(i) as f:
+                blob = f.read(2048)
+        if not _is_content_doc(fn, blob):
+            continue
+        content_entries.add(i)
+        doc_index_by_name.setdefault(fn, len(doc_index_by_name))
+
+    return content_entries, doc_index_by_name
+
+
+@dataclass(frozen=True)
+class _ReferenceLayout:
+    renames: dict[str, str]
+    resolved: dict[str, str]
+    source: frozenset[str]
+    output: frozenset[str]
+    image_types: dict[str, str]
+
+
+def _plan_reference_layout(
+    zin: EpubArchive, profile: _RepairProfile
+) -> _ReferenceLayout:
+    """Plan both archive spellings before reference checks or candidate writes."""
+    flags = profile.flags
+    # The broken-reference context (Phase 12 flags) is a whole-book property,
+    # computed once: the archive's file set for existence checks, and every
+    # content document's id set for fragment checks.
+    present: frozenset[str] = frozenset()
+
+    # --encode-url-spaces's rename half, decided up front: every
+    # existence check and fragment snapshot below must describe the
+    # archive as the OUTPUT carries it (renamed spellings), while the
+    # source probes still need the raw source names. A book with any non-UTF-8 document refuses its renames
+    # entirely: those entries pass through byte-for-byte with no
+    # chance to rewrite the references pointing at renamed targets.
+    space_renames = space_rename_map(zin.namelist()) if flags.url_spaces else {}
+    image_media_types: dict[str, str] = {}
+    if flags.fix_media_types:
+        if profile.text is not None:
+            image_renames, image_media_types = _plan_placeholder_images(
+                zin, profile.text, profile.directory, space_renames
+            )
+            space_renames.update(image_renames)
+    if space_renames:
+        for i in zin.infolist():
+            if i.filename.lower().endswith(
+                (".ncx", ".opf", ".css", ".xpgt", ".svg") + CONTENT_SUFFIXES
+            ):
+                try:
+                    zin.read_text(i)
+                except UnicodeDecodeError:
+                    space_renames.clear()
+                    image_media_types.clear()
+                    break
+    # resolved spelling -> new spelling, the lookup shape the rewrite
+    # helpers take
+    space_resolved = (
+        {_norm_path(k): v for k, v in space_renames.items()} if space_renames else {}
+    )
+    # the pre-rename layout, for the passes that read the ORIGINAL
+    # references (the content-doc prune in the id snapshot above, and the
+    # manifest prune, which runs ahead of rewrite_space_renames)
+    present_src: frozenset[str] = frozenset()
+    if (
+        flags.prune_missing
+        or flags.strip_anchors
+        or flags.declare_missing
+        or flags.prune_ncx_targets
+        or flags.encode_ref_brackets
+        or flags.encode_ref_delims
+        or flags.strip_dead_font_faces
+        or flags.prune_dead_spine
+    ):
+        if space_renames:
+            present_src = frozenset(zin.raw_names)
+            present = frozenset(
+                _norm_path(space_renames.get(n, n)) for n in zin.namelist()
+            )
+        else:
+            present_src = present = frozenset(zin.raw_names)
+    return _ReferenceLayout(
+        space_renames, space_resolved, present_src, present, image_media_types
+    )
+
+
+@dataclass(frozen=True)
+class _PackageCensus:
+    flags: RepairFlags
+    undeclared: frozenset[str]
+    shell_ok: bool
+    dead_spine_ids: frozenset[str]
+    item_props: dict[str, frozenset[str]]
+    stub_hrefs: frozenset[str]
+
+
+def _collect_package_census(
+    zin: EpubArchive, profile: _RepairProfile, layout: _ReferenceLayout
+) -> _PackageCensus:
+    """Collect the OPF and navigation inputs in the source layout."""
+    flags = profile.flags
+    # --declare-missing-items: the whole-book reference census (which
+    # present files does the book reference without declaring?), computed
+    # once like the prune's existence set.
+    undeclared: frozenset[str] = frozenset()
+    if flags.declare_missing and profile.text is not None:
+        # The census reads the archive's raw source references (the
+        # declared items it writes are later rewritten by the co-firing
+        # rename half), so the existence set is the pre-rename layout
+        # (issue #49): a raw-space file read absent against the renamed
+        # `present` and its declaration never fired.
+        undeclared = collect_undeclared_resources(
+            zin, profile.text, profile.directory, layout.source
+        )
+    # --prune-dead-spine: the shell signature, computed once like the
+    # prune's existence set. Dead = manifest CONTENT items whose href
+    # file the archive does not carry; the flag only fires at the
+    # audit's shell signature (>= 50% of the content manifest missing),
+    # so a lone missing chapter never crosses it and the spine
+    # non-goal stays in force for ordinary damage (the 2026-11-04
+    # Wandering Inn diagnosis: 738 and 736 of 755/752 items dead).
+    shell_ok = False
+    dead_spine_ids: frozenset[str] = frozenset()
+    if flags.prune_dead_spine and profile.text is not None and layout.output:
+        total_content = 0
+        dead: set[str] = set()
+        for m in _ITEM_TAG_RE.finditer(profile.text):
+            tag = m.group(0)
+            hm = _HREF_ATTR_RE.search(tag)
+            im = _XML_ID_RE.search(tag)
+            if not hm or not im:
+                continue
+            href = hm.group(2)
+            if not href.lower().endswith((".xhtml", ".html", ".htm")):
+                continue
+            total_content += 1
+            resolved = _resolve_href(profile.directory, href)
+            if resolved is None or resolved not in layout.output:
+                if resolved in layout.source:
+                    # The href is spelled in the raw source layout and
+                    # the archive carries that spelling: the space
+                    # rename is this item's repair class, never prune
+                    # material (issue #35, the Flux specimen -- 31 of
+                    # 32 content items read dead on a book whose files
+                    # were all present, renamed). The v0.52.0 lesson,
+                    # census edition: an existence check reads the
+                    # layout its hrefs are written in; this arm was
+                    # reading only the renamed output layout, so a
+                    # co-firing --encode-url-spaces manufactured a fake
+                    # shell signature out of every raw-space href.
+                    continue
+                variant = _delim_variant_target(profile.directory, href)
+                if variant is not None and (
+                    variant in layout.output or variant in layout.source
+                ):
+                    # Encoding damage, not a shell (issue #26): the file
+                    # exists under the spelling its href carries once the
+                    # raw #/? delimiters are percent-encoded, so the item
+                    # is the delim encode's repair class, never prune
+                    # material. Without this exclusion the shell
+                    # signature fires on the Elminster shape (36/38
+                    # "missing") and the accepted candidate amputates
+                    # every live document while the counts read it as an
+                    # error win -- the inverse of the #10 collapse, which
+                    # the dangle-count veto cannot see because pruning
+                    # LOWERS the dangle count. The raw-layout set covers
+                    # the co-fired rename case: the href's variant is
+                    # spelled in the SOURCE layout (raw spaces and all),
+                    # and with --encode-url-spaces active the output
+                    # layout renames those entries.
+                    continue
+                dead.add(im.group(3))
+        if total_content and len(dead) / total_content >= 0.5:
+            shell_ok = True
+            dead_spine_ids = frozenset(dead)
+            # the NCX half coordinates: the navPoint prune drops the
+            # dead navPoints and the playOrders re-sequence to 1..K
+            # (forced -- epubcheck 5.3 demands the 1-base on the
+            # post-prune shape even where the minimal matrix said the
+            # base was free)
+            flags = replace(flags, prune_ncx_targets=True)
+    item_props: dict[str, frozenset[str]] = {}
+    if flags.item_properties:
+        item_props = collect_item_properties(zin)
+
+    # --strip-stub-docs: the whole-book stub identity decision needs the
+    # spine order and every spine doc's visible text, so it runs once up
+    # front (like the runhead detection) and every rewrite below targets
+    # the resolved paths it returns.
+    stub_hrefs: frozenset[str] = frozenset()
+    if flags.strip_stub_docs and profile.text is not None:
+        stub_hrefs = detect_stub_docs(zin, profile.text, profile.directory)
+    return _PackageCensus(
+        flags, undeclared, shell_ok, dead_spine_ids, item_props, stub_hrefs
+    )
+
+
+_PREPARED_CONTENT_MEMORY_BYTES = 4 * 1024 * 1024
+
+
+class _PreparedEntry(NamedTuple):
+    offset: int
+    length: int
+    counts: dict[str, int]
+    refused: int
+
+
+class _PreparedContent:
+    """Hold post-transform text until the final anchor pass and archive write."""
+
+    def __init__(self, stream: BinaryIO):
+        self._stream = stream
+        self._entries: dict[zipfile.ZipInfo, _PreparedEntry] = {}
+
+    def __contains__(self, item: zipfile.ZipInfo) -> bool:
+        return item in self._entries
+
+    def put(
+        self, item: zipfile.ZipInfo, text: str, counts: dict[str, int], refused: int
+    ) -> None:
+        data = text.encode("utf-8")
+        offset = self._stream.tell()
+        self._stream.write(data)
+        self._entries[item] = _PreparedEntry(offset, len(data), counts, refused)
+
+    def take(self, item: zipfile.ZipInfo) -> tuple[str, dict[str, int], int]:
+        offset, length, counts, refused = self._entries.pop(item)
+        self._stream.seek(offset)
+        return self._stream.read(length).decode("utf-8"), counts, refused
+
+
+def _prepare_anchor_documents(
+    zin: EpubArchive,
+    content_entries: set[zipfile.ZipInfo],
+    doc_index_by_name: dict[str, int],
+    flags: RepairFlags,
+    fix_ctx: _ContentFixCtx,
+    prepared: _PreparedContent,
+    stub_renamed: set[str],
+) -> dict[str, frozenset[str]]:
+    """Collect final target IDs from the actual transformed content documents."""
+    ids: dict[str, frozenset[str]] = {}
+    for item in zin.infolist():
+        if item not in content_entries:
+            continue
+        name = item.filename
+        out_name = fix_ctx.space_renames.get(name, name)
+        raw = zin.read(item)
+        try:
+            text = zin.read_text(item, data=raw)
+        except UnicodeDecodeError:
+            # Output copies these bytes as written; only its ID census is forgiving.
+            text = zin.read_text(item, errors="replace", data=raw)
+        else:
+            text, counts, refused = _content_fix_pipeline(
+                text,
+                flags,
+                fix_ctx,
+                doc_index_by_name[name],
+                posixpath.dirname(name),
+                posixpath.dirname(out_name),
+            )
+            prepared.put(item, text, counts, refused)
+        ids[_norm_path(out_name)] = frozenset(
+            match.group(2) for match in _ANCHOR_ID_RE.finditer(text)
+        )
+    return {name: anchors for name, anchors in ids.items() if name not in stub_renamed}
+
+
+def _rewrite_ncx(
+    text: str,
+    name: str,
+    out_name: str,
+    profile: _RepairProfile,
+    layout: _ReferenceLayout,
+    census: _PackageCensus,
+    ids_by_doc: dict[str, frozenset[str]],
+    report: RepairReport,
+) -> str | None:
+    """Rewrite navigation in stage order, with playOrder and UID finalized last."""
+    ncx_changed = False
+    if census.flags.strip_stub_docs and census.stub_hrefs:
+        text, n = strip_ncx_stub_navpoints(
+            text, posixpath.dirname(name), census.stub_hrefs
+        )
+        if n:
+            report.add({"stub_navpoints_dropped": n})
+            # the write-back gate below is per-transform counts;
+            # a navPoint-only edit must still be written
+            ncx_changed = True
+    text, counts = apply_transforms(text, XML_TRANSFORMS)
+    if census.flags.comment_double_hyphens:
+        text, n = fix_comment_double_hyphen(text)
+        if n:
+            counts["fix_comment_double_hyphen"] = n
+    if census.flags.fix_ids:
+        text, n = fix_ncx_ids(text)
+        if n:
+            counts["fix_ncx_ids"] = n
+    if census.flags.id_colons:
+        text, n = fix_ncx_src_fragments(text)
+        if n:
+            counts["fix_ncx_src_fragments"] = n
+    if census.flags.page_map:
+        text, n = fix_pagelist_class(text)
+        if n:
+            counts["pagelist_class_added"] = n
+    if layout.renames:
+        text, n = rewrite_space_renames(
+            text,
+            posixpath.dirname(name),
+            posixpath.dirname(out_name),
+            layout.resolved,
+        )
+        if n:
+            counts["renamed_refs_rewritten"] = n
+    # The encodes run after the rewrite (issue #49): their
+    # existence checks read `present` (the renamed layout), so
+    # the references they judge must already be written in that
+    # layout, and their lookups must resolve against the output
+    # directory spelling.
+    if census.flags.encode_ref_brackets:
+        text, n = encode_bracket_refs(text, posixpath.dirname(out_name), layout.output)
+        if n:
+            counts["bracket_refs_encoded"] = n
+    if census.flags.encode_ref_delims:
+        text, n = encode_delim_refs(text, posixpath.dirname(out_name), layout.output)
+        if n:
+            counts["refs_delim_encoded"] = n
+    if census.flags.url_spaces:
+        text, n = encode_url_spaces(text)
+        if n:
+            counts["url_spaces_encoded"] = n
+    if census.flags.strip_anchors:
+        text, n = strip_ncx_broken_fragments(
+            text, posixpath.dirname(out_name), ids_by_doc
+        )
+        if n:
+            counts["ncx_fragments_stripped"] = n
+            # The always-on playOrder pass ran above, on the
+            # pre-strip navTargets: fragments that collapsed onto
+            # their document now make distinct-target values share
+            # a target, which is exactly the contract violation.
+            # Re-sequence on the final navMap; the fix is
+            # contract-gated, so a still-valid NCX re-runs as a
+            # no-op (issue #21: Troubled Man, Fools Crow).
+            text, n2 = fix_ncx_playorder(text)
+            if n2:
+                counts["fix_ncx_playorder"] = counts.get("fix_ncx_playorder", 0) + n2
+    if census.flags.prune_ncx_targets:
+        text, n = strip_ncx_dangling_targets(
+            text, posixpath.dirname(out_name), layout.output
+        )
+        if n:
+            counts["ncx_dangling_targets_pruned"] = n
+            # The prune leaves the survivors' playOrder values
+            # gapped (and pageTargets' shared values without
+            # their navPoint anchors): the same contract
+            # violation the fragment strip manufactures. The
+            # pass is contract-gated, so a still-valid NCX
+            # re-runs as a no-op (issue #23's hand-rescue
+            # recipe, one gate).
+            text, n2 = fix_ncx_playorder(text)
+            if n2:
+                counts["fix_ncx_playorder"] = counts.get("fix_ncx_playorder", 0) + n2
+    if census.shell_ok:
+        # The shell repair's playOrder half, UNCONDITIONAL (not
+        # contract-gated): epubcheck 5.3 flagged "the first
+        # playOrder value is not 1" on the post-prune 448..461
+        # run -- the base-free clause reads that satisfied, but
+        # on the shell shape the oracle demands the 1-base.
+        # Re-sequence to 1..K in document order.
+        text, n2 = fix_ncx_playorder(text, force=True)
+        if n2:
+            counts["fix_ncx_playorder"] = counts.get("fix_ncx_playorder", 0) + n2
+    synced = False
+    sync_uid = profile.uid or profile.wired_uid
+    if sync_uid:
+        text, synced = sync_ncx_uid(text, sync_uid)
+        if synced:
+            report.ncx_uid_synced = True
+    if counts or synced or ncx_changed:
+        report.add(counts)
+        report.files_changed += 1
+        return text
+    return None
+
+
+def _rewrite_opf(
+    text: str,
+    name: str,
+    out_name: str,
+    zin: EpubArchive,
+    profile: _RepairProfile,
+    layout: _ReferenceLayout,
+    census: _PackageCensus,
+    ids_by_doc: dict[str, frozenset[str]],
+    report: RepairReport,
+) -> str | None:
+    """Repair package structure, reconcile source edges, then encode output edges."""
+    opf_changed = False
+    # The OPF-hygiene block runs FIRST: the dedupe drops
+    # doomed duplicates before the id renames can spend edits
+    # on them, and the toc= wiring reads the deduped
+    # manifest's NCX count.
+    if census.flags.dedupe_opf_entries:
+        text, dcounts = dedupe_opf_entries(text)
+        if dcounts:
+            report.add(dcounts)
+            opf_changed = True
+    if census.flags.strip_empty_identifiers:
+        text, n = strip_empty_identifiers(text)
+        if n:
+            report.add({"empty_identifiers_stripped": n})
+            opf_changed = True
+    if census.flags.fix_spine_mimes:
+        text, n = fix_spine_mimes(text)
+        if n:
+            report.add({"spine_mimes_normalized": n})
+            opf_changed = True
+    if census.flags.fix_ncx_ref:
+        text, n = fix_spine_toc_ref(text)
+        if n:
+            report.add({"spine_toc_wired": n})
+            opf_changed = True
+    if census.flags.fix_opf_scheme:
+        # First in the branch, with the version gate: the
+        # attribute is EPUB 2 vocabulary on a 3.x package
+        # (issue #45), and every later reader of this text
+        # should see the repaired spelling.
+        text, n = fix_opf_scheme(text)
+        if n:
+            report.add({"opf_scheme_stripped": n})
+            opf_changed = True
+    if census.flags.package_version:
+        # First in the branch: the version declaration is the
+        # package's self-description, and every later reader of
+        # this text should see the repaired spelling.
+        text, n = fix_package_version(text)
+        if n:
+            report.add({"package_version_fixed": n})
+            opf_changed = True
+    if census.flags.prune_dead_spine and census.shell_ok and census.dead_spine_ids:
+        # The shell repair's manifest half (gated on the >= 50%
+        # signature computed above): dead content items and the
+        # spine itemrefs that name them drop together. The NCX
+        # half (navPoint prune + forced playOrder re-sequence)
+        # runs in the NCX branch.
+        href_map = _manifest_href_map(text, profile.directory)
+        text, n = prune_dead_spine_items(text, census.dead_spine_ids)
+        if n:
+            report.add({"dead_spine_items_pruned": n})
+            opf_changed = True
+        # the guide's href edges: a reference to a confirmed-dead
+        # file drops instead of reading OPF-031 + RSC-007
+        gone = {href_map[i] for i in census.dead_spine_ids if i in href_map}
+        if gone:
+            text, n = prune_guide_refs_to(text, profile.directory, gone)
+            if n:
+                report.add({"dead_spine_guide_refs_dropped": n})
+                opf_changed = True
+    if census.flags.unbound_prefix:
+        # First in the branch: the unbound prefix makes the whole
+        # package unparseable, so the parseability scar comes off
+        # before the readers that match against the text.
+        text, n = fix_unbound_prefixes(text)
+        if n:
+            report.add({"unbound_prefixes_bound": n})
+            opf_changed = True
+    if census.flags.fix_ids:
+        text, n = fix_manifest_ids(text)
+        if n:
+            report.add({"fix_manifest_ids": n})
+            opf_changed = True
+    if census.flags.unique_identifier:
+        text, n = fix_unique_identifier_wiring(text)
+        if n:
+            report.add({"unique_identifier_wired": n})
+            opf_changed = True
+    if census.flags.page_map:
+        text, n = strip_page_map(text)
+        if n:
+            report.add({"page_map_stripped": n})
+            opf_changed = True
+    if census.flags.strip_epub3_attrs:
+        text, n = strip_epub3_attributes(text)
+        if n:
+            report.add({"epub3_attrs_stripped": n})
+            opf_changed = True
+    if census.flags.prune_missing:
+        # The manifest prune runs before rewrite_space_renames, so
+        # the hrefs it reads are still in the SOURCE spelling: the
+        # existence set must describe the same layout. `present`
+        # carries the renamed spellings, and every raw-space href
+        # resolved against it reads as missing — the issue #10
+        # collapse (present_src mirrors the content-doc prune
+        # above for exactly this reason).
+        href_map = _manifest_href_map(text, profile.directory)
+        text, n, pruned_ids = prune_missing_manifest_items(
+            text, profile.directory, layout.source
+        )
+        if n:
+            report.add({"manifest_items_pruned": n})
+            opf_changed = True
+        text, n = prune_dangling_edges(text, pruned_ids)
+        if n:
+            report.add({"prune_edges_rewritten": n})
+            opf_changed = True
+        # the guide's href edges (built before the prune erased
+        # the items): a pruned item's reference drops instead of
+        # reading OPF-031 + RSC-007
+        gone = {href_map[i] for i in pruned_ids if i in href_map}
+        if gone:
+            text, n = prune_guide_refs_to(text, profile.directory, gone)
+            if n:
+                report.add({"prune_guide_refs_dropped": n})
+                opf_changed = True
+    if census.flags.declare_missing and census.undeclared:
+        text, n = declare_missing_manifest_items(
+            text, profile.directory, census.undeclared
+        )
+        if n:
+            report.add({"manifest_items_declared": n})
+            opf_changed = True
+    if census.flags.prune_guide_refs:
+        text, n = prune_invalid_guide_refs(text, profile.directory)
+        if n:
+            report.add({"invalid_guide_refs_pruned": n})
+            opf_changed = True
+    if census.flags.item_properties:
+        # EPUB3 vocabulary: `properties` on a manifest item is
+        # illegal below EPUB 3 (the same profile line the
+        # strip-epub3-attrs gate draws), so the census result is
+        # consumed only where it can be declared honestly.
+        if profile.major is not None and profile.major >= 3:
+            text, n = fix_manifest_item_properties(
+                text, profile.directory, census.item_props
+            )
+            if n:
+                report.add({"item_properties_added": n})
+                opf_changed = True
+    if census.flags.strip_stub_docs and census.stub_hrefs:
+        text, n_items, n_refs, stub_ids = strip_stub_manifest(
+            text, profile.directory, census.stub_hrefs
+        )
+        if n_items:
+            report.add(
+                {
+                    "stub_manifest_items_dropped": n_items,
+                    "stub_itemrefs_dropped": n_refs,
+                }
+            )
+            opf_changed = True
+        text, n = prune_dangling_edges(text, stub_ids)
+        if n:
+            report.add({"stub_edges_rewritten": n})
+            opf_changed = True
+        # the guide's href edges: a dropped stub's guide reference
+        # would read OPF-031 + RSC-007 on the pruned book
+        text, n = prune_guide_refs_to(text, profile.directory, set(census.stub_hrefs))
+        if n:
+            report.add({"stub_guide_refs_dropped": n})
+            opf_changed = True
+    if census.flags.fix_media_types:
+
+        def peek(resolved: str) -> bytes | None:
+            # open the RAW archive name: a resolved (normalized)
+            # path silently missed the entry on wild-style books
+            return _peek_member(zin, zin.raw_names.get(resolved, resolved))
+
+        text, n = fix_manifest_media_types(
+            text, profile.directory, peek, layout.image_types
+        )
+        if n:
+            report.add({"media_types_normalized": n})
+            opf_changed = True
+    if census.flags.fix_cover:
+        text, ccounts = fix_cover_meta(text, profile.directory)
+        if ccounts:
+            report.add(ccounts)
+            opf_changed = True
+    if census.flags.comment_double_hyphens:
+        text, n = fix_comment_double_hyphen(text)
+        if n:
+            report.add({"fix_comment_double_hyphen": n})
+            opf_changed = True
+    if layout.renames:
+        text, n = rewrite_space_renames(
+            text,
+            posixpath.dirname(name),
+            posixpath.dirname(out_name),
+            layout.resolved,
+        )
+        if n:
+            report.add({"renamed_refs_rewritten": n})
+            opf_changed = True
+    # The encodes run after the rewrite (issue #49), on the
+    # output-layout spellings with the output directory: see the
+    # NCX branch note.
+    if census.flags.encode_ref_brackets:
+        text, n = encode_bracket_refs(text, posixpath.dirname(out_name), layout.output)
+        if n:
+            report.add({"bracket_refs_encoded": n})
+            opf_changed = True
+    if census.flags.encode_ref_delims:
+        # The manifest href is the primary damaged surface for
+        # this class (issue #26: all 36 body-doc items defeat
+        # their own resolution at the OPF), so the encode runs
+        # here on the same terms as the brackets sibling.
+        text, n = encode_delim_refs(text, posixpath.dirname(out_name), layout.output)
+        if n:
+            report.add({"refs_delim_encoded": n})
+            opf_changed = True
+    if census.flags.url_spaces:
+        text, n = encode_url_spaces(text)
+        if n:
+            report.add({"url_spaces_encoded": n})
+            opf_changed = True
+    if census.flags.strip_anchors:
+        # After the reference rewrite, deliberately: ids_by_doc is
+        # keyed by the RENAMED output spellings, so a guide href in
+        # source spelling would miss its own target's ids and the
+        # strip would silently no-op exactly on the books that
+        # rename. Once the rewrite has run, a guide href resolving
+        # to a renamed doc carries the renamed (ids-keyed)
+        # spelling, like the content and NCX anchor halves (which
+        # run post-rewrite with out_dir).
+        text, n = strip_broken_guide_fragments(text, profile.directory, ids_by_doc)
+        if n:
+            report.add({"guide_fragments_stripped": n})
+            opf_changed = True
+    if opf_changed:
+        report.files_changed += 1
+        return text
+    return None
+
+
 def repair_epub(
     src: Path,
     dst: Path,
@@ -3491,101 +4197,13 @@ def repair_epub(
     with (
         EpubArchive(src, cache_bytes=cache_limit) as zin,
         zipfile.ZipFile(dst, "w") as zout,
+        ExitStack() as resources,
     ):
         zout.comment = zin.comment
         report.entry_count = len(zin.namelist())
-        opf = _locate_opf(zin)
-        uid = None
-        opf_text = None
-        if opf:
-            opf_bytes = zin.read(opf)
-            try:
-                opf_text = zin.read_text(opf, data=opf_bytes)
-            except UnicodeDecodeError:
-                # Read damaged text for the package probes, but skip NCX UID sync.
-                opf_text = zin.read_text(opf, errors="replace", data=opf_bytes)
-                uid = ""
-            else:
-                uid = opf_unique_id(opf_text)
-        # The EPUB2-targeted structural fixes are licensed by the package
-        # version: on an EPUB3 book they strip legal epub:type/aria attributes
-        # and downgrade legal semantic elements (under --all, every EPUB3 book
-        # in a sweep took that damage; reported 2026-09-08). An unknown
-        # version licenses nothing.
-        pkg_major = package_version(opf_text)
-        if pkg_major is None or pkg_major >= 3:
-            flags = replace(flags, strip_epub3_attrs=False, downgrade_epub3=False)
-        if pkg_major is None or pkg_major < 3:
-            # opf:scheme is EPUB 2 vocabulary: on a 2.x package it is legal,
-            # and an unknown version licenses nothing (issue #45).
-            flags = replace(flags, fix_opf_scheme=False)
-        # The wiring repair creates the id->identifier link the NCX uid sync
-        # needs: on a dangling-uid book the source has no resolvable uid, so
-        # `uid` above is None and the default-pass sync would skip, leaving
-        # the NCX-001 that the broken wiring was masking to a second run.
-        # Predict the post-wiring uid by running the SAME pure transformation
-        # the OPF branch applies below -- nothing between here and there
-        # touches the package attribute or the dc:identifier tags, so the
-        # prediction is the branch's result, not a snapshot guess. Skipped
-        # when uid is "" (the non-strict-UTF-8 OPF case: never drive a
-        # mojibake uid into the NCX).
-        wired_uid = None
-        if flags.unique_identifier and uid is None and opf_text is not None:
-            wired_uid = opf_unique_id(fix_unique_identifier_wiring(opf_text)[0])
-        # Content dispatch gate (issue #55): `.xml` sits in CONTENT_SUFFIXES
-        # for the XHTML-with-an-xml-extension shape, but a non-HTML .xml
-        # sidecar (page-map.xml, the iBooks display options) must never
-        # receive the HTML transforms: the default self_close_void rewrote
-        # any sidecar element whose local name matches an HTML void tag
-        # (`<link>keep</link>` -> `<link/>keep`) into broken XML. A .xml
-        # entry is content only when the manifest declares it XHTML or HTML
-        # (either spelling resolves) or -- unmanifested -- its own bytes
-        # carry an `<html` root; META-INF/ entries are never content. The
-        # strip's collection below and the copy loop's dispatch use this
-        # one predicate, so their views can never disagree.
-        xhtml_xml: frozenset[str] = frozenset()
-        if opf and opf_text:
-            xhtml_xml = frozenset(
-                _norm_path(resolved)
-                for resolved, mt in _manifest_media_type_map(
-                    opf_text, posixpath.dirname(opf)
-                ).items()
-                if mt.lower() in ("application/xhtml+xml", "text/html")
-                and resolved.lower().endswith(".xml")
-            )
-
-        def _is_content_doc(nm: str, blob: bytes | None = None) -> bool:
-            low = nm.lower()
-            if low.endswith((".xhtml", ".html", ".htm")):
-                return not nm.upper().startswith("META-INF/")
-            if not low.endswith(".xml") or nm.upper().startswith("META-INF/"):
-                return False
-            if _norm_path(nm) in xhtml_xml:
-                return True
-            return blob is not None and b"<html" in blob[:2048].lower()
-
-        # The content-name map (issue #46): the strip's per-document
-        # verdicts are looked up by archive name, not by a positional
-        # counter -- three earlier `continue` branches (a dropped stub, a
-        # replaced container, a non-UTF-8 skip) never advanced the counter,
-        # so every later content document read a SHIFTED document's verdict
-        # and lost its own numbering. Duplicate names resolve first-wins (CPython's by-NAME reads resolve
-        # the LAST duplicate; first-wins keeps the map deterministic). Only an .xml candidate's head is read
-        # here (the `<html` sniff); full text waits for the strip.
-        doc_index_by_name: dict[str, int] = {}
-        for i in zin.infolist():
-            fn = i.filename
-            if not fn.lower().endswith(CONTENT_SUFFIXES) or fn.upper().startswith(
-                "META-INF/"
-            ):
-                continue
-            blob = None
-            if fn.lower().endswith(".xml"):
-                with zin.open(i) as f:
-                    blob = f.read(2048)
-            if not _is_content_doc(fn, blob):
-                continue
-            doc_index_by_name.setdefault(fn, len(doc_index_by_name))
+        profile = _read_repair_profile(zin, flags)
+        flags = profile.flags
+        content_entries, doc_index_by_name = _index_content_entries(zin, profile)
 
         # Running-header detection and the page-layer decision need the whole book, so
         # collect content text once up front. Only when the lossy strip is requested.
@@ -3629,157 +4247,11 @@ def repair_epub(
                     *css_texts, tags=tuple(EPUB3_DOWNGRADE_TAGS)
                 )
 
-        # The broken-reference context (Phase 12 flags) is a whole-book property,
-        # computed once: the archive's file set for existence checks, and every
-        # content document's id set for fragment checks.
-        present: frozenset[str] = frozenset()
-        ids_by_doc: dict[str, frozenset[str]] = {}
-        opf_dir = posixpath.dirname(opf) if opf else ""
+        layout = _plan_reference_layout(zin, profile)
 
-        # --encode-url-spaces's rename half, decided up front: every
-        # existence check and fragment snapshot below must describe the
-        # archive as the OUTPUT carries it (renamed spellings), while the
-        # source probes still need the raw source names. A book with any non-UTF-8 document refuses its renames
-        # entirely: those entries pass through byte-for-byte with no
-        # chance to rewrite the references pointing at renamed targets.
-        space_renames = space_rename_map(zin.namelist()) if flags.url_spaces else {}
-        image_media_types: dict[str, str] = {}
-        if flags.fix_media_types:
-            if opf_text is not None:
-                image_renames, image_media_types = _plan_placeholder_images(
-                    zin, opf_text, opf_dir, space_renames
-                )
-                space_renames.update(image_renames)
-        if space_renames:
-            for i in zin.infolist():
-                if i.filename.lower().endswith(
-                    (".ncx", ".opf", ".css", ".xpgt", ".svg") + CONTENT_SUFFIXES
-                ):
-                    try:
-                        zin.read_text(i)
-                    except UnicodeDecodeError:
-                        space_renames.clear()
-                        image_media_types.clear()
-                        break
-        # resolved spelling -> new spelling, the lookup shape the rewrite
-        # helpers take
-        space_resolved = (
-            {_norm_path(k): v for k, v in space_renames.items()}
-            if space_renames
-            else {}
-        )
-        # the pre-rename layout, for the passes that read the ORIGINAL
-        # references (the content-doc prune in the id snapshot above, and the
-        # manifest prune, which runs ahead of rewrite_space_renames)
-        present_src: frozenset[str] = frozenset()
-        if (
-            flags.prune_missing
-            or flags.strip_anchors
-            or flags.declare_missing
-            or flags.prune_ncx_targets
-            or flags.encode_ref_brackets
-            or flags.encode_ref_delims
-            or flags.strip_dead_font_faces
-            or flags.prune_dead_spine
-        ):
-            if space_renames:
-                present_src = frozenset(zin.raw_names)
-                present = frozenset(
-                    _norm_path(space_renames.get(n, n)) for n in zin.namelist()
-                )
-            else:
-                present = frozenset(zin.raw_names)
-        # --declare-missing-items: the whole-book reference census (which
-        # present files does the book reference without declaring?), computed
-        # once like the prune's existence set.
-        undeclared: frozenset[str] = frozenset()
-        if flags.declare_missing and opf_text is not None:
-            # The census reads the archive's raw source references (the
-            # declared items it writes are later rewritten by the co-firing
-            # rename half), so the existence set is the pre-rename layout
-            # (issue #49): a raw-space file read absent against the renamed
-            # `present` and its declaration never fired.
-            undeclared = collect_undeclared_resources(
-                zin, opf_text, opf_dir, present_src if space_renames else present
-            )
-        # --prune-dead-spine: the shell signature, computed once like the
-        # prune's existence set. Dead = manifest CONTENT items whose href
-        # file the archive does not carry; the flag only fires at the
-        # audit's shell signature (>= 50% of the content manifest missing),
-        # so a lone missing chapter never crosses it and the spine
-        # non-goal stays in force for ordinary damage (the 2026-11-04
-        # Wandering Inn diagnosis: 738 and 736 of 755/752 items dead).
-        shell_ok = False
-        dead_spine_ids: frozenset[str] = frozenset()
-        if flags.prune_dead_spine and opf_text is not None and present:
-            total_content = 0
-            dead: set[str] = set()
-            for m in _ITEM_TAG_RE.finditer(opf_text):
-                tag = m.group(0)
-                hm = _HREF_ATTR_RE.search(tag)
-                im = _XML_ID_RE.search(tag)
-                if not hm or not im:
-                    continue
-                href = hm.group(2)
-                if not href.lower().endswith((".xhtml", ".html", ".htm")):
-                    continue
-                total_content += 1
-                resolved = _resolve_href(opf_dir, href)
-                if resolved is None or resolved not in present:
-                    if present_src and resolved in present_src:
-                        # The href is spelled in the raw source layout and
-                        # the archive carries that spelling: the space
-                        # rename is this item's repair class, never prune
-                        # material (issue #35, the Flux specimen -- 31 of
-                        # 32 content items read dead on a book whose files
-                        # were all present, renamed). The v0.52.0 lesson,
-                        # census edition: an existence check reads the
-                        # layout its hrefs are written in; this arm was
-                        # reading only the renamed output layout, so a
-                        # co-firing --encode-url-spaces manufactured a fake
-                        # shell signature out of every raw-space href.
-                        continue
-                    variant = _delim_variant_target(opf_dir, href)
-                    if variant is not None and (
-                        variant in present or (present_src and variant in present_src)
-                    ):
-                        # Encoding damage, not a shell (issue #26): the file
-                        # exists under the spelling its href carries once the
-                        # raw #/? delimiters are percent-encoded, so the item
-                        # is the delim encode's repair class, never prune
-                        # material. Without this exclusion the shell
-                        # signature fires on the Elminster shape (36/38
-                        # "missing") and the accepted candidate amputates
-                        # every live document while the counts read it as an
-                        # error win -- the inverse of the #10 collapse, which
-                        # the dangle-count veto cannot see because pruning
-                        # LOWERS the dangle count. The raw-layout set covers
-                        # the co-fired rename case: the href's variant is
-                        # spelled in the SOURCE layout (raw spaces and all),
-                        # and with --encode-url-spaces active the output
-                        # layout renames those entries.
-                        continue
-                    dead.add(im.group(3))
-            if total_content and len(dead) / total_content >= 0.5:
-                shell_ok = True
-                dead_spine_ids = frozenset(dead)
-                # the NCX half coordinates: the navPoint prune drops the
-                # dead navPoints and the playOrders re-sequence to 1..K
-                # (forced -- epubcheck 5.3 demands the 1-base on the
-                # post-prune shape even where the minimal matrix said the
-                # base was free)
-                flags = replace(flags, prune_ncx_targets=True)
-        item_props: dict[str, frozenset[str]] = {}
-        if flags.item_properties:
-            item_props = collect_item_properties(zin)
-
-        # --strip-stub-docs: the whole-book stub identity decision needs the
-        # spine order and every spine doc's visible text, so it runs once up
-        # front (like the runhead detection) and every rewrite below targets
-        # the resolved paths it returns.
-        stub_hrefs: frozenset[str] = frozenset()
-        if flags.strip_stub_docs and opf_text is not None:
-            stub_hrefs = detect_stub_docs(zin, opf_text, opf_dir)
+        census = _collect_package_census(zin, profile, layout)
+        flags = census.flags
+        stub_hrefs = census.stub_hrefs
         # The stub drop's view of the broken-reference existence sets: links
         # into a dropped stub doc must read as ABSENT to the prune and the
         # anchor pass, or the drop manufactures the dangling links the gate
@@ -3792,80 +4264,51 @@ def repair_epub(
         # The subtraction reads the layout each set is written in (issue
         # #49): `present` and the ids_by_doc keys carry the normalized
         # RENAMED spellings, so the stub set is renamed through
-        # space_resolved (normalized source keys) and normalized to match --
+        # layout.resolved (normalized source keys) and normalized to match --
         # a dropped stub under a raw-space name otherwise survives the
         # subtraction and its dangling links read live.
         # a renamed stub: normalized ONCE from its raw target; an unrenamed
         # stub stays identity (no re-decode of an already-normalized name)
         stub_renamed = {
-            _norm_path(space_resolved[n]) if n in space_resolved else n
+            _norm_path(layout.resolved[n]) if n in layout.resolved else n
             for n in stub_hrefs
         }
-        anchor_present = present - stub_renamed
-        # One book-level ctx, built once: the anchor pre-pass and the
-        # archive loop's content branch run THE SAME pipeline on it, so the
-        # id snapshot can never drift from the documents the anchor pass
-        # actually sees (issue #68).
+        anchor_present = layout.output - stub_renamed
+        # Build the content inputs after the source and output layouts settle.
+        # With anchor cleanup, the prepared text supplies both the census and the writer.
         fix_ctx = _ContentFixCtx(
-            pkg_major=pkg_major,
+            pkg_major=profile.major,
             book_css_tags=book_css_tags,
             downgrade_css_tags=downgrade_css_tags,
             runheads=runheads,
             delete_layer=delete_layer,
             internal_numbering=internal_numbering,
             stub_hrefs=stub_hrefs,
-            space_renames=space_renames,
-            rename_inline_css=bool(image_media_types),
-            space_resolved=space_resolved,
-            present=present,
+            space_renames=layout.renames,
+            rename_inline_css=bool(layout.image_types),
+            space_resolved=layout.resolved,
+            present=layout.output,
             anchor_present=anchor_present,
         )
+        prepared = None
+        ids_by_doc: dict[str, frozenset[str]] = {}
         if flags.strip_anchors:
-            for i in zin.infolist():
-                # The suffix gate first: a non-content entry (an image, a
-                # font) is skipped without decompressing it, the same
-                # discipline the doc_index construction uses for its sniff.
-                if not i.filename.lower().endswith(CONTENT_SUFFIXES):
-                    continue
-                raw = zin.read(i)
-                # The same dispatch the copy loop takes: a non-HTML .xml
-                # sidecar never receives the HTML transforms (issue #55),
-                # in the simulation just as in the loop.
-                if not _is_content_doc(i.filename, raw):
-                    continue
-                out_name = space_renames.get(i.filename, i.filename)
-                try:
-                    text_i = zin.read_text(i, data=raw)
-                except UnicodeDecodeError:
-                    # The copy loop passes a non-UTF-8 document through
-                    # byte-for-byte: untransformed, never anchor-stripped.
-                    # Its as-written ids are what the output carries, so
-                    # the snapshot reads them off the same lossy decode the
-                    # byte-for-byte copy represents -- simulating the
-                    # pipeline over replacement-decoded text would describe
-                    # a document the output never becomes.
-                    ids_by_doc[_norm_path(out_name)] = frozenset(
-                        m.group(2)
-                        for m in _ANCHOR_ID_RE.finditer(
-                            zin.read_text(i, errors="replace", data=raw)
-                        )
+            prepared = _PreparedContent(
+                resources.enter_context(
+                    tempfile.SpooledTemporaryFile(
+                        max_size=_PREPARED_CONTENT_MEMORY_BYTES
                     )
-                    continue
-                # The pipeline IS the chain the anchor pass will see: the
-                # id sets are read off the actual post-transform documents,
-                # not a hand-replicated subset of the fixes.
-                t, _, _ = _content_fix_pipeline(
-                    text_i,
-                    flags,
-                    fix_ctx,
-                    doc_index_by_name[i.filename],
-                    posixpath.dirname(i.filename),
-                    posixpath.dirname(out_name),
                 )
-                ids_by_doc[_norm_path(out_name)] = frozenset(
-                    m.group(2) for m in _ANCHOR_ID_RE.finditer(t)
-                )
-            ids_by_doc = {k: v for k, v in ids_by_doc.items() if k not in stub_renamed}
+            )
+            ids_by_doc = _prepare_anchor_documents(
+                zin,
+                content_entries,
+                doc_index_by_name,
+                flags,
+                fix_ctx,
+                prepared,
+                stub_renamed,
+            )
 
         # The mimetype content is an OCF constant, so adding a missing entry and
         # normalizing wrong or whitespace-padded content is deterministic and
@@ -3899,7 +4342,7 @@ def repair_epub(
         # gateway repair: epubcheck stays fatal while the OPF is unfindable,
         # so no other shipped repair can ever be gate-accepted on the book.
         container_bytes: bytes | None = None
-        if flags.fix_container and opf:
+        if flags.fix_container and profile.name:
             cm = None
             if "META-INF/container.xml" in zin.namelist():
                 cm = _ROOTFILE_RE.search(
@@ -3913,11 +4356,11 @@ def repair_epub(
             rootfile_stable = (
                 bool(rootfile)
                 and rootfile in zin.namelist()
-                and (rootfile not in space_renames)
+                and (rootfile not in layout.renames)
             )
             if not rootfile_stable:
                 container_bytes = generate_container(
-                    space_renames.get(opf, opf)
+                    layout.renames.get(profile.name, profile.name)
                 ).encode("utf-8")
         if container_bytes is not None and "META-INF/container.xml" not in (
             zin.namelist()
@@ -3935,7 +4378,8 @@ def repair_epub(
             name = item.filename
             if name == "mimetype":
                 continue
-            if (
+            has_prepared_text = prepared is not None and item in prepared
+            if not has_prepared_text and (
                 flags.strip_watermarks
                 and name.rsplit("/", 1)[-1].lower() in MARKER_NAMES
             ):
@@ -3973,9 +4417,9 @@ def repair_epub(
             # local-header check killed the whole book as unreadable
             # (issue #18, 56 books in the 2026-10-25 structural run).
             out_item = item
-            if name in space_renames:
+            if name in layout.renames:
                 out_item = zipfile.ZipInfo(
-                    space_renames[name], date_time=item.date_time
+                    layout.renames[name], date_time=item.date_time
                 )
                 out_item.external_attr = item.external_attr
                 out_item.compress_type = item.compress_type
@@ -3995,11 +4439,7 @@ def repair_epub(
             # the result is usually well-formed, so the gate cannot see the
             # damage. The entry is copied byte-for-byte and reported for
             # manual repair instead.
-            if (
-                low.endswith(".ncx")
-                or low.endswith(".opf")
-                or _is_content_doc(name, data)
-            ):
+            if low.endswith(".ncx") or low.endswith(".opf") or item in content_entries:
                 try:
                     text = zin.read_text(item, data=data)
                 except UnicodeDecodeError:
@@ -4008,121 +4448,18 @@ def repair_epub(
                     continue
 
             if low.endswith(".ncx"):
-                ncx_changed = False
-                if flags.strip_stub_docs and stub_hrefs:
-                    text, n = strip_ncx_stub_navpoints(
-                        text, posixpath.dirname(name), stub_hrefs
-                    )
-                    if n:
-                        report.add({"stub_navpoints_dropped": n})
-                        # the write-back gate below is per-transform counts;
-                        # a navPoint-only edit must still be written
-                        ncx_changed = True
-                text, counts = apply_transforms(text, XML_TRANSFORMS)
-                if flags.comment_double_hyphens:
-                    text, n = fix_comment_double_hyphen(text)
-                    if n:
-                        counts["fix_comment_double_hyphen"] = n
-                if flags.fix_ids:
-                    text, n = fix_ncx_ids(text)
-                    if n:
-                        counts["fix_ncx_ids"] = n
-                if flags.id_colons:
-                    text, n = fix_ncx_src_fragments(text)
-                    if n:
-                        counts["fix_ncx_src_fragments"] = n
-                if flags.page_map:
-                    text, n = fix_pagelist_class(text)
-                    if n:
-                        counts["pagelist_class_added"] = n
-                if space_renames:
-                    text, n = rewrite_space_renames(
-                        text,
-                        posixpath.dirname(name),
-                        posixpath.dirname(out_item.filename),
-                        space_resolved,
-                    )
-                    if n:
-                        counts["renamed_refs_rewritten"] = n
-                # The encodes run after the rewrite (issue #49): their
-                # existence checks read `present` (the renamed layout), so
-                # the references they judge must already be written in that
-                # layout, and their lookups must resolve against the output
-                # directory spelling.
-                if flags.encode_ref_brackets:
-                    text, n = encode_bracket_refs(
-                        text, posixpath.dirname(out_item.filename), present
-                    )
-                    if n:
-                        counts["bracket_refs_encoded"] = n
-                if flags.encode_ref_delims:
-                    text, n = encode_delim_refs(
-                        text, posixpath.dirname(out_item.filename), present
-                    )
-                    if n:
-                        counts["refs_delim_encoded"] = n
-                if flags.url_spaces:
-                    text, n = encode_url_spaces(text)
-                    if n:
-                        counts["url_spaces_encoded"] = n
-                if flags.strip_anchors:
-                    text, n = strip_ncx_broken_fragments(
-                        text, posixpath.dirname(out_item.filename), ids_by_doc
-                    )
-                    if n:
-                        counts["ncx_fragments_stripped"] = n
-                        # The always-on playOrder pass ran above, on the
-                        # pre-strip navTargets: fragments that collapsed onto
-                        # their document now make distinct-target values share
-                        # a target, which is exactly the contract violation.
-                        # Re-sequence on the final navMap; the fix is
-                        # contract-gated, so a still-valid NCX re-runs as a
-                        # no-op (issue #21: Troubled Man, Fools Crow).
-                        text, n2 = fix_ncx_playorder(text)
-                        if n2:
-                            counts["fix_ncx_playorder"] = (
-                                counts.get("fix_ncx_playorder", 0) + n2
-                            )
-                if flags.prune_ncx_targets:
-                    text, n = strip_ncx_dangling_targets(
-                        text, posixpath.dirname(out_item.filename), present
-                    )
-                    if n:
-                        counts["ncx_dangling_targets_pruned"] = n
-                        # The prune leaves the survivors' playOrder values
-                        # gapped (and pageTargets' shared values without
-                        # their navPoint anchors): the same contract
-                        # violation the fragment strip manufactures. The
-                        # pass is contract-gated, so a still-valid NCX
-                        # re-runs as a no-op (issue #23's hand-rescue
-                        # recipe, one gate).
-                        text, n2 = fix_ncx_playorder(text)
-                        if n2:
-                            counts["fix_ncx_playorder"] = (
-                                counts.get("fix_ncx_playorder", 0) + n2
-                            )
-                if shell_ok:
-                    # The shell repair's playOrder half, UNCONDITIONAL (not
-                    # contract-gated): epubcheck 5.3 flagged "the first
-                    # playOrder value is not 1" on the post-prune 448..461
-                    # run -- the base-free clause reads that satisfied, but
-                    # on the shell shape the oracle demands the 1-base.
-                    # Re-sequence to 1..K in document order.
-                    text, n2 = fix_ncx_playorder(text, force=True)
-                    if n2:
-                        counts["fix_ncx_playorder"] = (
-                            counts.get("fix_ncx_playorder", 0) + n2
-                        )
-                synced = False
-                sync_uid = uid if uid else wired_uid
-                if sync_uid:
-                    text, synced = sync_ncx_uid(text, sync_uid)
-                    if synced:
-                        report.ncx_uid_synced = True
-                if counts or synced or ncx_changed:
-                    report.add(counts)
-                    report.files_changed += 1
-                    data = text.encode("utf-8")
+                changed = _rewrite_ncx(
+                    text,
+                    name,
+                    out_item.filename,
+                    profile,
+                    layout,
+                    census,
+                    ids_by_doc,
+                    report,
+                )
+                if changed is not None:
+                    data = changed.encode("utf-8")
             elif low.endswith(".opf") and (
                 flags.fix_opf_scheme
                 or flags.fix_ids
@@ -4149,253 +4486,33 @@ def repair_epub(
                 or flags.strip_empty_identifiers
                 or flags.fix_spine_mimes
             ):
-                opf_changed = False
-                # The OPF-hygiene block runs FIRST: the dedupe drops
-                # doomed duplicates before the id renames can spend edits
-                # on them, and the toc= wiring reads the deduped
-                # manifest's NCX count.
-                if flags.dedupe_opf_entries:
-                    text, dcounts = dedupe_opf_entries(text)
-                    if dcounts:
-                        report.add(dcounts)
-                        opf_changed = True
-                if flags.strip_empty_identifiers:
-                    text, n = strip_empty_identifiers(text)
-                    if n:
-                        report.add({"empty_identifiers_stripped": n})
-                        opf_changed = True
-                if flags.fix_spine_mimes:
-                    text, n = fix_spine_mimes(text)
-                    if n:
-                        report.add({"spine_mimes_normalized": n})
-                        opf_changed = True
-                if flags.fix_ncx_ref:
-                    text, n = fix_spine_toc_ref(text)
-                    if n:
-                        report.add({"spine_toc_wired": n})
-                        opf_changed = True
-                if flags.fix_opf_scheme:
-                    # First in the branch, with the version gate: the
-                    # attribute is EPUB 2 vocabulary on a 3.x package
-                    # (issue #45), and every later reader of this text
-                    # should see the repaired spelling.
-                    text, n = fix_opf_scheme(text)
-                    if n:
-                        report.add({"opf_scheme_stripped": n})
-                        opf_changed = True
-                if flags.package_version:
-                    # First in the branch: the version declaration is the
-                    # package's self-description, and every later reader of
-                    # this text should see the repaired spelling.
-                    text, n = fix_package_version(text)
-                    if n:
-                        report.add({"package_version_fixed": n})
-                        opf_changed = True
-                if flags.prune_dead_spine and shell_ok and dead_spine_ids:
-                    # The shell repair's manifest half (gated on the >= 50%
-                    # signature computed above): dead content items and the
-                    # spine itemrefs that name them drop together. The NCX
-                    # half (navPoint prune + forced playOrder re-sequence)
-                    # runs in the NCX branch.
-                    href_map = _manifest_href_map(text, opf_dir)
-                    text, n = prune_dead_spine_items(text, dead_spine_ids)
-                    if n:
-                        report.add({"dead_spine_items_pruned": n})
-                        opf_changed = True
-                    # the guide's href edges: a reference to a confirmed-dead
-                    # file drops instead of reading OPF-031 + RSC-007
-                    gone = {href_map[i] for i in dead_spine_ids if i in href_map}
-                    if gone:
-                        text, n = prune_guide_refs_to(text, opf_dir, gone)
-                        if n:
-                            report.add({"dead_spine_guide_refs_dropped": n})
-                            opf_changed = True
-                if flags.unbound_prefix:
-                    # First in the branch: the unbound prefix makes the whole
-                    # package unparseable, so the parseability scar comes off
-                    # before the readers that match against the text.
-                    text, n = fix_unbound_prefixes(text)
-                    if n:
-                        report.add({"unbound_prefixes_bound": n})
-                        opf_changed = True
-                if flags.fix_ids:
-                    text, n = fix_manifest_ids(text)
-                    if n:
-                        report.add({"fix_manifest_ids": n})
-                        opf_changed = True
-                if flags.unique_identifier:
-                    text, n = fix_unique_identifier_wiring(text)
-                    if n:
-                        report.add({"unique_identifier_wired": n})
-                        opf_changed = True
-                if flags.page_map:
-                    text, n = strip_page_map(text)
-                    if n:
-                        report.add({"page_map_stripped": n})
-                        opf_changed = True
-                if flags.strip_epub3_attrs:
-                    text, n = strip_epub3_attributes(text)
-                    if n:
-                        report.add({"epub3_attrs_stripped": n})
-                        opf_changed = True
-                if flags.prune_missing:
-                    # The manifest prune runs before rewrite_space_renames, so
-                    # the hrefs it reads are still in the SOURCE spelling: the
-                    # existence set must describe the same layout. `present`
-                    # carries the renamed spellings, and every raw-space href
-                    # resolved against it reads as missing — the issue #10
-                    # collapse (present_src mirrors the content-doc prune
-                    # above for exactly this reason).
-                    href_map = _manifest_href_map(text, opf_dir)
-                    text, n, pruned_ids = prune_missing_manifest_items(
-                        text, opf_dir, present_src if space_renames else present
-                    )
-                    if n:
-                        report.add({"manifest_items_pruned": n})
-                        opf_changed = True
-                    text, n = prune_dangling_edges(text, pruned_ids)
-                    if n:
-                        report.add({"prune_edges_rewritten": n})
-                        opf_changed = True
-                    # the guide's href edges (built before the prune erased
-                    # the items): a pruned item's reference drops instead of
-                    # reading OPF-031 + RSC-007
-                    gone = {href_map[i] for i in pruned_ids if i in href_map}
-                    if gone:
-                        text, n = prune_guide_refs_to(text, opf_dir, gone)
-                        if n:
-                            report.add({"prune_guide_refs_dropped": n})
-                            opf_changed = True
-                if flags.declare_missing and undeclared:
-                    text, n = declare_missing_manifest_items(text, opf_dir, undeclared)
-                    if n:
-                        report.add({"manifest_items_declared": n})
-                        opf_changed = True
-                if flags.prune_guide_refs:
-                    text, n = prune_invalid_guide_refs(text, opf_dir)
-                    if n:
-                        report.add({"invalid_guide_refs_pruned": n})
-                        opf_changed = True
-                if flags.item_properties:
-                    # EPUB3 vocabulary: `properties` on a manifest item is
-                    # illegal below EPUB 3 (the same profile line the
-                    # strip-epub3-attrs gate draws), so the census result is
-                    # consumed only where it can be declared honestly.
-                    if pkg_major is not None and pkg_major >= 3:
-                        text, n = fix_manifest_item_properties(
-                            text, opf_dir, item_props
-                        )
-                        if n:
-                            report.add({"item_properties_added": n})
-                            opf_changed = True
-                if flags.strip_stub_docs and stub_hrefs:
-                    text, n_items, n_refs, stub_ids = strip_stub_manifest(
-                        text, opf_dir, stub_hrefs
-                    )
-                    if n_items:
-                        report.add(
-                            {
-                                "stub_manifest_items_dropped": n_items,
-                                "stub_itemrefs_dropped": n_refs,
-                            }
-                        )
-                        opf_changed = True
-                    text, n = prune_dangling_edges(text, stub_ids)
-                    if n:
-                        report.add({"stub_edges_rewritten": n})
-                        opf_changed = True
-                    # the guide's href edges: a dropped stub's guide reference
-                    # would read OPF-031 + RSC-007 on the pruned book
-                    text, n = prune_guide_refs_to(text, opf_dir, set(stub_hrefs))
-                    if n:
-                        report.add({"stub_guide_refs_dropped": n})
-                        opf_changed = True
-                if flags.fix_media_types:
-
-                    def peek(resolved: str) -> bytes | None:
-                        # open the RAW archive name: a resolved (normalized)
-                        # path silently missed the entry on wild-style books
-                        return _peek_member(zin, zin.raw_names.get(resolved, resolved))
-
-                    text, n = fix_manifest_media_types(
-                        text, opf_dir, peek, image_media_types
-                    )
-                    if n:
-                        report.add({"media_types_normalized": n})
-                        opf_changed = True
-                if flags.fix_cover:
-                    text, ccounts = fix_cover_meta(text, opf_dir)
-                    if ccounts:
-                        report.add(ccounts)
-                        opf_changed = True
-                if flags.comment_double_hyphens:
-                    text, n = fix_comment_double_hyphen(text)
-                    if n:
-                        report.add({"fix_comment_double_hyphen": n})
-                        opf_changed = True
-                if space_renames:
-                    text, n = rewrite_space_renames(
-                        text,
-                        posixpath.dirname(name),
-                        posixpath.dirname(out_item.filename),
-                        space_resolved,
-                    )
-                    if n:
-                        report.add({"renamed_refs_rewritten": n})
-                        opf_changed = True
-                # The encodes run after the rewrite (issue #49), on the
-                # output-layout spellings with the output directory: see the
-                # NCX branch note.
-                if flags.encode_ref_brackets:
-                    text, n = encode_bracket_refs(
-                        text, posixpath.dirname(out_item.filename), present
-                    )
-                    if n:
-                        report.add({"bracket_refs_encoded": n})
-                        opf_changed = True
-                if flags.encode_ref_delims:
-                    # The manifest href is the primary damaged surface for
-                    # this class (issue #26: all 36 body-doc items defeat
-                    # their own resolution at the OPF), so the encode runs
-                    # here on the same terms as the brackets sibling.
-                    text, n = encode_delim_refs(
-                        text, posixpath.dirname(out_item.filename), present
-                    )
-                    if n:
-                        report.add({"refs_delim_encoded": n})
-                        opf_changed = True
-                if flags.url_spaces:
-                    text, n = encode_url_spaces(text)
-                    if n:
-                        report.add({"url_spaces_encoded": n})
-                        opf_changed = True
-                if flags.strip_anchors:
-                    # After the reference rewrite, deliberately: ids_by_doc is
-                    # keyed by the RENAMED output spellings, so a guide href in
-                    # source spelling would miss its own target's ids and the
-                    # strip would silently no-op exactly on the books that
-                    # rename. Once the rewrite has run, a guide href resolving
-                    # to a renamed doc carries the renamed (ids-keyed)
-                    # spelling, like the content and NCX anchor halves (which
-                    # run post-rewrite with out_dir).
-                    text, n = strip_broken_guide_fragments(text, opf_dir, ids_by_doc)
-                    if n:
-                        report.add({"guide_fragments_stripped": n})
-                        opf_changed = True
-                if opf_changed:
-                    report.files_changed += 1
-                    data = text.encode("utf-8")
-            elif _is_content_doc(name, data):
+                changed = _rewrite_opf(
+                    text,
+                    name,
+                    out_item.filename,
+                    zin,
+                    profile,
+                    layout,
+                    census,
+                    ids_by_doc,
+                    report,
+                )
+                if changed is not None:
+                    data = changed.encode("utf-8")
+            elif item in content_entries:
                 # the strip's book-level lists are keyed by archive name, so
                 # the lookup is exact however many entries the loop skipped
-                text, counts, refused = _content_fix_pipeline(
-                    text,
-                    flags,
-                    fix_ctx,
-                    doc_index_by_name[name],
-                    posixpath.dirname(name),
-                    posixpath.dirname(out_item.filename),
-                )
+                if prepared is not None:
+                    text, counts, refused = prepared.take(item)
+                else:
+                    text, counts, refused = _content_fix_pipeline(
+                        text,
+                        flags,
+                        fix_ctx,
+                        doc_index_by_name[name],
+                        posixpath.dirname(name),
+                        posixpath.dirname(out_item.filename),
+                    )
                 if refused:
                     report.watermark_refusals += refused
                 # The anchor pass runs last: its id snapshot describes the
@@ -4417,7 +4534,7 @@ def repair_epub(
                     data = text.encode("utf-8")
             elif low.endswith(".svg") and (
                 flags.svg_dup_ids
-                or space_renames
+                or layout.renames
                 or flags.encode_ref_brackets
                 or flags.encode_ref_delims
                 or flags.prune_missing
@@ -4444,13 +4561,13 @@ def repair_epub(
                     svg_text, n = fix_svg_dup_ids(svg_text)
                     if n:
                         report.add({"fix_svg_dup_ids": n})
-                if space_renames:
+                if layout.renames:
                     svg_text, n = rewrite_space_renames(
                         svg_text,
                         posixpath.dirname(name),
                         posixpath.dirname(out_item.filename),
-                        space_resolved,
-                        inline_css=bool(image_media_types),
+                        layout.resolved,
+                        inline_css=bool(layout.image_types),
                     )
                     if n:
                         report.add({"renamed_refs_rewritten": n})
@@ -4459,19 +4576,19 @@ def repair_epub(
                 # renamed layout
                 if flags.encode_ref_brackets:
                     svg_text, n = encode_bracket_refs(
-                        svg_text, posixpath.dirname(out_item.filename), present
+                        svg_text, posixpath.dirname(out_item.filename), layout.output
                     )
                     if n:
                         report.add({"bracket_refs_encoded": n})
                 if flags.encode_ref_delims:
                     svg_text, n = encode_delim_refs(
-                        svg_text, posixpath.dirname(out_item.filename), present
+                        svg_text, posixpath.dirname(out_item.filename), layout.output
                     )
                     if n:
                         report.add({"refs_delim_encoded": n})
                 if flags.prune_missing:
                     svg_text, n = strip_missing_media_refs(
-                        svg_text, posixpath.dirname(out_item.filename), present
+                        svg_text, posixpath.dirname(out_item.filename), layout.output
                     )
                     if n:
                         report.add({"missing_media_refs_stripped": n})
@@ -4479,7 +4596,7 @@ def repair_epub(
                     report.files_changed += 1
                     data = svg_text.encode("utf-8")
             elif low.endswith((".css", ".xpgt")) and (
-                space_renames
+                layout.renames
                 or flags.encode_ref_brackets
                 or flags.encode_ref_delims
                 or (flags.strip_dead_font_faces and low.endswith(".css"))
@@ -4511,17 +4628,17 @@ def repair_epub(
                     text, n = strip_dead_font_faces(
                         text,
                         posixpath.dirname(name),
-                        present_src if space_renames else present,
+                        layout.source,
                     )
                     if n:
                         report.add({"dead_font_faces_stripped": n})
                         report.files_changed += 1
-                if space_renames:
+                if layout.renames:
                     text, n = rewrite_space_renames_css(
                         text,
                         posixpath.dirname(name),
                         posixpath.dirname(out_item.filename),
-                        space_resolved,
+                        layout.resolved,
                     )
                     if n:
                         report.add({"renamed_refs_rewritten": n})
@@ -4530,14 +4647,14 @@ def repair_epub(
                 # NCX branch note.
                 if flags.encode_ref_brackets:
                     text, n = encode_bracket_refs_css(
-                        text, posixpath.dirname(out_item.filename), present
+                        text, posixpath.dirname(out_item.filename), layout.output
                     )
                     if n:
                         report.add({"bracket_refs_encoded": n})
                         report.files_changed += 1
                 if flags.encode_ref_delims:
                     text, n = encode_delim_refs_css(
-                        text, posixpath.dirname(out_item.filename), present
+                        text, posixpath.dirname(out_item.filename), layout.output
                     )
                     if n:
                         report.add({"refs_delim_encoded": n})

@@ -757,13 +757,11 @@ clean non-UTF-8 file cannot be silently mangled. A document that is not valid UT
 at all (windows-1252, UTF-16) is never decoded-with-replacement and re-encoded: it is
 copied byte-for-byte, counted in the report (`non_utf8_docs_skipped`), and left for
 manual repair. The anchor pass (`--strip-broken-anchors`) runs after every other
-content fix, against an id snapshot read off the same single-sourced pipeline the
-copy loop runs, so the snapshot cannot drift from the documents the anchor pass
-actually sees (issue #68; a non-HTML `.xml` sidecar is excluded from the chain's
-dispatch exactly as the copy loop excludes it). Two classes are snapshot as
-written, by the copy loop's own contract: a document that is not valid UTF-8 (it
-is copied byte-for-byte, so its as-written ids are what the output carries), and
-the entries the suffix gate skips before any read.
+content fix. It indexes IDs from prepared content and uses that same text in the
+archive writer. The content census and the writer share one member classification,
+which excludes non-HTML `.xml` sidecars. The census reads the IDs of non-UTF-8 content
+from its original bytes using a replacement decode. The writer copies those bytes
+exactly as stored.
 A `RepairReport` records per-transform counts and whether the NCX uid was synced.
 
 Every `zout.writestr` in the copy loop is handed a private `ZipInfo` (`copy.copy` of

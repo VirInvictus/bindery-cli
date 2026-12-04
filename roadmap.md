@@ -35,6 +35,7 @@ The plugin vendors the core and never gates (the epubcheck latency ruling).
 | The issue sweep | v1.2.11-v1.2.14 | the six-issue correctness campaign: audit battery, known-limitation transforms, foreign content, rename composition |
 | 1.3 | v1.3.0 | the intake-pipeline batch: the `imagescan` page-scan analyzer, honest phase1 apply decisions (apply vs apply_lossy), and the `--fix-opf-scheme` EPUB 3 identifier repair |
 | The 2026-12-01 issue sweep | v1.3.1-v1.6.0 | seventeen issues triaged in seven batches: the audit loader's extensionless-spine and extensionless-cache fixes, the rename rewrite's ampersand escaping, the fast-sweep fold (`bindery fast-sweep`), the one-styling-surface `_ui` adapter with `--theme`, the watermark single-scan, the OPF-hygiene four, the media reference graph, the advisory `a11y` analyzer, `--diff`, and the 2.0-C readiness ports (`bindery.upgrade`) |
+| Core architecture program | v1.7.1-v1.7.5 | Shared report and fixture builders, plugin validation, the `RepairSpec` registry, CLI and audit module boundaries, bounded source archive caching, and ordered repair stages that reuse the prepared content |
 
 No open defects: the four documented known limitations (#39 to #42) were all
 fixed by the 2026-11-30 issue sweep (v1.2.10 and v1.2.12), and their
@@ -43,12 +44,6 @@ fixes.
 
 ## Open work
 
-- **Core architecture program** (proposed 2026-12-01 from issue #69): the
-  in-memory `EpubArchive` buffer, a single-source `RepairSpec` registry, the
-  staged `repair_epub` pipeline, the `audit`/`cli` decomposition, the plugin
-  validation dedup, and shared test factories, as one dedicated multi-release
-  program. Every vendored module is pinned byte-identical to the plugin, so each
-  slice ships alone with its drift tests. Not part of a routine issue sweep.
 - **The 2.0 program: the library updater** (planned 2026-11-20; the plan is the next
   section). Status: 2.0-A is partly done. epubcheck 5.4.0 is the default oracle and
   its baseline re-run is complete. Remaining in 2.0-A: the version census as a

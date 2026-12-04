@@ -9,6 +9,7 @@ from pathlib import Path
 from unittest.mock import patch
 from xml.etree import ElementTree as ET
 
+from bindery import epub
 from bindery._archive import EpubArchive
 from bindery.epub import (
     RepairFlags,
@@ -92,6 +93,28 @@ def build(path: Path) -> None:
 
 
 class TestArchiveReuse(unittest.TestCase):
+    def test_anchor_census_and_writer_share_the_same_transform_result(self):
+        with tempfile.TemporaryDirectory() as temp:
+            src, dst = Path(temp) / "src.epub", Path(temp) / "dst.epub"
+            chapter = '<html><body><p id="live"><a href="#gone">keep</a><img src="cover.jpg" /></p></body></html>'
+            write_zip(src, [("chapter.xhtml", chapter), ("cover.jpg", b"image")])
+            with (
+                patch.object(epub, "_PREPARED_CONTENT_MEMORY_BYTES", 1),
+                patch.object(
+                    epub, "_content_fix_pipeline", wraps=epub._content_fix_pipeline
+                ) as transform,
+            ):
+                report = repair_epub(
+                    src, dst, RepairFlags(strip_anchors=True, img_alt=True)
+                )
+            self.assertEqual(transform.call_count, 1)
+            self.assertEqual(report.fixes.get("img_alt_added"), 1)
+            with zipfile.ZipFile(dst) as archive:
+                output = archive.read("chapter.xhtml")
+            self.assertNotIn(b'href="#gone"', output)
+            self.assertIn(b"keep", output)
+            self.assertIn(b'alt=""', output)
+
     def test_budget_evicts_text_and_binary_members_are_not_retained(self):
         with tempfile.TemporaryDirectory() as temp:
             src = Path(temp) / "src.epub"

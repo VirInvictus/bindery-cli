@@ -152,10 +152,10 @@ The rules that bite. Each states the rule and the one reason behind it.
 - **OPF and NCX passes run in a fixed order, and later passes read the text as it
   stands.** The manifest prune derives its spine protection from the text it prunes,
   never from a snapshot taken before `fix_manifest_ids` renames ids ahead of it. The
-  anchor pass runs last, against an id snapshot read off `_content_fix_pipeline`,
-  the one content-doc chain both the anchor pre-pass and the copy loop run (issue
-  #68: a hand-replicated subset drifted from the real chain five transforms later).
-  A new content-doc fix joins the pipeline once, never a second list.
+  anchor pass runs last. `_prepare_anchor_documents` indexes IDs from the
+  actual `_content_fix_pipeline` output, then the archive copy consumes that
+  same text. Prepared text spills to temporary storage beyond 4 MiB. Every
+  new pre-anchor content fix joins the pipeline once.
   `fix_ncx_playorder` is contract-gated and re-runs after any NCX structural change
   (the fragment strip, the dangling-target prune, the dead-spine prune). It compares
   values with quotes stripped, because regex groups carry the quote characters.

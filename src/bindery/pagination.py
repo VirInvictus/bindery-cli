@@ -49,6 +49,8 @@ import html as _html
 import re
 from collections import Counter
 
+from .transforms import collapse_fragment_text as _visible
+
 PROSE_MIN = 120  # a neighbour this long counts as a real prose paragraph
 RUNHEAD_MIN_REPEAT = 8  # a short block repeated this often is a running header
 RUNHEAD_MAX_LEN = 60  # running headers are short
@@ -59,8 +61,6 @@ RUNHEAD_MAX_LEN = 60  # running headers are short
 # forward to the NEXT paragraph's close tag, welding both into one "paragraph"
 # whose text could read as a page number and strip real markup with it (issue #31).
 _P_RE = re.compile(r"<p\b[^>]*?(?<!/)>.*?</p>", re.IGNORECASE | re.DOTALL)
-_TAG_RE = re.compile(r"<[^>]+>")
-_WS_RE = re.compile(r"\s+")
 _INT_RE = re.compile(r"\d{1,4}\Z")
 # A strict roman-numeral grammar, not a character set. The old [ivxlcdm]{2,7} also
 # matched ordinary English words built from those letters (mid, dim, mix, lid,
@@ -121,11 +121,6 @@ def number_value(text: str) -> int | None:
         v = roman_value(text)
         return v if v is not None and v < ROMAN_MAX else None
     return None
-
-
-def _visible(inner_html: str) -> str:
-    """The collapsed, entity-decoded visible text of a fragment."""
-    return _WS_RE.sub(" ", _html.unescape(_TAG_RE.sub(" ", inner_html))).strip()
 
 
 def _char_norm(s: str) -> str:

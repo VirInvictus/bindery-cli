@@ -17,6 +17,7 @@ from __future__ import annotations
 import re
 from collections.abc import Callable, Iterable
 from functools import wraps
+from html import unescape
 from html.entities import html5, name2codepoint
 
 Transform = Callable[[str], tuple[str, int]]
@@ -73,6 +74,35 @@ _PROTECTED_RE = re.compile(
     r"(/\*<!\[CDATA\[\*/.*?/\*\]\]>\*/|<!\[CDATA\[.*?\]\]>|<!--.*?-->)",
     re.DOTALL,
 )
+
+
+_SCRIPT_STYLE_RE = re.compile(r"<(script|style)\b.*?</\1>", re.IGNORECASE | re.DOTALL)
+_VISIBLE_TAG_RE = re.compile(r"<[^>]+>")
+_VISIBLE_WS_RE = re.compile(r"\s+")
+_BODY_SPAN_RE = re.compile(r"<body\b[^>]*>(.*)</body>", re.IGNORECASE | re.DOTALL)
+_IMAGE_TAG_RE = re.compile(r"<(?:img|image)\b", re.IGNORECASE)
+
+
+def collapse_fragment_text(markup: str) -> str:
+    """Strip tags with word boundaries and collapse decoded whitespace."""
+    return _VISIBLE_WS_RE.sub(" ", unescape(_VISIBLE_TAG_RE.sub(" ", markup))).strip()
+
+
+def without_script_or_style(markup: str) -> str:
+    return _SCRIPT_STYLE_RE.sub(" ", markup)
+
+
+def visible_text(markup: str) -> str:
+    return collapse_fragment_text(without_script_or_style(markup))
+
+
+def body_visible_text(markup: str) -> str:
+    body = _BODY_SPAN_RE.search(markup)
+    return visible_text(body[1] if body else markup)
+
+
+def has_image_element(markup: str) -> bool:
+    return bool(_IMAGE_TAG_RE.search(markup))
 
 
 def outside_protected_map(s: str, fn: Transform) -> tuple[str, int]:
