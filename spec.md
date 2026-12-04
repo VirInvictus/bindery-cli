@@ -862,7 +862,7 @@ default oracle and its config path. `bindery config --oracle {epubcheck,epubveri
 atomically saves `[repair] oracle` to `$XDG_CONFIG_HOME/bindery/config.ini`
 when `XDG_CONFIG_HOME` is absolute, or `~/.config/bindery/config.ini` otherwise.
 It exits 0 on success or 1 for a config error. The same `--oracle` option on
-`repair`, `library`, `run phase1`, and `run phase3` overrides the saved value
+`repair`, `library`, `observe`, `run phase1`, and `run phase3` overrides the saved value
 for that invocation. `--no-validate` bypasses oracle selection and validation.
 
 Each validated run uses a single engine for candidate selection and for both
@@ -874,6 +874,10 @@ additive `oracle: "epubveri"` field. The default epubcheck payloads keep their
 existing shape.
 
 epubveri is an external executable looked up via `EPUBVERI_BIN` or `PATH`.
+The repair gate, observe, fast-sweep comparison, and doctor share a minimum
+version of 0.55.0. The version probe accepts build metadata and treats
+prereleases of the minimum version as below the floor. An older install is
+reported by doctor and refused at setup when selected for validation.
 The gate runs it with `-i PATH --format json` and takes fatal, error, and
 warning counts from a completed per-input summary in the Veripublica JSON
 format. The tool, convention, input path, completion status, and exit status
@@ -1198,55 +1202,40 @@ for tagging-setup failure, and 3 when findings coexist with a failed `--json` or
 ## Observe subcommand (read-only census)
 
 `bindery observe PATH [--output FILE] [--against FILE] [--workers N] [--limit N]
-[--no-preview]` validates every EPUB under a tree in one warm-JVM pass and
-writes one self-describing `.observe` artifact. It is the whole-library
-answering of "where are we at": the census measures every book (clean ones
-included) for epubcheck counts AND error codes together, tabulates the result
-(library totals, a severity histogram with error-mass and per-count buckets,
-the error-code profile as messages, occurrences, and distinct books, the worst offenders),
-and records per-book census rows so any later question can be answered from
-the artifact without re-validating.
+[--no-preview] [--oracle {epubcheck,epubveri}]` checks every EPUB under a tree.
+The saved repair oracle is the default, and the explicit flag overrides it for
+both the census and the optional dry-run preview with the default repair flags.
+The preview uses the library runner and reports per-candidate counts, status,
+and fixes. It writes no EPUBs. The walks skip `.caltrash`.
 
-The census harness embeds its Java like the FastDaemon does (JEP 330, no
-javac, in-memory compile) and always answers for every input path: a book the
-JVM cannot read arrives as the `-1,-1,-1` sentinel record rather than being
-dropped, and a run that comes back short of the input count refuses to write
-a partial census (exit 2). Counting matches the subprocess oracle by
-construction: the harness reads the JSON document `generate()` serializes
-(Jackson, already on the epubcheck classpath; the legacy whole-document
-code scan stays as the fallback), the same document the gate is calibrated
-on, and aggregates each message ID's entry count and `locations` length. The
-harness also pins epubcheck's per-message serialization cap off, so a book
-with thousands of repeated findings is counted in full rather than truncated.
+The epubcheck census uses a parallel warm JVM (JEP 330, no javac). It measures
+the aggregated messages and their locations from the same JSON as the
+epubcheck gate. It disables the per-message serialization cap and preserves the
+sentinel row for an unreadable book. The epubveri census uses each book's
+completed gate report and counts one occurrence per finding item. It checks
+the fatal, error, and warning items against the report's summary. `--workers N`
+governs the epubveri census and the preview's candidate pass. An incomplete
+census is refused.
 
-The optional repair preview (default on; `--no-preview` skips) composes the
-shipped library runner in-process (`run phase1`'s pattern): a dry-run sweep
-over the default flag set, recording per-candidate status, before/after
-counts, and the fix breakdown. The preview measures what `--apply` would
-write; it never writes. The preview uses epubcheck to match the census.
-`--workers N` governs the preview's sweep pass; the
-census is parallel inside its own JVM.
+The artifact uses `schema: bindery-observe-v2` and records the selected
+`oracle`, the version under `tool`, the engine's counting scales, library
+aggregates, and a row for every book. Output defaults to
+`observe-<timestamp>.observe` in the current directory. The writer refuses
+output inside the scanned root.
 
-The artifact is versioned (`schema: bindery-observe-v2`) and strictly
-read-only: the only file the verb writes is the artifact itself, and the
-writer refuses to land it inside the scanned root (the keep-root-clean
-rule; the default output is `observe-<timestamp>.observe` in the current
-directory). The two counting scales are stated in the artifact's `counting`
-block: `codes.messages` and the per-book rows' `codes` lists
-count AGGREGATED epubcheck JSON message entries (one per distinct defect
-text; the scale the repair gate measures), while `codes.occurrences` sums
-the per-message `locations` arrays (the per-site scale the epubcheck text
-summary reports; the same book can differ by orders of magnitude between
-the two). `--against FILE` loads a previous artifact
-of the same schema (a v1 artifact is accepted: the trend reader's keys exist
-in both) and
-carries a `trend` block: library-total deltas, error-mass delta, and per-code
-book-count changes with `new_codes`/`resolved_codes`. A schema mismatch is a
-usage error, never a silently incomparable trend. Exit codes: 0 artifact
-written, 1 invocation problem (no EPUBs, toolchain missing, output inside the
-scanned root, `--against` schema mismatch), 2 the census harness failed
-mid-run. The library and audit walks skip `.caltrash` (trash is not library
-content).
+`--against FILE` accepts v2 and v1 artifacts. An artifact predating the
+`oracle` key is treated as epubcheck. Runs from the same engine carry the
+existing `trend` block with deltas for library totals, error mass, and per-code
+book counts. Across engines the artifact carries a `comparison` block with each
+engine's labeled library totals, error mass, counting scale, and code-to-book
+counts. Its `books` block matches rows by relative path, lists IDs unique to
+each engine on divergent books, and identifies unavailable and unmatched paths.
+A baseline without book rows still supplies aggregate comparisons and has a
+null `books` block. Cross-engine output carries no error-mass delta.
+
+Exit codes: 0 artifact written, 1 invocation problem (no EPUBs, unavailable
+validator, output inside the scanned root, or unsupported `--against` schema),
+2 the census failed mid-run.
 
 ## Fast sweep subcommand
 
@@ -1276,7 +1265,7 @@ mode).
 `--epubveri` adds an advisory comparison with a user-installed executable
 selected by `EPUBVERI_BIN` or `PATH`. Bindery probes `epubveri --version` before
 starting. A missing executable produces a stderr warning and an epubcheck-only
-sweep. A failed or unrecognized version probe returns exit 1. Both validators read
+sweep. An unsupported version or a failed version probe returns exit 1. Both validators read
 the same canonical paths. The comparison reads epubcheck IDs verbatim from
 `messages[].ID` and counts their reported locations, including additional locations
 and one occurrence for a message with no location. epubveri contributes one ID per
@@ -1455,7 +1444,8 @@ document says, and this document is the promise. Concretely, from 1.0.0:
   silently.
 - **The record vocabulary is stable.** `repair --json` / `library --json`
   record shapes, the fix-breakdown keys, the exit-code contracts, and the
-  observe schema (v2) do not change in 1.x. Consumers (CalibreQuarry's
+  observe schema (v2) preserve their existing fields in 1.x. Observe adds
+  oracle metadata and a cross-validator comparison block. Consumers (CalibreQuarry's
   lossy-consent mirror) can pin `bindery>=1.0`.
 - **The audit battery is additive.** Analyzers join the battery;
   existing analyzers' verdict shapes do not change,

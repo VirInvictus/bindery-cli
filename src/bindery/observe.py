@@ -1,7 +1,7 @@
 """The read-only whole-library census: one versioned .observe artifact per run.
 
-`bindery observe` validates every EPUB under a tree in one warm-JVM pass
-(epubcheck counts and error codes together), tabulates the census (severity
+`bindery observe` validates every EPUB under a tree with the selected oracle,
+collects severity counts and finding codes, tabulates the census (severity
 histogram, dominant error-code classes, worst offenders), optionally composes
 the gated repair preview (what `bindery library --apply` would write: a
 dry-run over the default flag set), and writes one self-describing artifact
@@ -31,13 +31,17 @@ import tempfile
 import threading
 import time
 from collections import Counter
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from itertools import batched
 from pathlib import Path
 
-from . import __version__
+from . import __version__, fastsweep
+from ._config import configured_oracle
 from ._oracle_launcher import JAVA_COUNT_FIELD, jar_from_launcher
 from ._reports import write_json
+from .validate import OracleTimeout, run_epubveri_report
 
 SCHEMA = "bindery-observe-v2"
 SCHEMA_V1 = "bindery-observe-v1"
@@ -259,10 +263,7 @@ def parse_census_line(line: str) -> CensusRecord | None:
 
 
 class CensusHarnessError(RuntimeError):
-    """The census JVM exited nonzero (a crash, a bad classpath, or the time
-    budget spent): its answers are incomplete by construction, so the census
-    is refused instead of backfilled into a valid-looking all-unreadable
-    artifact (issue #53)."""
+    """The validator failed to produce a complete census."""
 
 
 def run_census(paths: list[str], timeout_s: int = 3600) -> list[CensusRecord]:
@@ -352,6 +353,66 @@ def run_census(paths: list[str], timeout_s: int = 3600) -> list[CensusRecord]:
                 unreadable=True,
             )
         )
+    return records
+
+
+def _epubveri_record(path: str, binary: str) -> CensusRecord:
+    try:
+        report = run_epubveri_report(Path(path), binary=binary)
+    except OracleTimeout as exc:
+        raise CensusHarnessError(str(exc)) from exc
+    if report is None:
+        raise CensusHarnessError(
+            f"epubveri did not return a completed report for {path}"
+        )
+    counts, entry = report
+    items = entry.get("items")
+    if not isinstance(items, list):
+        raise CensusHarnessError(f"epubveri returned invalid findings for {path}")
+    codes: list[str] = []
+    severities: Counter[str] = Counter()
+    for item in items:
+        if (
+            not isinstance(item, dict)
+            or item.get("type") != "finding"
+            or not isinstance(code := item.get("code"), str)
+            or not code
+            or (severity := item.get("severity"))
+            not in ("fatal", "error", "warning", "info", "usage")
+        ):
+            raise CensusHarnessError(f"epubveri returned invalid findings for {path}")
+        codes.append(code)
+        severities[severity] += 1
+    if (severities["fatal"], severities["error"], severities["warning"]) != (
+        counts.fatals,
+        counts.errors,
+        counts.warnings,
+    ):
+        raise CensusHarnessError(
+            f"epubveri findings disagree with the summary for {path}"
+        )
+    return CensusRecord(
+        path,
+        counts.fatals,
+        counts.errors,
+        counts.warnings,
+        tuple(codes),
+        False,
+        tuple(Counter(codes).items()),
+    )
+
+
+def run_epubveri_census(
+    paths: list[str], binary: str, workers: int
+) -> list[CensusRecord]:
+    if workers <= 1:
+        return [_epubveri_record(path, binary) for path in paths]
+    records = []
+    with ThreadPoolExecutor(max_workers=workers) as executor:
+        for batch in batched(paths, workers):
+            records.extend(
+                executor.map(lambda path: _epubveri_record(path, binary), batch)
+            )
     return records
 
 
@@ -485,19 +546,74 @@ def build_trend(previous: dict, current: dict) -> dict:
     return delta
 
 
+def build_comparison(previous: dict, current: dict) -> dict:
+    """Compare finding IDs on matched books and preserve each counting scale."""
+    comparison: dict = {}
+    for label, artifact in (("previous", previous), ("current", current)):
+        oracle = artifact.get("oracle", "epubcheck")
+        comparison[label] = {
+            "oracle": oracle,
+            "version": artifact.get("tool", {}).get(oracle),
+            "library": artifact["library"],
+            "error_mass": artifact["severity"]["error_mass"],
+            "counting": artifact.get("counting"),
+            "codes_by_book": artifact["codes"]["books"],
+        }
+
+    # v1 has aggregate counts but no book rows.
+    old_rows, new_rows = previous.get("books"), current.get("books")
+    if old_rows is None or new_rows is None:
+        comparison["books"] = None
+        return comparison
+
+    old = {book["path"]: book for book in old_rows}
+    new = {book["path"]: book for book in new_rows}
+    matched = sorted(old.keys() & new.keys())
+    unavailable = []
+    differences = []
+    for path in matched:
+        before, after = old[path], new[path]
+        if before["unreadable"] or after["unreadable"]:
+            unavailable.append(path)
+            continue
+        prior_codes, current_codes = set(before["codes"]), set(after["codes"])
+        if prior_codes != current_codes:
+            differences.append(
+                {
+                    "path": path,
+                    "previous_only": sorted(prior_codes - current_codes),
+                    "current_only": sorted(current_codes - prior_codes),
+                }
+            )
+    comparison["books"] = {
+        "compared": len(matched) - len(unavailable),
+        "unavailable": unavailable,
+        "only_previous": sorted(old.keys() - new.keys()),
+        "only_current": sorted(new.keys() - old.keys()),
+        "differences": differences,
+    }
+    return comparison
+
+
 def _epubcheck_version() -> str | None:
+    jar = _find_epubcheck_jar()
+    if jar is None:
+        return None
     try:
         out = subprocess.run(
-            ["epubcheck", "--version"], capture_output=True, text=True, timeout=60
+            ["java", "-jar", str(jar), "--version"],
+            capture_output=True,
+            text=True,
+            timeout=60,
         )
     except (OSError, subprocess.TimeoutExpired):
         return None
     text = (out.stdout + out.stderr).strip().splitlines()
-    return text[0].strip() if text else None
+    return text[0].strip() if out.returncode == 0 and text else None
 
 
 def _preview_payload(
-    root: Path, workers: int, limit: int | None = None
+    root: Path, workers: int, limit: int | None = None, *, oracle: str = "epubcheck"
 ) -> tuple[dict, int]:
     """The gated repair preview: the shipped library runner, dry-run, default
     flag set, in-process (the run phase1 pattern). No --apply, no backup, no
@@ -512,7 +628,7 @@ def _preview_payload(
         "--quiet",
         f"--workers={workers}",
         "--oracle",
-        "epubcheck",
+        oracle,
     ]
     if limit:
         argv.append(f"--limit={limit}")
@@ -553,7 +669,25 @@ def run_observe(args) -> int:
         return 1
     if args.limit:
         paths = paths[: args.limit]
-    if shutil.which("java") is None:
+
+    oracle = getattr(args, "oracle", None) or configured_oracle()
+    workers = getattr(args, "workers", 1) or 1
+    binary = version = None
+    if oracle == "epubveri":
+        try:
+            install = fastsweep.probe_epubveri()
+        except fastsweep.FastSweepError as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            return 1
+        if install is None:
+            print(
+                "error: epubveri is selected but unavailable; install it or pass "
+                "--oracle epubcheck",
+                file=sys.stderr,
+            )
+            return 1
+        binary, version = install
+    elif shutil.which("java") is None:
         print("error: java not found (the census harness needs a JVM)", file=sys.stderr)
         return 1
 
@@ -585,9 +719,13 @@ def run_observe(args) -> int:
             return 1
 
     started = time.monotonic()
-    print(f"[observe] census: {len(paths)} book(s) under {root}", file=sys.stderr)
+    print(
+        f"[observe] {oracle} census: {len(paths)} book(s) under {root}", file=sys.stderr
+    )
     try:
-        records = run_census(paths)
+        records = (
+            run_epubveri_census(paths, binary, workers) if binary else run_census(paths)
+        )
     except CensusHarnessError as e:
         # The harness-failure exit contract: the census is refused rather
         # than written as an all-unreadable artifact (issue #53).
@@ -609,18 +747,14 @@ def run_observe(args) -> int:
         return 2
 
     tab = tabulate(records, root)
-    artifact: dict = {
-        "schema": SCHEMA,
-        "generated": datetime.now(UTC)
-        .isoformat(timespec="seconds")
-        .replace("+00:00", "Z"),
-        "tool": {"bindery": __version__, "epubcheck": _epubcheck_version()},
-        # The two counting scales, stated in the artifact so no consumer has
-        # to rediscover them (issue #13): every number in codes.messages and
-        # in the per-book rows' codes list is an aggregated epubcheck JSON
-        # message entry, while codes.occurrences sums the per-message
-        # locations arrays (the per-site scale of epubcheck's text summary).
-        "counting": {
+    if oracle == "epubveri":
+        counting = {
+            "messages": "epubveri JSON finding items: one per reported finding",
+            "occurrences": "one occurrence per epubveri finding item",
+        }
+    else:
+        version = _epubcheck_version()
+        counting = {
             "messages": (
                 "aggregated epubcheck JSON message entries: one per distinct "
                 "defect text; the scale the repair gate measures"
@@ -630,7 +764,15 @@ def run_observe(args) -> int:
                 "epubcheck text summary counts; absent where the census "
                 "harness fell back to the legacy code scan"
             ),
-        },
+        }
+    artifact: dict = {
+        "schema": SCHEMA,
+        "generated": datetime.now(UTC)
+        .isoformat(timespec="seconds")
+        .replace("+00:00", "Z"),
+        "oracle": oracle,
+        "tool": {"bindery": __version__, oracle: version},
+        "counting": counting,
         "root": str(root),
         "census_seconds": round(census_s, 1),
         **tab,
@@ -655,7 +797,7 @@ def run_observe(args) -> int:
             file=sys.stderr,
         )
         payload, _rc = _preview_payload(
-            root, getattr(args, "workers", 1) or 1, getattr(args, "limit", None)
+            root, workers, getattr(args, "limit", None), oracle=oracle
         )
         artifact["preview"] = {
             "mode": payload.get("mode"),
@@ -674,7 +816,10 @@ def run_observe(args) -> int:
         }
 
     if previous is not None:
-        artifact["trend"] = build_trend(previous, artifact)
+        if previous.get("oracle", "epubcheck") == oracle:
+            artifact["trend"] = build_trend(previous, artifact)
+        else:
+            artifact["comparison"] = build_comparison(previous, artifact)
 
     write_json(output, artifact)
 
@@ -693,6 +838,16 @@ def run_observe(args) -> int:
             print(
                 f"  {code}: {n} message(s){scale} in "
                 f"{artifact['codes']['books'][code]} book(s)"
+            )
+    if comparison := artifact.get("comparison"):
+        before, after = comparison["previous"], comparison["current"]
+        print(
+            f"validator comparison: {before['oracle']} ({before['error_mass']} errors) / "
+            f"{after['oracle']} ({after['error_mass']} errors)"
+        )
+        if books := comparison["books"]:
+            print(
+                f"  finding IDs differ on {len(books['differences'])} of {books['compared']} compared books"
             )
     print(f"artifact: {output}")
     return 0

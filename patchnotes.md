@@ -1,5 +1,22 @@
 # bindery-cli Patch Notes
 
+## v1.9.0 (2026-12-04)
+
+### Observe uses the selected validator and compares findings between engines
+
+`bindery observe` uses the saved repair oracle for the census and dry-run
+preview, with a per-run `--oracle` override. Artifacts record the validator,
+its version, and its counting scale. `--against` keeps trend deltas for runs
+from the same engine. Across engines it shows totals side by side and lists
+the finding IDs unique to each validator on matched books. Older artifacts
+without validator metadata are read as epubcheck runs.
+
+Bindery requires epubveri 0.55.0 or newer for repairs, observe, and the
+fast-sweep comparison. `bindery doctor` reports an installed version below
+the shared floor.
+
+Suite: 1247 tests.
+
 ## v1.8.0 (2026-12-04)
 
 ### epubveri is an optional repair oracle

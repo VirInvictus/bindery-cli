@@ -308,8 +308,12 @@ def run(paths: list[str], mode: str, jar: Path) -> list[str]:
         shutil.rmtree(workdir, ignore_errors=True)
 
 
+MIN_EPUBVERI_VERSION = (0, 55, 0)
+MIN_EPUBVERI_VERSION_TEXT = ".".join(map(str, MIN_EPUBVERI_VERSION))
+
+
 def probe_epubveri() -> tuple[str, str] | None:
-    """Return the executable and version line for an optional epubveri install."""
+    """Return the executable and version line for a supported epubveri install."""
     configured = os.environ.get("EPUBVERI_BIN")
     binary = shutil.which(configured or "epubveri")
     if binary is None and configured and Path(configured).exists():
@@ -327,11 +331,18 @@ def probe_epubveri() -> tuple[str, str] | None:
     except (OSError, subprocess.TimeoutExpired, UnicodeError) as exc:
         raise FastSweepError("epubveri --version could not run") from exc
     version = probe.stdout.strip()
-    if probe.returncode != 0 or not re.fullmatch(
-        r"epubveri[ \t]+\d+\.\d+\.\d+(?:[-+][a-zA-Z0-9.+-]+)?", version
-    ):
+    match = re.fullmatch(
+        r"epubveri[ \t]+(\d+\.\d+\.\d+)(-[a-zA-Z0-9.-]+)?(?:\+[a-zA-Z0-9.-]+)?",
+        version,
+    )
+    if probe.returncode != 0 or match is None:
         raise FastSweepError(
             "epubveri --version failed or returned an unrecognized version"
+        )
+    release = tuple(map(int, match[1].split(".")))
+    if release < MIN_EPUBVERI_VERSION or (release == MIN_EPUBVERI_VERSION and match[2]):
+        raise FastSweepError(
+            f"epubveri {MIN_EPUBVERI_VERSION_TEXT} or newer is required (found {version})"
         )
     return binary, version
 

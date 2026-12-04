@@ -5,13 +5,16 @@ scanned tree."""
 
 import io
 import json
+import os
 import shutil
 import tempfile
 import unittest
 import zipfile
+from argparse import Namespace
 from pathlib import Path
 from unittest import mock
 
+from bindery.cli import main
 from bindery.observe import (
     SCHEMA,
     CensusHarnessError,
@@ -20,9 +23,11 @@ from bindery.observe import (
     build_trend,
     parse_census_line,
     run_census,
+    run_epubveri_census,
     run_observe,
     tabulate,
 )
+from bindery.validate import CheckResult
 
 
 def _rec(path, f=0, e=0, w=0, codes=(), unreadable=False, occs=()):
@@ -78,6 +83,32 @@ class TestParseCensusLine(unittest.TestCase):
 
     def test_garbage_is_none(self):
         self.assertIsNone(parse_census_line("not a census line"))
+
+
+class TestEpubveriCensus(unittest.TestCase):
+    def test_counts_each_finding_and_preserves_path_order(self):
+        finding = {"type": "finding", "code": "RSC-005", "severity": "error"}
+        with mock.patch(
+            "bindery.observe.run_epubveri_report",
+            return_value=(CheckResult(0, 2, 0), {"items": [finding, finding]}),
+        ):
+            records = run_epubveri_census(["/lib/b.epub", "/lib/a.epub"], "veri", 2)
+        self.assertEqual(
+            [record.path for record in records], ["/lib/b.epub", "/lib/a.epub"]
+        )
+        self.assertEqual(records[0].errors, 2)
+        self.assertEqual(records[0].codes, ("RSC-005", "RSC-005"))
+        self.assertEqual(records[0].code_occurrences, (("RSC-005", 2),))
+
+    def test_refuses_inconsistent_findings(self):
+        with (
+            mock.patch(
+                "bindery.observe.run_epubveri_report",
+                return_value=(CheckResult(0, 1, 0), {"items": []}),
+            ),
+            self.assertRaisesRegex(CensusHarnessError, "findings disagree"),
+        ):
+            run_epubveri_census(["/lib/a.epub"], "veri", 1)
 
 
 class TestTabulate(unittest.TestCase):
@@ -194,7 +225,7 @@ class TestOutputGuard(unittest.TestCase):
             self.assertEqual(out.suffix, ".observe")
 
 
-def _preview_payload_stub(root, workers, limit=None):
+def _preview_payload_stub(root, workers, limit=None, *, oracle="epubcheck"):
     return {
         "mode": "dry-run",
         "candidates": 2,
@@ -224,6 +255,9 @@ class TestRunObserve(unittest.TestCase):
 
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
+        config = mock.patch.dict(os.environ, {"XDG_CONFIG_HOME": self.tmp.name})
+        config.start()
+        self.addCleanup(config.stop)
         self.root = Path(self.tmp.name) / "lib"
         self.root.mkdir()
         (self.root / "a.epub").write_bytes(b"x")
@@ -245,9 +279,10 @@ class TestRunObserve(unittest.TestCase):
             workers=1,
             limit=None,
             no_preview=False,
+            oracle=None,
         )
         opts.update(kw)
-        args = mock.Mock(**opts)
+        args = Namespace(**opts)
         with (
             mock.patch("bindery.observe.run_census", return_value=list(self.records)),
             mock.patch(
@@ -257,6 +292,60 @@ class TestRunObserve(unittest.TestCase):
         ):
             rc = run_observe(args)
         return rc
+
+    def test_saved_oracle_and_against_compare_per_book(self):
+        self.assertEqual(self._run(no_preview=True), 0)
+        target = self.out.with_name("veri.observe")
+        records = [
+            _rec(str(self.root / "a.epub"), e=3, codes=("RSC-032",) * 3),
+            _rec(str(self.root / "b.epub"), unreadable=True),
+        ]
+        self.assertEqual(main(["config", "--oracle", "epubveri"]), 0)
+        with (
+            mock.patch(
+                "bindery.observe.fastsweep.probe_epubveri",
+                return_value=("veri", "epubveri 0.55.0"),
+            ),
+            mock.patch("bindery.observe.run_epubveri_census", return_value=records),
+            mock.patch(
+                "bindery.observe._preview_payload", side_effect=_preview_payload_stub
+            ) as preview,
+        ):
+            rc = main(
+                [
+                    "observe",
+                    str(self.root),
+                    "-o",
+                    str(target),
+                    "--against",
+                    str(self.out),
+                ]
+            )
+        self.assertEqual(rc, 0)
+        self.assertEqual(preview.call_args.kwargs["oracle"], "epubveri")
+        report = json.loads(target.read_text())
+        self.assertEqual(report["oracle"], "epubveri")
+        self.assertEqual(report["tool"]["epubveri"], "epubveri 0.55.0")
+        self.assertNotIn("trend", report)
+        comparison = report["comparison"]
+        self.assertEqual(comparison["previous"]["error_mass"], 2)
+        self.assertEqual(comparison["current"]["error_mass"], 3)
+        self.assertEqual(comparison["books"]["unavailable"], ["b.epub"])
+        self.assertEqual(
+            comparison["books"]["differences"],
+            [
+                {
+                    "path": "a.epub",
+                    "previous_only": ["RSC-005"],
+                    "current_only": ["RSC-032"],
+                }
+            ],
+        )
+
+    def test_explicit_epubcheck_overrides_saved_epubveri(self):
+        self.assertEqual(main(["config", "--oracle", "epubveri"]), 0)
+        self.assertEqual(self._run(oracle="epubcheck", no_preview=True), 0)
+        self.assertEqual(json.loads(self.out.read_text())["oracle"], "epubcheck")
 
     def test_artifact_written_and_read_only(self):
         before = sorted((p, p.stat().st_mtime) for p in self.root.iterdir())
@@ -334,7 +423,7 @@ class TestRunObserve(unittest.TestCase):
             _rec(str(self.root / "a.epub")),
             _rec(str(self.root / "b.epub")),
         ]
-        args = mock.Mock(
+        args = Namespace(
             path=str(self.root),
             output=str(second),
             against=str(self.out),
@@ -362,7 +451,7 @@ class TestRunObserve(unittest.TestCase):
         # issue #53: a crashed census JVM used to surface as exit 0 with an
         # all-unreadable artifact; the harness-failure contract is exit 2
         # and no artifact.
-        args = mock.Mock(
+        args = Namespace(
             path=str(self.root),
             output=str(self.out),
             against=None,
@@ -392,7 +481,7 @@ class TestRunObserve(unittest.TestCase):
             seen["argv"] = argv
             return {"mode": "sweep", "candidates": [], "summary": {}, "books": []}, 0
 
-        args = mock.Mock(
+        args = Namespace(
             path=str(self.root),
             output=str(self.out),
             against=None,

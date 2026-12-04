@@ -99,6 +99,25 @@ class TestFindJar(unittest.TestCase):
 
 
 class TestEpubveri(unittest.TestCase):
+    def test_probe_enforces_release_floor_and_accepts_build_metadata(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            binary = Path(tmp) / "epubveri"
+            binary.touch(mode=0o755)
+            with patch.dict(os.environ, {"EPUBVERI_BIN": str(binary)}):
+                for version in ("0.54.1", "0.55.0-rc.1"):
+                    binary.write_text(f"#!/bin/sh\nprintf 'epubveri {version}\\n'\n")
+                    with (
+                        self.subTest(version=version),
+                        self.assertRaisesRegex(
+                            fastsweep.FastSweepError, "0.55.0 or newer"
+                        ),
+                    ):
+                        fastsweep.probe_epubveri()
+                binary.write_text("#!/bin/sh\nprintf 'epubveri 0.55.0+test\\n'\n")
+                self.assertEqual(
+                    fastsweep.probe_epubveri(), (str(binary), "epubveri 0.55.0+test")
+                )
+
     def test_probe_distinguishes_missing_and_broken(self):
         with tempfile.TemporaryDirectory() as tmp:
             binary = Path(tmp) / "validator"
@@ -204,7 +223,7 @@ class TestRun(unittest.TestCase):
             binary = root / "validator"
             binary.write_text(
                 "#!/bin/sh\n"
-                "if [ \"$1\" = '--version' ]; then printf 'epubveri 0.52.0\\n'; exit 0; fi\n"
+                "if [ \"$1\" = '--version' ]; then printf 'epubveri 0.55.0\\n'; exit 0; fi\n"
                 "printf 'HTM_054\\nOPF-086c\\nOPF-086c\\n'\nexit 1\n"
             )
             binary.chmod(0o755)

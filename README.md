@@ -178,7 +178,7 @@ command needs the Python 3.14 stack.
 
 ## Choosing a repair oracle
 
-Install epubveri and put it on `PATH`, or set `EPUBVERI_BIN` to its executable.
+Install epubveri 0.55.0 or newer and put it on `PATH`, or set `EPUBVERI_BIN` to its executable.
 [epubveri releases](https://github.com/veripublica/epubveri/releases)
 
 ```sh
@@ -190,7 +190,7 @@ bindery config --oracle epubcheck          # restore the default
 
 The setting is `oracle` under `[repair]` in `~/.config/bindery/config.ini`,
 or in `$XDG_CONFIG_HOME/bindery/config.ini` when `XDG_CONFIG_HOME` is an
-absolute path. `--oracle` also works on `library`, `run phase1`, and `run phase3`.
+absolute path. `--oracle` also works on `library`, `observe`, `run phase1`, and `run phase3`.
 The gate uses the selected engine for every measurement and stops if it is
 unavailable. When using epubveri, select library candidates with `--sweep`.
 Existing `--audit` CSV files contain epubcheck counts and require `--oracle epubcheck`.
@@ -330,15 +330,14 @@ verdicts, the tagging contract) is in [docs/audits.md](docs/audits.md).
 
 ## Observing a library
 
-`bindery observe` is the whole-library census. One pass validates every EPUB, clean
-books included, for epubcheck counts and error codes together. The result is tabulated
-(a severity histogram, the dominant error codes, the worst offenders), and one
-`.observe` file carries the per-book rows so later questions can be answered without
-validating again:
+`bindery observe` uses the saved validator for the whole-library census and the
+optional repair preview. Use `--oracle` to override it for one run. The `.observe`
+file records the validator, its version, severity totals, and finding IDs for each
+book, including clean books.
 
 ```sh
-bindery observe ~/MyLibrary --output ~/observe/base.observe
-bindery observe ~/MyLibrary --output ~/observe/next.observe --against ~/observe/base.observe
+bindery observe ~/MyLibrary --oracle epubcheck -o ~/observe/check.observe
+bindery observe ~/MyLibrary --oracle epubveri -o ~/observe/veri.observe --against ~/observe/check.observe
 ```
 
 - Strictly read-only: the only file written is the `.observe` file, and the writer
@@ -346,17 +345,17 @@ bindery observe ~/MyLibrary --output ~/observe/next.observe --against ~/observe/
   `observe-<timestamp>.observe` in the current directory.
 - The repair preview (on by default; `--no-preview` skips it) measures what a dry-run
   `library` sweep with the default flags would do to each candidate. It never writes.
-- `--against FILE` adds a trend block: library totals, error-mass delta, and per-code
-  changes with `new_codes` and `resolved_codes`. Artifacts are versioned; a schema
-  mismatch is a usage error, never a silently incomparable trend.
-- Two counting scales are stated in the artifact's `counting` block. `codes.messages`
-  counts epubcheck's aggregated messages, one per distinct defect text, which is the
-  scale the repair gate measures. `codes.occurrences` counts sites, the scale
-  epubcheck's text summary reports. One book can differ by orders of magnitude between
-  the two.
-- A book the checker cannot read arrives as a sentinel record instead of being
-  dropped, and a run that comes back short refuses to write a partial census. `.caltrash`
-  is skipped.
+- `--against FILE` reports a trend for runs from the same validator. For different
+  validators it lists each engine's totals and the finding IDs unique to either
+  engine on each matched book. Books are matched by path relative to the scanned
+  folder. An unsupported artifact schema is a usage error.
+- EPUBCheck counts aggregated JSON messages and separately tallies their locations.
+  epubveri counts individual findings. The artifact records these scales so you can
+  interpret the totals side by side.
+- `--workers N` controls concurrent checks in the epubveri census and the repair
+  preview. The EPUBCheck census uses its own warm JVM; an epubveri census works
+  without Java. A failed census refuses to write a partial artifact. `.caltrash` is
+  skipped.
 
 ## Run slices
 
@@ -499,7 +498,7 @@ library commands use, so `.caltrash` is never swept.
   `bindery library --audit` reads, with aggregated epubcheck counts for the epubcheck gate. A book the JVM cannot read produces
   no row, stays a candidate, and the warning names the count.
 - `--mode=extract` emits per-book error codes; `--summary` prints the per-code report.
-- `--epubveri` compares the census with a user-installed epubveri. Set `EPUBVERI_BIN`
+- `--epubveri` compares the census with a user-installed epubveri 0.55.0 or newer. Set `EPUBVERI_BIN`
   to select the executable, or put `epubveri` on `PATH`. With `--mode extract --summary`,
   the report lists where the validators disagree and counts the extra IDs by book
   and occurrence. `--oracle-out PATH` saves the epubveri results, including exit codes.

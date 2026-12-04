@@ -106,7 +106,9 @@ def epubcheck_available() -> bool:
     return shutil.which("epubcheck") is not None
 
 
-def _epubveri_counts(stdout: str, path: str, status: int) -> CheckResult | None:
+def _parse_epubveri_report(
+    stdout: str, path: str, status: int
+) -> tuple[CheckResult, dict] | None:
     """Read the convention 0.7 JSON report for exactly the requested EPUB."""
     if status not in (0, 1):
         return None
@@ -136,14 +138,14 @@ def _epubveri_counts(stdout: str, path: str, status: int) -> CheckResult | None:
             or bool(counts[0] or counts[1]) != bool(status)
         ):
             return None
-        return CheckResult(*counts)
+        return CheckResult(*counts), entry
     except (ValueError, TypeError, KeyError, AttributeError):
         return None
 
 
-def run_epubveri(
+def run_epubveri_report(
     path: Path, *, binary: str, entry_count: int | None = None
-) -> CheckResult | None:
+) -> tuple[CheckResult, dict] | None:
     """Validate through the external CLI, with the same per-book timeout budget."""
     path_str = str(path.absolute())
     timeout = oracle_timeout_for(path, entry_count=entry_count)
@@ -160,8 +162,15 @@ def run_epubveri(
             continue
         except (OSError, UnicodeError):
             return None
-        return _epubveri_counts(result.stdout, path_str, result.returncode)
+        return _parse_epubveri_report(result.stdout, path_str, result.returncode)
     raise OracleTimeout(f"epubveri timed out twice at {timeout}s on {path}")
+
+
+def run_epubveri(
+    path: Path, *, binary: str, entry_count: int | None = None
+) -> CheckResult | None:
+    report = run_epubveri_report(path, binary=binary, entry_count=entry_count)
+    return report[0] if report is not None else None
 
 
 def _english_locale_env() -> dict[str, str]:

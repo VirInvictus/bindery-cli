@@ -1402,7 +1402,7 @@ def run_doctor(args) -> int:
         )
         print("epubcheck:   NOT FOUND (selected repair oracle)")
     else:
-        print("epubcheck:   NOT FOUND (required for observe and fast-sweep)")
+        print("epubcheck:   NOT FOUND (required for fast-sweep and epubcheck runs)")
     try:
         verifier = fastsweep.probe_epubveri()
     except fastsweep.FastSweepError as exc:
@@ -1411,7 +1411,9 @@ def run_doctor(args) -> int:
             problems.append(str(exc))
     else:
         if verifier is None:
-            print("epubveri:    not found (optional validator comparison)")
+            print(
+                f"epubveri:    not found (optional, requires {fastsweep.MIN_EPUBVERI_VERSION_TEXT}+)"
+            )
             if selected == "epubveri":
                 problems.append(
                     "epubveri is the selected repair oracle and was not found"
@@ -2155,12 +2157,12 @@ def build_parser() -> argparse.ArgumentParser:
         "observe",
         help="read-only whole-library census: one versioned .observe artifact",
         usage="bindery observe [options] path",
-        description="Validate every EPUB under a tree in one warm-JVM pass "
-        "(epubcheck counts and error codes together), tabulate the census "
+        description="Validate every EPUB under a tree with the configured oracle "
+        "(counts and finding IDs together), tabulate the census "
         "(severity histogram, dominant error-code classes, worst offenders), "
         "optionally compose the gated repair preview (what `bindery library "
         "--apply` would write: a dry-run over the default flag set), and "
-        "write one self-describing .observe artifact for trend diffing with "
+        "write one self-describing .observe artifact for comparisons with "
         "--against. Strictly read-only: the only file written is the "
         "artifact, and the writer refuses to land it inside the scanned "
         "root. Exit codes: 0 artifact written, 1 invocation problem (no "
@@ -2184,8 +2186,8 @@ def build_parser() -> argparse.ArgumentParser:
     og.add_argument(
         "--against",
         metavar="FILE",
-        help="a previous .observe artifact: the new artifact carries a trend "
-        "delta block (library totals, error mass, per-code changes)",
+        help="compare against a previous .observe artifact: trends with the same "
+        "validator, or compare per-book finding IDs between validators",
     )
     oc = obs.add_argument_group("run control")
     oc.add_argument(
@@ -2193,8 +2195,8 @@ def build_parser() -> argparse.ArgumentParser:
         type=int,
         default=1,
         metavar="N",
-        help="concurrent epubcheck workers for the preview's sweep pass "
-        "(default 1); the census pass is parallel inside its own JVM",
+        help="concurrent workers for the preview and epubveri census (default 1); "
+        "the epubcheck census is parallel inside its own JVM",
     )
     oc.add_argument(
         "--limit",
@@ -2208,6 +2210,7 @@ def build_parser() -> argparse.ArgumentParser:
         help="skip the repair preview: census and tabulation only, a single "
         "validation pass",
     )
+    _add_oracle_option(obs)
     obs.set_defaults(func=run_observe)
 
     run = sub.add_parser(

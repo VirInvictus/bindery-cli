@@ -334,6 +334,13 @@ The rules that bite. Each states the rule and the one reason behind it.
   A missing side of the join is unavailable, since an empty ID set requires a
   completed report. This comparison is advisory and independent of the explicitly
   selected epubveri repair gate. Both routes use epubveri as an external process.
+- `probe_epubveri` owns the external validator's version floor for doctor,
+  repair, observe, and fast-sweep. When adopting a newer minimum, verify its
+  CLI and machine reports with a repair and an observe fixture, then update the
+  shared floor, version tests, README, and spec together.
+- `observe --against` treats unmarked artifacts as epubcheck. Across validators,
+  compare finding ID sets by relative book path and label each engine's totals.
+  Error-mass deltas require the same validator because the counting scales differ.
 
 ### Library replacement (library.py)
 
