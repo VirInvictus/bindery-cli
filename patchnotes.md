@@ -1,5 +1,18 @@
 # bindery-cli Patch Notes
 
+## v1.7.3 (2026-12-04)
+
+### Repair flag selection and acceptance share one inventory
+
+The specification for each repair flag supplies its parser mapping, help
+text, and any counters that trigger a special acceptance bar or lossy
+consent. Acquisition summaries and audit verdicts have their own modules.
+The daemon and census tools share the existing launcher and count-reading
+code. The command surface, report fields, and gate behavior stay compatible
+with the 1.0 contract (#69).
+
+Suite: 1230 tests.
+
 ## v1.7.2 (2026-12-04)
 
 ### The CLI and Calibre plugin share the epubcheck comparison

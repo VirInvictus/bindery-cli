@@ -741,6 +741,32 @@ class OpfHygienePromotionTests(_TempBook):
         )
         self.assertEqual(o.status, "accept")
 
+    def test_each_no_worse_counter_promotes_independently(self):
+        src = self._fan_book()
+        fine = self._path("fine.epub")
+        shutil.copyfile(src, fine)
+        counts = CheckResult(0, 3, 0)
+        for counter in (
+            "stripped_pagination",
+            "stripped_broken_tags",
+            "stripped_watermarks",
+            "dropped_marker",
+            "stub_docs_dropped",
+            "cover_meta_repointed",
+            "cover_meta_removed",
+            "cover_nook_reordered",
+            "spine_toc_wired",
+            "manifest_dupes_removed",
+            "spine_dupes_removed",
+            "empty_identifiers_stripped",
+            "spine_mimes_normalized",
+            "media_types_normalized",
+            "entries_renamed",
+        ):
+            with self.subTest(counter=counter):
+                outcome = self._run(src, fine, {counter: 1}, counts, counts)
+                self.assertEqual(outcome.status, "accept")
+
     def test_net_new_fatals_reject(self):
         src = self._fan_book()
         fine = self._path("fine.epub")

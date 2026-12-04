@@ -19,7 +19,7 @@ runs `python -m oceanstrip` is dead.
 - **README.md** is all user-facing documentation: the manual a Calibre user reads. It
   is the only home for behavior prose aimed at users. No version numbers, issue
   numbers, or internal history in it.
-- **docs/repairs.md** is generated from `_REPAIR_FLAG_TABLE` in `src/bindery/cli.py`
+- **docs/repairs.md** is generated from `_REPAIR_FLAG_TABLE` in `src/bindery/_repair_options.py`
   by `scripts/render_repairs_doc.py`, and pinned to the live table by
   `tests/test_repairs_doc.py`. It is the same text `--help-repairs` prints. Never
   edit it by hand. Edit the table, then re-run the script, in any change that touches
@@ -286,7 +286,8 @@ The rules that bite. Each states the rule and the one reason behind it.
 
 ### CLI (cli.py)
 
-- `_REPAIR_FLAG_TABLE` is the one flag inventory, with three renderings: the compact
+- `_REPAIR_SPECS` is the flag inventory. `_REPAIR_FLAG_TABLE` projects its display
+  fields for three renderings: the compact
   `--help` groups, the `--help-repairs` page, and `docs/repairs.md`. Long text is
   plain sentences with backticked code and blank lines between paragraphs. It is
   printed in a terminal and rendered as markdown, so it carries no em-dashes, no
@@ -297,8 +298,10 @@ The rules that bite. Each states the rule and the one reason behind it.
   default pass, and a bare `repair_epub(src, dst)` builds exactly that. The EPUB 2
   version gate swaps in a `dataclasses.replace` copy and never mutates the caller's
   instance (`tests/test_epub.py`, `TestVersionGateKeepsFlagsIntact`).
-- `_flags_from_args` is the one place argparse names map onto `RepairFlags` fields
-  (each `or --all`). The run verbs drive the shipped `run_library` through the real
+- `_flags_from_args` maps argparse names onto `RepairFlags` fields from each
+  `RepairSpec`, including `--all`. The same inventory records the counters that
+  trigger special acceptance bars and lossy consent. The run verbs drive the
+  shipped `run_library` through the real
   parser, so no flag can drift between a verb and the command it wraps.
 - `--help-repairs` is a custom argparse Action, deliberately not `store_true`, so the
   wiring test's selection count ignores it. Its colors come from argparse's own
@@ -378,9 +381,11 @@ The rules that bite. Each states the rule and the one reason behind it.
 | `src/bindery/upgrade.py` | The 2.0-C readiness ports (the guide-to-landmark map, the root `xml:lang` to `lang` sync); pure functions, no flag consumes them yet |
 | `src/bindery/validate.py` | The epubcheck wrapper, `gate`, `no_worse`, `oracle_timeout_for`, the daemon |
 | `src/bindery/library.py` | The Calibre walk, `atomic_replace`, `make_backup`, `CalibreIdResolver`, `install_format` |
-| `src/bindery/audit.py` | The ten read-only analyzers and the `_LazyUI` console proxy |
+| `src/bindery/audit.py` | The read-only audit runners, book loading, and the `_LazyUI` console proxy |
+| `src/bindery/_audit_analyzers.py`, `src/bindery/_audit_report.py` | Accessibility and archive checks, verdict formatting, and structured audit reports |
 | `src/bindery/observe.py` | The whole-library census harness and the `.observe` artifact |
-| `src/bindery/cli.py` | The parser, `_REPAIR_FLAG_TABLE`, the renderers, the exit contracts, `process_book`, the run verbs |
+| `src/bindery/cli.py` | The parser, exit contracts, `process_book`, and the run verbs |
+| `src/bindery/_repair_options.py`, `src/bindery/_phase_reports.py` | Flag registration, help, keyed acceptance metadata, and acquisition summaries |
 | `plugin/__init__.py`, `scripts/build_plugin.py` | The Bindery Repair Calibre plugin and its builder |
 | `scripts/render_repairs_doc.py` | Regenerates `docs/repairs.md` |
 | `src/bindery/fastsweep.py` | The multi-core JVM sweep (`bindery fast-sweep`); the FastSweep.java source is an embedded string launched JEP 330-style from a tempdir, no javac |
@@ -435,13 +440,12 @@ written last, after the final count is known.
 
 1. Add the transform and its `RepairFlags` field, and thread it through
    `repair_epub`.
-2. Add the `_REPAIR_FLAG_TABLE` row, then run
+2. Add the `RepairSpec` row, with its field mapping and any acceptance or consent
+   counters, then run
    `.venv/bin/python scripts/render_repairs_doc.py`.
-3. Add the `_flags_from_args` line. The wiring test fails until you do.
-4. Add the spec.md entry and a test in the module that owns the behavior, plus a
+3. Add the spec.md entry and a test in the module that owns the behavior, plus a
    row and fixture in `test_flags_real_core.py` when the flag changes bytes.
-5. If the flag needs a gate promotion, add it beside the existing ones and pin it in
-   `test_spine_guard.py`.
+4. If the flag needs a gate promotion, pin it in `test_spine_guard.py`.
 
 ## Conventions
 

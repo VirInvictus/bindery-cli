@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
 bindery audit: read the actual text of every EPUB and flag content problems that
-metadata and structural validators cannot see. Ten analyzers, one tool:
+metadata and structural validators cannot see. The analyzer inventory:
 
   content      non-English bodies (wrong-language editions) and injected
                foreign-language ad-notices (declared lang=eng, body Portuguese
@@ -46,7 +46,7 @@ The body-text analyzers began as standalone scripts (audit_epub_content.py /
 audit_epub_pagenumbers.py / audit_epub_emptytext.py), merged here because they
 shared the same spine resolution, library/directory dual-mode, and exit codes,
 differing only in the per-book verdict. `all` opens each EPUB once and feeds
-the decoded spine to all ten analyzers (the expensive part is decompression,
+the decoded spine to the analyzers (the expensive part is decompression,
 so this is a real win at library scale).
 
 Sister surface, not sibling file: the catalogue audit lives in cquarry (and
@@ -58,7 +58,7 @@ metadata.db through cquarry's trigger-safe write module after the run
 strictly mode=ro.
 
 Run from the library directory (or pass an explicit path):
-    bindery audit all                     # all six audits, whole library
+    bindery audit all                     # all analyzers, whole library
     bindery audit content                 # one audit, whole library
     bindery audit all ~/Downloads         # vet loose .epub files before import
     bindery audit emptytext ~/Downloads --min-chars 1000
@@ -83,14 +83,25 @@ Exit codes:
 import html
 import os
 import re
-import sys
 import zipfile
 from collections import Counter
 from pathlib import Path
 from xml.etree import ElementTree as ET
 
-from bindery._reports import write_json
 from bindery.pagination import ROMAN_MAX, ROMAN_RE, roman_value
+
+from ._audit_analyzers import analyze_a11y as analyze_a11y
+from ._audit_analyzers import analyze_corrupt as analyze_corrupt
+from ._audit_analyzers import spine_integrity as spine_integrity
+from ._audit_report import _a11y_dir as _a11y_dir
+from ._audit_report import _archive_owns_body as _archive_owns_body
+from ._audit_report import _corrupt_verdict as _corrupt_verdict
+from ._audit_report import _cover_dir as _cover_dir
+from ._audit_report import _record_verdict as _record_verdict
+from ._audit_report import _shell_dir as _shell_dir
+from ._audit_report import _spine_verdict as _spine_verdict
+from ._audit_report import _tocdrift_dir as _tocdrift_dir
+from ._audit_report import write_audit_json as write_audit_json
 
 
 class _LazyUI:
@@ -1875,113 +1886,6 @@ def analyze_shell(book: Book) -> dict:
     }
 
 
-def _shell_dir(r: dict) -> tuple[bool, str, list[str]]:
-    lines = [
-        f"spine {r['spine_docs']}, manifest-missing {r['missing']} "
-        f"({r['missing_frac'] * 100:.0f}%)"
-    ]
-    status = "OK"
-    if r["spine_docs"] and r["genuine_frac"] >= 0.5:
-        status = (
-            "SHELL: the manifest names files the archive never carried; "
-            "re-source, never repair"
-        )
-    elif r["delim_recoverable"]:
-        status = (
-            f"ADVISORY: {r['delim_recoverable']} of the missing hrefs resolve "
-            "once their raw #/? are percent-encoded (the files are shipped); "
-            "--encode-ref-delims territory, not re-source"
-        )
-    return (False, status, lines)
-
-
-def analyze_a11y(book: Book) -> dict:
-    """The advisory accessibility analyzer (issue #70 item 5, the
-    Calibre polish check's a11y slice, narrowed to what a text scan can
-    honestly answer): images missing alt text (decorative roles and
-    aria-hidden excluded), documents with no lang/xml:lang on their root,
-    the EPUB accessibility metadata's absence, and the link-hygiene
-    shapes a string check can name (empty href, root-absolute href).
-    Advisory by contract like completeness and the shell: it never flags
-    a book and never moves an exit code -- the numbers are a human's
-    judgment material, not a repair queue."""
-    no_alt = 0
-    imgs = 0
-    no_lang_docs: list[str] = []
-    empty_hrefs = 0
-    root_absolute = 0
-    doc_surfaces: list[tuple[str, str]] = [(d, book.docs[d]) for d in book.spine]
-    doc_surfaces += list(book.extra_docs.items())
-    for doc, text in doc_surfaces:
-        for m in _A11Y_IMG_TAG_RE.finditer(text):
-            attrs = m.group(1)
-            imgs += 1
-            if not _A11Y_DECORATIVE_RE.search(attrs) and not _A11Y_ALT_RE.search(attrs):
-                no_alt += 1
-        for m in _A11Y_HREF_RE.finditer(text):
-            v = m.group(2)
-            if v == "":
-                empty_hrefs += 1
-            elif v.startswith("/"):
-                root_absolute += 1
-        hm = _A11Y_HTML_ROOT_RE.search(text)
-        if hm is not None and not re.search(
-            r"""\b(?:xml:)?lang\s*=""", hm.group(1), re.IGNORECASE
-        ):
-            no_lang_docs.append(doc)
-    # the EPUB accessibility metadata lives in the parsed OPF: the schema:
-    # prefixed property elements, namespace folded away by the local name
-    has_access_meta = False
-    if book.opf is not None:
-        for el in book.opf.iter():
-            if not isinstance(el.tag, str):
-                continue
-            # the EPUB a11y metadata spells the property in two shapes: a
-            # meta whose `property` attribute names it (EPUB 3) or an
-            # element whose own tag is the property name
-            props = [el.tag.rsplit("}", 1)[-1]]
-            if el.get("property"):
-                props.append(el.get("property").rsplit(":", 1)[-1])
-            if any(pv in ("accessMode", "accessibilityFeature") for pv in props):
-                has_access_meta = True
-                break
-    return {
-        "imgs": imgs,
-        "no_alt": no_alt,
-        "docs_without_lang": no_lang_docs,
-        "empty_hrefs": empty_hrefs,
-        "root_absolute_hrefs": root_absolute,
-        "has_accessibility_metadata": has_access_meta,
-    }
-
-
-def _a11y_dir(r: dict) -> tuple[bool, str, list[str]]:
-    findings: list[str] = []
-    if r["no_alt"]:
-        findings.append(
-            f"{r['no_alt']}/{r['imgs']} images carry no alt attribute "
-            "(decorative roles excluded)"
-        )
-    if r["docs_without_lang"]:
-        names = ", ".join(r["docs_without_lang"][:3])
-        more = (
-            f" (+{len(r['docs_without_lang']) - 3} more)"
-            if len(r["docs_without_lang"]) > 3
-            else ""
-        )
-        findings.append(f"documents with no lang/xml:lang on the root: {names}{more}")
-    if not r["has_accessibility_metadata"]:
-        findings.append("no schema:accessMode/accessibilityFeature metadata in the OPF")
-    if r["empty_hrefs"]:
-        findings.append(f'{r["empty_hrefs"]} empty href="" references')
-    if r["root_absolute_hrefs"]:
-        findings.append(
-            f'{r["root_absolute_hrefs"]} root-absolute href="/..." references'
-        )
-    status = "ADVISORY" if findings else "OK"
-    return (False, status, findings)
-
-
 def scan_a11y(path: Path) -> dict:
     return analyze_a11y(load_book(path))
 
@@ -2066,25 +1970,6 @@ def analyze_cover(book: Book) -> dict:
         )
         out["cover_file_absent"] = resolved not in set(book.names)
     return out
-
-
-def _cover_dir(r: dict) -> tuple[bool, str, list[str]]:
-    lines: list[str] = []
-    if r["epub2_dangling"]:
-        lines.append(f"EPUB2 cover meta names no manifest id ({r['epub2_meta']!r})")
-    if r["epub3_declared"]:
-        lines.append(f"EPUB3 cover-image property on item {r['epub3_item']!r}")
-    elif r["epub2_meta"] is None and not r["epub3_declared"]:
-        lines.append("no cover wiring (neither EPUB2 meta nor EPUB3 property)")
-    if r["cover_file_absent"]:
-        lines.append(f"cover file absent from the archive ({r['cover_file']!r})")
-    wired = bool(r["epub2_meta"]) or r["epub3_declared"]
-    status = (
-        "OK"
-        if (wired and not r["epub2_dangling"] and not r["cover_file_absent"])
-        else "ADVISORY"
-    )
-    return (False, status, lines)
 
 
 def _cover_sections(advisory) -> int:
@@ -2192,28 +2077,6 @@ def analyze_tocdrift(book: Book) -> dict:
     return out
 
 
-def _tocdrift_dir(r: dict) -> tuple[bool, str, list[str]]:
-    if not r["ncx_points"] or not r["nav_entries"]:
-        return (False, "OK", ["no NCX<->nav comparison possible (one side absent)"])
-    lines = []
-    if r["missing_in_nav"]:
-        lines.append(
-            f"{len(r['missing_in_nav'])} NCX point(s) absent from the nav toc"
-            f" (e.g. {r['missing_in_nav'][0][1]!r})"
-        )
-    if r["missing_in_ncx"]:
-        lines.append(
-            f"{len(r['missing_in_ncx'])} nav entr(ies) absent from the NCX"
-            f" (e.g. {r['missing_in_ncx'][0][1]!r})"
-        )
-    if r["label_mismatches"]:
-        lines.append(
-            f"{len(r['label_mismatches'])} label mismatch(es)"
-            f" (e.g. {r['label_mismatches'][0][1]!r} vs {r['label_mismatches'][0][2]!r})"
-        )
-    return (False, "ADVISORY" if lines else "OK", lines)
-
-
 def _tocdrift_sections(advisory) -> int:
     """Print the drift advisories; the analyzer never fails a run."""
     if advisory:
@@ -2241,150 +2104,9 @@ def _tocdrift_sections(advisory) -> int:
 # ----------------------------------------------------------------------------
 
 
-def analyze_corrupt(book: Book) -> dict:
-    """Archive entries whose full read failed (bad CRC, truncated stream), plus
-    entries declared encrypted (DRM) under their own status.
-
-    Reported as its own verdict in every mode — a corrupt entry decompresses
-    to nothing, and letting emptytext call that EMPTY mislabels a damaged
-    archive as a content-less stub (the phase-1 re-source advice that follows
-    from EMPTY would then aim at the wrong disease). Encryption.xml's font
-    obfuscation entries are reported separately: readable ones are benign
-    publisher embedding (OBFUSCATED advisory), an unreadable one is a broken
-    font (damage), and only the non-obfuscation algorithms imply DRM.
-    """
-    drm_n = sum(1 for n in book.encrypted if n not in book.obfuscated_declared)
-    return {
-        "n": len(book.corrupt),
-        "first": book.corrupt[0] if book.corrupt else "",
-        "encrypted_n": len(book.encrypted),
-        "encrypted_first": book.encrypted[0] if book.encrypted else "",
-        "encrypted_drm_n": drm_n,
-        "obfuscated_n": len(book.obfuscated),
-        "obfuscated_first": book.obfuscated[0] if book.obfuscated else "",
-        "dup_entries": book.dup_entries,
-    }
-
-
-def _archive_owns_body(r: dict) -> bool:
-    """True when the archive verdict owns the book's body-text story: a
-    corrupt entry decompresses to nothing and DRM-encrypted spine docs read
-    as empty text, so emptytext/completeness would report the wrong disease
-    (an EMPTY verdict beside the ENCRYPTED skip)."""
-    return bool(r["n"]) or bool(r["encrypted_drm_n"])
-
-
-def _corrupt_verdict(r: dict) -> tuple[bool, str, list[str]]:
-    if r.get("encrypted_n") and not r.get("encrypted_drm_n"):
-        # every unreadable declared entry is font-obfuscation: a broken
-        # font, not a business model. Damage; the re-source advice is right.
-        return (
-            True,
-            "CORRUPT",
-            [
-                f"unreadable obfuscated font(s): {r['encrypted_n']} "
-                f"(first: {r['encrypted_first']}): broken, not DRM; re-source"
-            ],
-        )
-    if r.get("encrypted_n"):
-        lines = []
-        if r.get("n"):
-            lines.append(
-                f"corrupt:{r['n']} (first: {r['first']}): damaged archive; re-source"
-            )
-        lines.append(
-            f"encrypted:{r['encrypted_drm_n']} (first: {r['encrypted_first']})"
-            ": DRM-protected; not repairable, skip"
-        )
-        return (
-            True,
-            "ENCRYPTED" if not r.get("n") else "CORRUPT",
-            lines,
-        )
-    if r.get("n"):
-        lines = [f"corrupt:{r['n']} (first: {r['first']}): damaged archive; re-source"]
-        if r.get("dup_entries"):
-            lines.append(
-                f"duplicate entries: {r['dup_entries']} (zip resolves last-wins; "
-                "which copy wins is undefined)"
-            )
-        return (
-            True,
-            "CORRUPT",
-            lines,
-        )
-    if r.get("obfuscated_n"):
-        return (
-            False,
-            "OBFUSCATED",
-            [
-                f"obfuscated font(s): {r['obfuscated_n']} "
-                f"(first: {r['obfuscated_first']}): publisher embedding, "
-                "readable; benign"
-            ],
-        )
-    return (False, "OK", [])
-
-
 # ----------------------------------------------------------------------------
 # Analyzer: spine integrity (ToC bloat vs a true fragment)
 # ----------------------------------------------------------------------------
-
-
-def spine_integrity(book: Book) -> dict:
-    """Classify absent ToC/NCX targets.
-
-    The official Wandering Inn builds ship series-wide ToC manifests (~750
-    references vs 14-19 real content docs): `convention` when the absent
-    count is ~= the reference count and the present docs' chapter span is
-    consecutive — reported, never flagged. A broken span means the book is
-    missing part of itself: `fragment`, flagged. Unnumbered or absent==0
-    cases are `ok`/`unknown` (silent or advisory).
-    """
-    absent, refs = book.toc_absent, book.toc_refs
-    if absent == 0:
-        return {"class": "ok", "refs": refs, "absent": 0}
-    if not book.spine:
-        # a spineless book has no span to judge; it used to fall through to
-        # nums[0] and IndexError the whole library/directory run
-        return {"class": "unknown", "refs": refs, "absent": absent}
-    nums = []
-    for doc in book.spine:
-        found = re.findall(r"\d+", doc.rsplit("/", 1)[-1])
-        if not found:
-            return {"class": "unknown", "refs": refs, "absent": absent}
-        nums.append(int(found[-1]))
-    nums = sorted(set(nums))  # part1a/part1b carries ONE chapter number, not two
-    span = (
-        "consecutive" if nums == list(range(nums[0], nums[0] + len(nums))) else "broken"
-    )
-    if refs >= 20 and absent >= refs * 0.9 and span == "consecutive":
-        return {"class": "convention", "refs": refs, "absent": absent}
-    if span == "broken":
-        return {"class": "fragment", "refs": refs, "absent": absent}
-    return {"class": "unknown", "refs": refs, "absent": absent}
-
-
-def _spine_verdict(r: dict) -> tuple[bool, str, list[str]]:
-    if r["class"] == "fragment":
-        return (
-            True,
-            "FRAGMENT",
-            [f"toc {r['refs']} refs, {r['absent']} absent: span broken"],
-        )
-    if r["class"] == "convention":
-        return (
-            False,
-            "ADVISORY",
-            [
-                f"toc {r['refs']} refs, {r['absent']} absent (series-wide manifest convention)"
-            ],
-        )
-    return (
-        False,
-        "ADVISORY",
-        [f"toc {r['refs']} refs, {r['absent']} absent (unjudgeable span)"],
-    )
 
 
 # ----------------------------------------------------------------------------
@@ -3314,29 +3036,6 @@ def _obfuscated_sections(hits) -> int:
 # Runner
 # ----------------------------------------------------------------------------
 
-# The a11y analyzer's matchers: the same quote-aware lazy tag shape the
-# other scan matchers use, plus the decorative-role exclusion (a plain
-# attribute search, no walker needed on the pre-read doc text)
-_A11Y_IMG_TAG_RE = re.compile(
-    r"""<img\b(?=[\s/>])((?:"[^"]*"|'[^']*'|[^>"'])*?)\s*(/?)>""",
-    re.IGNORECASE | re.DOTALL,
-)
-_A11Y_DECORATIVE_RE = re.compile(
-    r"""(?:\brole\s*=\s*["'](?:presentation|none)["']|\baria-hidden\s*=\s*["'](?:true|1)["'])""",
-    re.IGNORECASE,
-)
-_A11Y_ALT_RE = re.compile(
-    r"""(?:^|\s)alt\s*=\s*(["'])((?:(?!\1).)*)\1""", re.IGNORECASE
-)
-_A11Y_HREF_RE = re.compile(
-    r"""(?:^|\s)(?:[\w.-]+:)?href\s*=\s*(["'])((?:(?!\1).)*)\1""",
-    re.IGNORECASE,
-)
-_A11Y_HTML_ROOT_RE = re.compile(
-    r"""<html\b(?=[\s/>])((?:"[^"]*"|'[^']*'|[^>"'])*?)\s*(/?)>""",
-    re.IGNORECASE | re.DOTALL,
-)
-
 ALL: tuple[str, ...] = (
     "content",
     "pagenumbers",
@@ -3386,64 +3085,6 @@ def _dir_dispatch(
         "imagescan": lambda b: _imagescan_dir(analyze_imagescan(b)),
         "a11y": lambda b: _a11y_dir(analyze_a11y(b)),
     }
-
-
-def _record_verdict(
-    record: dict, key: str, verdict: tuple[bool, str, list[str]]
-) -> None:
-    """Fold one analyzer verdict into a book's audit --json record."""
-    problem, status, lines = verdict
-    record["verdicts"][key] = {
-        "problem": problem,
-        "status": status,
-        "details": list(lines),
-    }
-    if problem:
-        record["status"] = "problem"
-
-
-def write_audit_json(
-    json_path: str | Path,
-    records: list[dict],
-    *,
-    root: Path,
-    selected: list[str],
-    min_chars: int,
-    thin_chars: int,
-    max_doc_chars: int,
-    scanned: int,
-    error_count: int,
-) -> bool:
-    """Emit the machine-readable audit report (audit --json FILE).
-
-    Same shape as library --json: mode/root/summary plus one record per file
-    carrying per-analyzer verdicts (problem/status/details). This is the
-    contract every downstream consumer of the phase-1 EPUB slice reads.
-    Returns False (and reports) when the write fails: the caller turns that
-    into a trouble exit instead of losing the run's summary to a traceback.
-    """
-    payload = {
-        "mode": "audit",
-        "root": str(root),
-        "analyzers": sorted(set(selected) | {"archive", "spine"}),
-        "thresholds": {
-            "min_chars": min_chars,
-            "thin_chars": thin_chars,
-            "max_doc_chars": max_doc_chars,
-        },
-        "summary": {
-            "scanned": scanned,
-            "problems": sum(1 for r in records if r["status"] == "problem"),
-            "errors": error_count,
-        },
-        "books": records,
-    }
-    try:
-        write_json(Path(json_path).expanduser(), payload)
-        return True
-    except OSError as e:
-        print(f"ERROR: could not write --json file {json_path}: {e}", file=sys.stderr)
-        return False
 
 
 def run_library(

@@ -27,6 +27,7 @@ from pathlib import Path
 from ._checks import CheckResult as CheckResult
 from ._checks import counts_from_json as _counts_from_json
 from ._checks import no_worse as no_worse
+from ._oracle_launcher import JAVA_COUNT_FIELD, jar_from_launcher
 
 _SUMMARY_RE = re.compile(
     r"Messages:\s*(\d+)\s+fatals?\s*/\s*(\d+)\s+errors?\s*/\s*(\d+)\s+warnings?"
@@ -117,7 +118,8 @@ def _english_locale_env() -> dict[str, str]:
     return env
 
 
-_DAEMON_JAVA = """
+_DAEMON_JAVA = (
+    """
 import java.io.File;
 import java.io.StringWriter;
 import java.io.PrintWriter;
@@ -132,25 +134,9 @@ public class FastDaemon {
     // subprocess oracle by construction, never by imitation: the human
     // summary counts message occurrences while the JSON checker block
     // counts aggregated messages, and the gate is calibrated on the latter.
-    static int field(String json, String name) {
-        int i = json.indexOf(name);
-        while (i != -1) {
-            int j = i + name.length();
-            while (j < json.length() && (json.charAt(j) == ' '
-                    || json.charAt(j) == ':' || json.charAt(j) == '"')) {
-                j++;
-            }
-            if (j < json.length() && Character.isDigit(json.charAt(j))) {
-                int k = j;
-                while (k < json.length() && Character.isDigit(json.charAt(k))) {
-                    k++;
-                }
-                return Integer.parseInt(json.substring(j, k));
-            }
-            i = json.indexOf(name, i + 1);
-        }
-        return -1;
-    }
+"""
+    + JAVA_COUNT_FIELD
+    + """
 
     public static void main(String[] args) throws Exception {
         Scanner scanner = new Scanner(System.in);
@@ -184,6 +170,7 @@ public class FastDaemon {
     }
 }
 """
+)
 
 
 def _sweep_stale_daemon_dirs(max_age_s: int = 24 * 3600) -> None:
@@ -240,12 +227,9 @@ class _EpubcheckDaemon:
         try:
             with open(epubcheck_bin) as f:
                 script = f.read()
-            m = re.search(
-                r"java\s+(?:-[^ ]+\s+)*-jar\s+[\"'\\]*([^\s\"'\\]+\.jar)", script
-            )
-            if not m:
+            jar_path = jar_from_launcher(script)
+            if jar_path is None:
                 return False
-            jar_path = os.path.expandvars(m.group(1))
             if not os.path.exists(jar_path):
                 return False
 

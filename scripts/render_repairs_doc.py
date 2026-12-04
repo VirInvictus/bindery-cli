@@ -2,7 +2,7 @@
 """Regenerate docs/repairs.md from the live repair-flag table.
 
 docs/repairs.md is the checked-in render of `_REPAIR_FLAG_TABLE` in
-src/bindery/cli.py: the same rows `bindery repair --help-repairs` prints, so
+src/bindery/_repair_options.py: the same rows `bindery repair --help-repairs` prints, so
 the page and the terminal reference cannot drift apart.
 tests/test_repairs_doc.py pins the committed file to the live table, so run
 this in any change that touches a flag's short or long text:

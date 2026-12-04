@@ -13,9 +13,7 @@ stray files there are a session regression).
 The census harness embeds its Java like validate.py's FastDaemon does (JEP
 330 single-file launcher, no javac, compiled in memory at start): the wheel
 ships the package, not scripts/, and scripts/fast_sweep.py is a benchmarking
-tool outside the repair contract. The jar-locating regex is deliberately the
-same shape as fast_sweep.py's; the duplication is the price of keeping
-scripts/ unshipped. Counting matches the subprocess oracle by construction,
+tool outside the repair contract. Counting matches the subprocess oracle by construction,
 never by imitation: the live report getters count message occurrences while
 the JSON document generate() serializes (what epubcheck --json emits and what
 the gate is calibrated on) counts aggregated messages, so the harness scans
@@ -26,7 +24,6 @@ from __future__ import annotations
 
 import json
 import os
-import re
 import shutil
 import subprocess
 import sys
@@ -39,6 +36,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from . import __version__
+from ._oracle_launcher import JAVA_COUNT_FIELD, jar_from_launcher
 from ._reports import write_json
 
 SCHEMA = "bindery-observe-v2"
@@ -51,7 +49,8 @@ SCHEMA_V1 = "bindery-observe-v1"
 # missing-rows warning; the observe harness closes that gap instead).
 OBSERVE_SENTINEL = "-1,-1,-1"
 
-_OBSERVE_JAVA = """\
+_OBSERVE_JAVA = (
+    """\
 import java.io.File;
 import java.io.PrintWriter;
 import java.io.StringWriter;
@@ -70,25 +69,9 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 public class ObserveSweep {
     private static final Pattern CODE = Pattern.compile("([A-Z]{3}-\\\\d{3})");
 
-    static int field(String json, String name) {
-        int i = json.indexOf(name);
-        while (i != -1) {
-            int j = i + name.length();
-            while (j < json.length() && (json.charAt(j) == ' '
-                    || json.charAt(j) == ':' || json.charAt(j) == '"')) {
-                j++;
-            }
-            if (j < json.length() && Character.isDigit(json.charAt(j))) {
-                int k = j;
-                while (k < json.length() && Character.isDigit(json.charAt(k))) {
-                    k++;
-                }
-                return Integer.parseInt(json.substring(j, k));
-            }
-            i = json.indexOf(name, i + 1);
-        }
-        return -1;
-    }
+"""
+    + JAVA_COUNT_FIELD
+    + """
 
     // Schema v2 (issue #13): the code token carries both scales, per code as
     // CODE:messages:occurrences — messages = aggregated JSON entries (one per
@@ -195,10 +178,10 @@ public class ObserveSweep {
     }
 }
 """
+)
 
 # Same shape fast_sweep.py uses: the epubcheck launcher is a shell script
 # whose java line names the real jar.
-_JAR_RE = re.compile(r"""java\s+(?:-[^ ]+\s+)*-jar\s+["'\\]*([^\s"'\\]+\.jar)""")
 
 
 @dataclass(frozen=True)
@@ -221,10 +204,10 @@ def _find_epubcheck_jar() -> Path | None:
     launcher = shutil.which("epubcheck")
     if not launcher:
         return None
-    m = _JAR_RE.search(Path(launcher).read_text())
-    if not m:
+    jar_path = jar_from_launcher(Path(launcher).read_text())
+    if jar_path is None:
         return None
-    jar = Path(os.path.expandvars(m.group(1))).expanduser()
+    jar = Path(jar_path).expanduser()
     return jar if jar.is_file() else None
 
 

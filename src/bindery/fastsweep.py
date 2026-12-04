@@ -39,6 +39,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import NamedTuple
 
+from bindery._oracle_launcher import JAVA_COUNT_FIELD, jar_from_launcher
 from bindery.library import iter_epubs
 
 
@@ -56,12 +57,8 @@ class EpubveriBook(NamedTuple):
     codes: dict[str, int]
 
 
-# The epubcheck launcher is a shell script whose java line names the real
-# jar; the env var and the explicit path override it. Same shape validate's
-# daemon uses to find the same jar.
-_JAR_RE = re.compile(r"""java\s+(?:-[^ ]+\s+)*-jar\s+["'\\]*([^\s"'\\]+\.jar)""")
-
-_FASTSWEEP_JAVA = r"""
+_FASTSWEEP_JAVA = (
+    r"""
 import java.io.File;
 import java.io.PrintWriter;
 import java.io.StringWriter;
@@ -117,25 +114,9 @@ public class FastSweep {
     // JSON checker block that generate() serializes (what epubcheck --json
     // emits and what bindery's gate is calibrated on) counts aggregated
     // messages. Same scan shape the embedded FastDaemon uses (validate.py).
-    private static int field(String json, String name) {
-        int i = json.indexOf(name);
-        while (i != -1) {
-            int j = i + name.length();
-            while (j < json.length() && (json.charAt(j) == ' '
-                    || json.charAt(j) == ':' || json.charAt(j) == '"')) {
-                j++;
-            }
-            if (j < json.length() && Character.isDigit(json.charAt(j))) {
-                int k = j;
-                while (k < json.length() && Character.isDigit(json.charAt(k))) {
-                    k++;
-                }
-                return Integer.parseInt(json.substring(j, k));
-            }
-            i = json.indexOf(name, i + 1);
-        }
-        return -1;
-    }
+"""
+    + JAVA_COUNT_FIELD
+    + """
 
     public static void main(String[] args) throws Exception {
         String mode = "audit";
@@ -229,6 +210,7 @@ public class FastSweep {
     }
 }
 """
+)
 
 
 def find_jar(explicit: str | None = None) -> Path:
@@ -240,12 +222,12 @@ def find_jar(explicit: str | None = None) -> Path:
     elif env := os.environ.get("EPUBCHECK_JAR"):
         jar = Path(env).expanduser()
     elif launcher := shutil.which("epubcheck"):
-        m = _JAR_RE.search(Path(launcher).read_text())
-        if not m:
+        jar_path = jar_from_launcher(Path(launcher).read_text())
+        if jar_path is None:
             raise FastSweepError(
                 f"cannot find a jar path in the epubcheck launcher {launcher}"
             )
-        jar = Path(os.path.expandvars(m.group(1))).expanduser()
+        jar = Path(jar_path).expanduser()
     else:
         raise FastSweepError("epubcheck not found; install it or pass --jar")
     if not jar.is_file():

@@ -1,6 +1,6 @@
 # Opt-in repairs reference
 
-<!-- Generated from _REPAIR_FLAG_TABLE in src/bindery/cli.py by
+<!-- Generated from _REPAIR_FLAG_TABLE in src/bindery/_repair_options.py by
      scripts/render_repairs_doc.py and pinned by tests/test_repairs_doc.py.
      Edit the table, not this page. -->
 
