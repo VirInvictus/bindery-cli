@@ -1,5 +1,17 @@
 # bindery-cli Patch Notes
 
+## v1.7.2 (2026-12-04)
+
+### The CLI and Calibre plugin share the epubcheck comparison
+
+The CLI and the plugin's optional epubcheck mode use the same structured
+count parser and regression predicate. The plugin still applies its
+default-only repair set, with the same timeout and handling for an
+unanswered check. Its zip vendors the shared helper byte-identically
+with the repair core (#69).
+
+Suite: 1229 tests.
+
 ## v1.7.1 (2026-12-04)
 
 ### Repair reports share their fields and EPUB tests share their fixtures

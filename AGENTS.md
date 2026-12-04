@@ -349,7 +349,7 @@ The rules that bite. Each states the rule and the one reason behind it.
 ### Plugin compatibility (plugin/, scripts/build_plugin.py)
 
 - The vendored modules (`transforms.py`, `epub.py`, `pagination.py`,
-  `watermark.py`, `reserialize.py`) are byte-identical to `src/bindery/`, and a
+  `watermark.py`, `reserialize.py`, `_checks.py`) are byte-identical to `src/bindery/`, and a
   drift test pins the equality. The zip root is a package, so their relative imports
   resolve unchanged.
 - **Grammar floor: everything Calibre embeds must parse these modules.** Calibre 7.x

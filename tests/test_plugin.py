@@ -1,7 +1,7 @@
 """The Bindery Repair Calibre plugin: zip build drift, import shape, and
 run() behavior under a stubbed calibre namespace.
 
-The plugin vendors the repair core's five modules byte-identically; the
+The plugin vendors the repair core modules and shared epubcheck checks byte-identically; the
 loader (calibre/customize/zipplugin.py) imports every zip-root .py as a
 submodule of the plugin package, which is exactly the import shape these
 tests install, so behavior tested here is behavior that ships."""
@@ -15,6 +15,7 @@ import types
 import unittest
 import zipfile
 from collections import namedtuple
+from unittest.mock import patch
 
 REPO = pathlib.Path(__file__).resolve().parents[1]
 PLUGIN_DIR = REPO / "plugin"
@@ -26,6 +27,7 @@ VENDOR_MODULES = (
     "pagination.py",
     "watermark.py",
     "reserialize.py",
+    "_checks.py",
 )
 
 
@@ -329,17 +331,12 @@ class TestPluginRun(unittest.TestCase):
             }
         )
 
-        def fake_counts(plugin, path, cmd):
-            # the original measures clean, the repaired copy "regresses"
-            return _Counts(0, 0, 0) if path == p else _Counts(1, 0, 0)
-
-        self.plugin_module.BinderyRepair._epubcheck_counts = fake_counts
-        self.addCleanup(
-            delattr,
-            self.plugin_module.BinderyRepair,
+        with patch.object(
+            self.plugin,
             "_epubcheck_counts",
-        )
-        out = self.plugin.run(str(p))
+            side_effect=[_Counts(0, 0, 0), _Counts(1, 0, 0)],
+        ):
+            out = self.plugin.run(str(p))
         self.assertEqual(out, str(p))
         self.assertIn("refused:", self._log())
 
@@ -351,15 +348,10 @@ class TestPluginRun(unittest.TestCase):
                 "epubcheck_path": "/usr/bin/false",
             }
         )
-        self.plugin_module.BinderyRepair._epubcheck_counts = lambda plugin, path, cmd: (
-            _Counts(1, 0, 0)
-        )
-        self.addCleanup(
-            delattr,
-            self.plugin_module.BinderyRepair,
-            "_epubcheck_counts",
-        )
-        out = self.plugin.run(str(p))
+        with patch.object(
+            self.plugin, "_epubcheck_counts", return_value=_Counts(1, 0, 0)
+        ):
+            out = self.plugin.run(str(p))
         self.assertNotEqual(out, str(p))
         self.assertIn("fixed:", self._log())
 
@@ -371,15 +363,28 @@ class TestPluginRun(unittest.TestCase):
                 "epubcheck_path": "/usr/bin/false",
             }
         )
-        self.plugin_module.BinderyRepair._epubcheck_counts = lambda plugin, path, cmd: (
-            None
-        )
-        self.addCleanup(
-            delattr,
-            self.plugin_module.BinderyRepair,
-            "_epubcheck_counts",
-        )
-        out = self.plugin.run(str(p))
+        with patch.object(self.plugin, "_epubcheck_counts", return_value=None):
+            out = self.plugin.run(str(p))
         # an unanswered measurement never refuses the (safe) default pass
         self.assertNotEqual(out, str(p))
         self.assertIn("fixed:", self._log())
+
+    def test_experimental_epubcheck_reads_structured_counts(self):
+        with patch.object(self.plugin_module.subprocess, "run") as run:
+            for payload, expected in (
+                ({"checker": {"nFatal": "1", "nError": 2, "nWarning": 3}}, (1, 2, 3)),
+                ({"checker": {"nFatal": 0, "nError": 0}}, None),
+                ({"checker": []}, None),
+                (None, None),
+            ):
+                with self.subTest(payload=payload):
+                    run.return_value.stdout = json.dumps(payload)
+                    counts = self.plugin._epubcheck_counts(
+                        pathlib.Path("test.epub"), "epubcheck"
+                    )
+                    actual = (
+                        None
+                        if counts is None
+                        else (counts.fatals, counts.errors, counts.warnings)
+                    )
+                    self.assertEqual(actual, expected)

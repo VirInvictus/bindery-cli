@@ -1336,8 +1336,8 @@ the gate never sees.
 Each release vendors the repair core into a Calibre plugin zip,
 `BinderyRepair-v<VERSION>.zip`, generated from the tagged tree by
 `scripts/build_plugin.py` and attached to the GitHub release. The zip carries
-`transforms.py`, `epub.py`, `pagination.py`, `watermark.py`, and
-`reserialize.py` byte-identical to `src/bindery/` (the zip root is a package,
+`transforms.py`, `epub.py`, `pagination.py`, `watermark.py`, `reserialize.py`,
+and `_checks.py`, byte-identical to `src/bindery/` (the zip root is a package,
 so their relative imports resolve unchanged; a suite drift test pins the
 equality) plus the plugin entry `plugin/__init__.py` with the version tuple
 substituted from the single-source version, `VERSION` in

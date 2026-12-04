@@ -12,7 +12,6 @@ and trusts the RepairReport alone.
 from __future__ import annotations
 
 import atexit
-import json
 import os
 import queue
 import re
@@ -23,22 +22,15 @@ import tempfile
 import threading
 import time
 import zipfile
-from dataclasses import dataclass
 from pathlib import Path
+
+from ._checks import CheckResult as CheckResult
+from ._checks import counts_from_json as _counts_from_json
+from ._checks import no_worse as no_worse
 
 _SUMMARY_RE = re.compile(
     r"Messages:\s*(\d+)\s+fatals?\s*/\s*(\d+)\s+errors?\s*/\s*(\d+)\s+warnings?"
 )
-
-
-@dataclass(frozen=True)
-class CheckResult:
-    fatals: int
-    errors: int
-    warnings: int
-
-    def __str__(self) -> str:
-        return f"{self.fatals}f/{self.errors}e/{self.warnings}w"
 
 
 class OracleTimeout(RuntimeError):
@@ -123,28 +115,6 @@ def _english_locale_env() -> dict[str, str]:
     opts = env.get("JAVA_TOOL_OPTIONS", "")
     env["JAVA_TOOL_OPTIONS"] = f"{opts} -Duser.language=en -Duser.country=US".strip()
     return env
-
-
-def _counts_from_json(stdout: str) -> CheckResult | None:
-    """Parse counts from epubcheck's locale-independent `--json -` output.
-
-    epubcheck 5.x puts the totals under "checker" (nFatal/nError/nWarning,
-    verified against 5.3.0). Anything unexpected returns None so the caller
-    can fall back to the summary-line regex.
-    """
-    try:
-        data = json.loads(stdout)
-    except json.JSONDecodeError:
-        return None
-    checker = data.get("checker") if isinstance(data, dict) else None
-    if not isinstance(checker, dict):
-        return None
-    try:
-        return CheckResult(
-            int(checker["nFatal"]), int(checker["nError"]), int(checker["nWarning"])
-        )
-    except (KeyError, TypeError, ValueError):
-        return None
 
 
 _DAEMON_JAVA = """
@@ -573,18 +543,3 @@ def gate(before: CheckResult, after: CheckResult) -> str:
     if after.errors > before.errors:
         return "reject"
     return "accept" if after.errors < before.errors else "noop"
-
-
-def no_worse(before: CheckResult, after: CheckResult) -> bool:
-    """The acceptance bar for a repair whose gain epubcheck cannot see: the three
-    lossy strips (page numbers, broken tags, watermarks; the dropped-marker count
-    rides them) and --fix-cover, whose cover wiring is not a schema finding. Unlike
-    `gate`, it does not demand a measured improvement; it only forbids a
-    regression: no net-new fatals, and no new errors unless fatals were already
-    masking them. The bar the absorbed oceanstrip tool used: 'no more fatals or
-    errors than the original'."""
-    if after.fatals > before.fatals:
-        return False
-    if before.fatals == 0 and after.errors > before.errors:
-        return False
-    return True

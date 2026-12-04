@@ -42,7 +42,6 @@ import json
 import os
 import subprocess
 import zipfile
-from collections import namedtuple
 from pathlib import Path
 
 __PLUGIN_VERSION__ = (0, 0, 0)  # substituted by scripts/build_plugin.py
@@ -53,12 +52,11 @@ __PLUGIN_VERSION__ = (0, 0, 0)  # substituted by scripts/build_plugin.py
 from calibre.customize import FileTypePlugin
 
 from . import epub as _bindery_epub
+from ._checks import CheckResult, counts_from_json, no_worse
 
 DEFAULT_MAX_SIZE_MB = 150
 DEFAULT_MAX_LOG_MB = 2
 _EPUB_SUFFIXES = (".epub",)
-# the slice of validate.CheckResult the experimental mode needs
-_EcCounts = namedtuple("_EcCounts", "fatals errors warnings")
 
 
 class BinderyRepair(FileTypePlugin):
@@ -238,13 +236,9 @@ class BinderyRepair(FileTypePlugin):
         after = self._epubcheck_counts(dst, epubcheck)
         if before is None or after is None:
             return None
-        if after.fatals > before.fatals:
-            return False
-        if before.fatals == 0 and after.errors > before.errors:
-            return False
-        return True
+        return no_worse(before, after)
 
-    def _epubcheck_counts(self, path: Path, epubcheck: str):
+    def _epubcheck_counts(self, path: Path, epubcheck: str) -> CheckResult | None:
         try:
             proc = subprocess.run(
                 [epubcheck, "--json", "-", str(path)],
@@ -254,16 +248,7 @@ class BinderyRepair(FileTypePlugin):
             )
         except (OSError, subprocess.TimeoutExpired):
             return None
-        try:
-            data = json.loads(proc.stdout)
-            checker = data["checker"]
-            return _EcCounts(
-                int(checker["nFatal"]),
-                int(checker["nError"]),
-                int(checker["nWarning"]),
-            )
-        except (json.JSONDecodeError, KeyError, TypeError, ValueError):
-            return None
+        return counts_from_json(proc.stdout)
 
     # ---- plugin housekeeping
 
