@@ -1,5 +1,21 @@
 # bindery-cli Patch Notes
 
+## v1.7.0 (2026-12-04)
+
+### Fast sweeps can compare epubcheck with epubveri
+
+`fast-sweep --epubveri` runs a user-installed second validator. Save its
+per-book result with `--oracle-out`, or use `--mode extract --summary` to
+see disagreements and count the extra findings on each side (#76).
+
+The comparison reads epubcheck's structured message IDs as written. An
+underscore or a letter suffix can distinguish two findings. A missing
+validator leaves an epubcheck-only sweep, and a book without a result
+from both validators is marked unavailable in the comparison. epubcheck
+remains the sole authority for accepting repairs.
+
+Suite: 1228 tests.
+
 ## v1.6.1 (2026-12-04)
 
 ### Placeholder titles stay quiet and mislabeled images get their extensions back

@@ -662,8 +662,9 @@ class _HelpJsonAction(argparse.Action):
                     "(rejected/error/unreadable/partial) and an unscoped "
                     "sweep; 1 invocation problem",
                     "fast-sweep": "0 swept (a missing audit row warns on "
-                    "stderr; the books stay candidates); 1 invocation "
-                    "problem",
+                    "stderr; the books stay candidates; missing optional epubveri "
+                    "warns and falls back to epubcheck); 1 invocation problem "
+                    "(including a failed epubveri version probe)",
                 },
             },
             "calibre_gates": [
@@ -3128,18 +3129,65 @@ def run_fast_sweep(args) -> int:
     if args.summary and args.mode != "extract":
         print("error: --summary works with --mode=extract", file=sys.stderr)
         return 1
+    if args.oracle_out and not args.epubveri:
+        print("error: --oracle-out requires --epubveri", file=sys.stderr)
+        return 1
+    comparison = None
     try:
         # the root check first: a missing-input path is a usage-class error
         # and must not be shadowed by the toolchain probe on a machine
         # without epubcheck (CI's red run on 45a9549 was exactly that)
         paths = fastsweep.collect_paths(args.root, args.from_file)
+        if args.oracle_out:
+            protected = {Path(path).resolve() for path in paths}
+            if args.out:
+                protected.add(args.out.resolve())
+            if args.from_file and args.from_file != "-":
+                protected.add(Path(args.from_file).resolve())
+            if args.oracle_out.resolve() in protected:
+                raise fastsweep.FastSweepError(
+                    "--oracle-out must differ from input and --out paths"
+                )
         jar = fastsweep.find_jar(args.jar)
-        lines = fastsweep.run(paths, args.mode, jar)
+        binary = fastsweep.find_epubveri() if args.epubveri else None
+        if binary is None:
+            if args.epubveri:
+                print(
+                    "warning: epubveri not found; running epubcheck only",
+                    file=sys.stderr,
+                )
+            lines = fastsweep.run(paths, args.mode, jar)
+        else:
+            comparison = fastsweep.run_comparison(paths, jar, binary)
+            checker, veri = comparison
+            lines = fastsweep.comparison_output(checker, args.mode)
+            missing = len(veri.keys() - checker.keys())
+            if missing:
+                print(
+                    f"warning: {missing} book(s) produced no epubcheck row",
+                    file=sys.stderr,
+                )
+            unavailable = sum(
+                not fastsweep.has_epubveri_result(book) for book in veri.values()
+            )
+            if unavailable:
+                print(
+                    f"warning: {unavailable} book(s) produced no comparable epubveri result",
+                    file=sys.stderr,
+                )
+            if args.oracle_out:
+                rows = fastsweep.epubveri_output(veri)
+                args.oracle_out.write_text(
+                    "\n".join(rows) + ("\n" if rows else ""), encoding="utf-8"
+                )
+        if args.out:
+            args.out.write_text("\n".join(lines) + ("\n" if lines else ""))
     except (
         fastsweep.FastSweepError,
         subprocess.CalledProcessError,
         FileNotFoundError,
         OSError,
+        json.JSONDecodeError,
     ) as e:
         reason = (
             f"java failed: {e}"
@@ -3150,13 +3198,13 @@ def run_fast_sweep(args) -> int:
         return 1
     for line in lines:
         print(line)
-    if args.out:
-        args.out.write_text("\n".join(lines) + ("\n" if lines else ""))
     if args.summary:
         agg = fastsweep.summarize(lines)
         print(f"\n{len(lines)} book(s) with findings; top error codes:")
         for code, n in agg["occurrences"].most_common(30):
             print(f"{code}: {n} occurrence(s) in {agg['books'][code]} book(s)")
+        if comparison is not None:
+            print("\n".join(fastsweep.divergence_summary(*comparison)))
     return 0
 
 
@@ -3593,6 +3641,8 @@ def build_parser() -> argparse.ArgumentParser:
         "(header line included); --mode extract prints `path ||| CODE,CODE` "
         "for books with findings and --summary aggregates it per code. "
         "Needs java and epubcheck on PATH (or --jar / EPUBCHECK_JAR). "
+        "--epubveri runs a second, advisory validator if installed. "
+        "With --summary, it adds a per-book comparison. "
         "Exit codes: 0 swept (a missing audit row warns on stderr and "
         "still exits 0; the books stay candidates), 1 invocation problem "
         "(no root, no java, no epubcheck jar, --summary without extract)",
@@ -3637,6 +3687,17 @@ def build_parser() -> argparse.ArgumentParser:
         "--summary",
         action="store_true",
         help="aggregate extract-mode output into a per-code report",
+    )
+    fs.add_argument(
+        "--epubveri",
+        action="store_true",
+        help="compare against a user-installed epubveri (EPUBVERI_BIN or PATH)",
+    )
+    fs.add_argument(
+        "--oracle-out",
+        type=Path,
+        metavar="PATH",
+        help="write epubveri per-book results to PATH (requires --epubveri)",
     )
     fs.set_defaults(func=run_fast_sweep)
     return ap

@@ -323,6 +323,9 @@ The rules that bite. Each states the rule and the one reason behind it.
   after counts, unapplied books at their before counts. A refused candidate's
   projected after-state is its own labeled `rejected_projection` line, never summed
   into the totals.
+- The optional `fast-sweep --epubveri` comparison reads `messages[].ID` verbatim.
+  A missing side of the join is unavailable, since an empty ID set requires a
+  completed report. epubveri stays an external advisory process in `fast-sweep`.
 
 ### Library replacement (library.py)
 

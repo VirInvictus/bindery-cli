@@ -3,13 +3,18 @@ iter_epubs (.caltrash excluded), the classpath spells the jar and its lib/,
 the summary aggregates per code, and the JEP 330 launch answers real
 epubcheck counts when a Java toolchain is present."""
 
+import io
+import os
 import shutil
 import tempfile
 import unittest
 import zipfile
+from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
+from unittest.mock import patch
 
 from bindery import fastsweep
+from bindery.cli import main
 
 
 def _java_toolchain_available() -> bool:
@@ -89,8 +94,145 @@ class TestFindJar(unittest.TestCase):
             fastsweep.run([], "nope", Path("/dev/null"))
 
 
+class TestEpubveri(unittest.TestCase):
+    def test_probe_distinguishes_missing_and_broken(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            binary = Path(tmp) / "validator"
+            with patch.dict(os.environ, {"EPUBVERI_BIN": str(binary), "PATH": tmp}):
+                self.assertIsNone(fastsweep.find_epubveri())
+                binary.write_text("#!/bin/sh\nprintf 'unrecognized version\\n'\n")
+                binary.chmod(0o755)
+                with self.assertRaisesRegex(
+                    fastsweep.FastSweepError, "epubveri --version"
+                ):
+                    fastsweep.find_epubveri()
+
+    def test_missing_binary_keeps_epubcheck_stdout_and_warns_once(self):
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            redirect_stdout(io.StringIO()) as out,
+            redirect_stderr(io.StringIO()) as err,
+            patch("bindery.fastsweep.find_jar", return_value=Path("/epubcheck.jar")),
+            patch(
+                "bindery.fastsweep.run", return_value=["fatals,errors,warnings,path"]
+            ),
+            patch.dict(os.environ, {"EPUBVERI_BIN": "/missing/validator"}),
+        ):
+            dst = Path(tmp) / "oracle.txt"
+            rc = main(["fast-sweep", tmp, "--epubveri", "--oracle-out", str(dst)])
+            self.assertEqual(rc, 0)
+            self.assertEqual(out.getvalue(), "fatals,errors,warnings,path\n")
+            self.assertEqual(err.getvalue().count("epubveri not found"), 1)
+            self.assertFalse(dst.exists())
+
+    def test_broken_probe_returns_invocation_error_before_sweeping(self):
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            redirect_stdout(io.StringIO()) as out,
+            redirect_stderr(io.StringIO()) as err,
+            patch("bindery.fastsweep.run") as sweep,
+        ):
+            root = Path(tmp)
+            binary = root / "epubveri"
+            binary.write_text("#!/bin/sh\nexit 3\n")
+            binary.chmod(0o755)
+            jar = root / "checker.jar"
+            jar.touch()
+            with patch.dict(os.environ, {"EPUBVERI_BIN": str(binary)}):
+                rc = main(["fast-sweep", tmp, "--jar", str(jar), "--epubveri"])
+            self.assertEqual(rc, 1)
+            self.assertEqual(out.getvalue(), "")
+            self.assertIn("epubveri --version failed", err.getvalue())
+            sweep.assert_not_called()
+
+    def test_sidecar_cannot_overwrite_an_input(self):
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            redirect_stderr(io.StringIO()) as err,
+        ):
+            epub = _fixture_epub(Path(tmp), "book.epub")
+            original = epub.read_bytes()
+            rc = main(["fast-sweep", tmp, "--epubveri", "--oracle-out", str(epub)])
+            self.assertEqual(rc, 1)
+            self.assertIn("--oracle-out must differ from input", err.getvalue())
+            self.assertEqual(epub.read_bytes(), original)
+
+    def test_summary_preserves_exact_ids_and_reports_missing_results(self):
+        checker = {
+            "/agree.epub": fastsweep.EpubcheckBook((0, 1, 0), {"HTM_054": 1}),
+            "/clean.epub": fastsweep.EpubcheckBook((0, 0, 0), {}),
+            "/diverge.epub": fastsweep.EpubcheckBook((0, 1, 0), {"OPF-086": 3}),
+            "/left.epub": fastsweep.EpubcheckBook((0, 1, 0), {"RSC-001": 2}),
+            "/right.epub": fastsweep.EpubcheckBook((0, 0, 0), {}),
+            "/unavailable.epub": fastsweep.EpubcheckBook((0, 0, 0), {}),
+        }
+        advisory = {
+            "/agree.epub": fastsweep.EpubveriBook(1, {"HTM_054": 2}),
+            "/clean.epub": fastsweep.EpubveriBook(0, {}),
+            "/diverge.epub": fastsweep.EpubveriBook(1, {"OPF-086c": 2}),
+            "/left.epub": fastsweep.EpubveriBook(0, {}),
+            "/right.epub": fastsweep.EpubveriBook(0, {"SPEC-002": 1}),
+            "/unavailable.epub": fastsweep.EpubveriBook(2, {"PKG-018": 1}),
+        }
+        report = "\n".join(fastsweep.divergence_summary(checker, advisory))
+        for label in (
+            "agree",
+            "both-clean",
+            "both-extra",
+            "epubcheck-extra",
+            "epubveri-extra",
+            "unavailable",
+        ):
+            self.assertIn(f"{label}: 1 book(s)", report)
+        self.assertIn("/diverge.epub ||| both-extra ||| OPF-086 ||| OPF-086c", report)
+        self.assertIn("epubcheck OPF-086: 3 occurrence(s) in 1 book(s)", report)
+        self.assertIn("epubveri OPF-086c: 2 occurrence(s) in 1 book(s)", report)
+        self.assertNotIn("PKG-018", report)
+
+
 @unittest.skipUnless(_java_toolchain_available(), "java/epubcheck not installed")
 class TestRun(unittest.TestCase):
+    def test_advisory_sweep_reads_only_message_ids_and_writes_sorted_sidecar(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            epub_b = _fixture_epub(root, "z-RSC-999.epub")
+            epub_a = _fixture_epub(root, "a-RSC-999.epub")
+            binary = root / "validator"
+            binary.write_text(
+                "#!/bin/sh\n"
+                "if [ \"$1\" = '--version' ]; then printf 'epubveri 0.52.0\\n'; exit 0; fi\n"
+                "printf 'HTM_054\\nOPF-086c\\nOPF-086c\\n'\nexit 1\n"
+            )
+            binary.chmod(0o755)
+            sidecar = root / "oracle.txt"
+            with (
+                patch.dict(os.environ, {"EPUBVERI_BIN": str(binary)}),
+                redirect_stdout(io.StringIO()) as out,
+                redirect_stderr(io.StringIO()) as err,
+            ):
+                rc = main(
+                    [
+                        "fast-sweep",
+                        tmp,
+                        "--epubveri",
+                        "--mode",
+                        "extract",
+                        "--summary",
+                        "--oracle-out",
+                        str(sidecar),
+                    ]
+                )
+            self.assertEqual(rc, 0, err.getvalue())
+            extracted = out.getvalue().splitlines()[:2]
+            self.assertTrue(
+                all("RSC-999" not in line.split(" ||| ")[1] for line in extracted)
+            )
+            self.assertIn("both-extra: 2 book(s)", out.getvalue())
+            self.assertEqual(
+                sidecar.read_text().splitlines(),
+                [f"{p} ||| 1 ||| HTM_054,OPF-086c,OPF-086c" for p in (epub_a, epub_b)],
+            )
+
     def test_audit_mode_warning_counts_data_rows_not_the_header(self):
         # the header line is not a data row: one unreadable book (here, a
         # path that does not exist) must warn exactly once, not vanish

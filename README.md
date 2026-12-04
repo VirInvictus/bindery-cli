@@ -477,6 +477,12 @@ library commands use, so `.caltrash` is never swept.
   measures, so selection and gating always agree. A book the JVM cannot read produces
   no row, stays a candidate, and the warning names the count.
 - `--mode=extract` emits per-book error codes; `--summary` prints the per-code report.
+- `--epubveri` compares the census with a user-installed epubveri. Set `EPUBVERI_BIN`
+  to select the executable, or put `epubveri` on `PATH`. With `--mode extract --summary`,
+  the report lists where the validators disagree and counts the extra IDs by book
+  and occurrence. `--oracle-out PATH` saves the epubveri results, including exit codes.
+  If epubveri is missing, the sweep warns and continues with epubcheck. The repair gate
+  always uses epubcheck.
 
 The epubcheck jar is located from the `epubcheck` launcher or from `EPUBCHECK_JAR`
 (`--jar` overrides). `java` must be on `PATH`; there is no javac step.
@@ -485,6 +491,7 @@ The epubcheck jar is located from the `epubcheck` launcher or from `EPUBCHECK_JA
 bindery fast-sweep ~/docs/"Calibre Library" --mode audit --out census.csv
 bindery library --sweep --audit census.csv
 bindery fast-sweep testing_facility --mode extract --summary
+bindery fast-sweep testing_facility --mode extract --summary --epubveri --oracle-out epubveri.txt
 ```
 
 ## Development

@@ -26,6 +26,7 @@ pending Calibre's own cleanup) is never swept.
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import shutil
@@ -34,13 +35,25 @@ import sys
 import tempfile
 import time
 from collections import Counter
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from typing import NamedTuple
 
 from bindery.library import iter_epubs
 
 
 class FastSweepError(RuntimeError):
     """A clean one-line condition: no epubcheck jar, no java, bad root."""
+
+
+class EpubcheckBook(NamedTuple):
+    counts: tuple[int, int, int]
+    codes: dict[str, int]
+
+
+class EpubveriBook(NamedTuple):
+    status: int | None
+    codes: dict[str, int]
 
 
 # The epubcheck launcher is a shell script whose java line names the real
@@ -55,10 +68,14 @@ import java.io.StringWriter;
 import java.util.Scanner;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
+import java.util.TreeMap;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import com.adobe.epubcheck.api.EpubCheck;
 import com.adobe.epubcheck.reporting.CheckingReport;
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
 
 /**
  * Parallel JVM epubcheck sweep. Reads one EPUB path per line from stdin and
@@ -74,6 +91,26 @@ import com.adobe.epubcheck.reporting.CheckingReport;
  */
 public class FastSweep {
     private static final Pattern CODE = Pattern.compile("([A-Z]{3}-\\d{3})");
+    private static final ObjectMapper JSON = new ObjectMapper();
+
+    private static String comparisonRow(String path, String json) throws Exception {
+        JsonNode report = JSON.readTree(json);
+        JsonNode checker = report.path("checker");
+        JsonNode messages = report.path("messages");
+        int f = checker.path("nFatal").asInt(-1);
+        int e = checker.path("nError").asInt(-1);
+        int w = checker.path("nWarning").asInt(-1);
+        if (f < 0 || e < 0 || w < 0 || !messages.isArray()) return null;
+        Map<String, Integer> codes = new TreeMap<>();
+        for (JsonNode message : messages) {
+            String id = message.path("ID").asText("");
+            if (id.isEmpty()) return null;
+            int locations = message.path("locations").size();
+            int additional = message.path("additionalLocations").asInt(0);
+            codes.merge(id, Math.max(1, locations + additional), Integer::sum);
+        }
+        return JSON.writeValueAsString(List.of(path, List.of(f, e, w), codes));
+    }
 
     // Counts must match the subprocess oracle by construction, never by
     // imitation: the live report getters count message occurrences while the
@@ -105,11 +142,12 @@ public class FastSweep {
         for (String a : args) {
             if (a.startsWith("--mode=")) mode = a.substring("--mode=".length()).trim();
         }
-        if (!mode.equals("audit") && !mode.equals("extract")) {
+        if (!mode.equals("audit") && !mode.equals("extract") && !mode.equals("compare")) {
             System.err.println("unknown mode: " + mode + " (use --mode=audit or --mode=extract)");
             System.exit(2);
         }
         final boolean extract = mode.equals("extract");
+        final boolean compare = mode.equals("compare");
 
         List<String> paths = new ArrayList<>();
         try (Scanner scanner = new Scanner(System.in)) {
@@ -118,7 +156,7 @@ public class FastSweep {
                 if (!path.isEmpty()) paths.add(path);
             }
         }
-        if (!extract) {
+        if (mode.equals("audit")) {
             System.out.println("fatals,errors,warnings,path");
         }
 
@@ -138,7 +176,14 @@ public class FastSweep {
                 report.initialize();
                 EpubCheck check = new EpubCheck(epub, report);
                 check.doValidate();
-                if (extract) {
+                if (compare) {
+                    report.generate();
+                    out.flush();
+                    String row = comparisonRow(epub.getCanonicalPath(), sw.toString());
+                    if (row != null) {
+                        synchronized (System.out) { System.out.println(row); }
+                    }
+                } else if (extract) {
                     report.generate();
                     out.flush();
                     if (report.getErrorCount() == 0 && report.getFatalErrorCount() == 0
@@ -234,7 +279,7 @@ def run(paths: list[str], mode: str, jar: Path) -> list[str]:
     """Feed the paths to one JVM and return its output lines. audit mode
     accounts for every book: a missing row would leave that book a candidate
     forever on the bindery side, so the caller is warned by count."""
-    if mode not in ("audit", "extract"):
+    if mode not in ("audit", "extract", "compare"):
         raise FastSweepError(f"unknown mode: {mode}")
     if not paths:
         return []
@@ -279,6 +324,147 @@ def run(paths: list[str], mode: str, jar: Path) -> list[str]:
         return lines
     finally:
         shutil.rmtree(workdir, ignore_errors=True)
+
+
+def find_epubveri() -> str | None:
+    """Probe an optional installed executable before starting the sweep."""
+    configured = os.environ.get("EPUBVERI_BIN")
+    binary = shutil.which(configured or "epubveri")
+    if binary is None and configured and Path(configured).exists():
+        binary = str(Path(configured).absolute())
+    if binary is None:
+        return None
+    try:
+        probe = subprocess.run(
+            [binary, "--version"],
+            capture_output=True,
+            text=True,
+            timeout=10,
+            check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired, UnicodeError) as exc:
+        raise FastSweepError("epubveri --version could not run") from exc
+    if probe.returncode != 0 or not re.fullmatch(
+        r"epubveri\s+\d+\.\d+\.\d+(?:[-+][a-zA-Z0-9.+-]+)?", probe.stdout.strip()
+    ):
+        raise FastSweepError(
+            "epubveri --version failed or returned an unrecognized version"
+        )
+    return binary
+
+
+def _epubveri_book(binary: str, path: str) -> EpubveriBook:
+    try:
+        result = subprocess.run(
+            [binary, "-i", path, "--format", "ids"],
+            capture_output=True,
+            text=True,
+            timeout=300,
+            check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired, UnicodeError):
+        return EpubveriBook(None, {})
+    codes = result.stdout.split()
+    if any(
+        not re.fullmatch(r"[A-Za-z][A-Za-z0-9]*[-_][A-Za-z0-9_-]+", code)
+        for code in codes
+    ):
+        return EpubveriBook(None, {})
+    return EpubveriBook(result.returncode, Counter(codes))
+
+
+def run_comparison(
+    paths: list[str], jar: Path, binary: str
+) -> tuple[dict[str, EpubcheckBook], dict[str, EpubveriBook]]:
+    paths = sorted({os.path.realpath(path) for path in paths})
+    checker: dict[str, EpubcheckBook] = {}
+    for line in run(paths, "compare", jar):
+        path, counts, codes = json.loads(line)
+        checker[path] = EpubcheckBook(tuple(counts), codes)
+    with ThreadPoolExecutor(max_workers=min(os.cpu_count() or 1, 8)) as pool:
+        results = pool.map(lambda path: _epubveri_book(binary, path), paths)
+        veri = dict(zip(paths, results, strict=True))
+    return checker, veri
+
+
+def comparison_output(checker: dict[str, EpubcheckBook], mode: str) -> list[str]:
+    if mode == "audit":
+        return ["fatals,errors,warnings,path"] + [
+            f"{f},{e},{w},{path}" for path, ((f, e, w), _) in sorted(checker.items())
+        ]
+    return [
+        f"{path} ||| {_code_list(book.codes)}"
+        for path, book in sorted(checker.items())
+        if book.codes
+    ]
+
+
+def _code_list(codes: dict[str, int]) -> str:
+    return ",".join(Counter(dict(sorted(codes.items()))).elements())
+
+
+def epubveri_output(veri: dict[str, EpubveriBook]) -> list[str]:
+    return [
+        f"{path} ||| {status if status is not None else '-'} ||| {_code_list(codes)}"
+        for path, (status, codes) in sorted(veri.items())
+    ]
+
+
+def has_epubveri_result(book: EpubveriBook) -> bool:
+    return book.status == 0 or (book.status == 1 and bool(book.codes))
+
+
+def divergence_summary(
+    checker: dict[str, EpubcheckBook], veri: dict[str, EpubveriBook]
+) -> list[str]:
+    classes: Counter[str] = Counter()
+    details: list[str] = []
+    extra_books: Counter[tuple[str, str]] = Counter()
+    extra_occurrences: Counter[tuple[str, str]] = Counter()
+    for path in sorted(checker.keys() | veri.keys()):
+        lhs, rhs = checker.get(path), veri.get(path)
+        if lhs is None or rhs is None or not has_epubveri_result(rhs):
+            classes["unavailable"] += 1
+            details.append(f"{path} ||| unavailable")
+            continue
+        left_extra = lhs.codes.keys() - rhs.codes.keys()
+        right_extra = rhs.codes.keys() - lhs.codes.keys()
+        if left_extra and right_extra:
+            label = "both-extra"
+        elif left_extra:
+            label = "epubcheck-extra"
+        elif right_extra:
+            label = "epubveri-extra"
+        else:
+            classes["agree" if lhs.codes else "both-clean"] += 1
+            continue
+        classes[label] += 1
+        details.append(
+            f"{path} ||| {label} ||| {','.join(sorted(left_extra))} ||| {','.join(sorted(right_extra))}"
+        )
+        for side, codes, extras in (
+            ("epubcheck", lhs.codes, left_extra),
+            ("epubveri", rhs.codes, right_extra),
+        ):
+            for code in extras:
+                extra_books[side, code] += 1
+                extra_occurrences[side, code] += codes[code]
+
+    lines = ["\nValidator comparison (epubcheck vs epubveri):"]
+    for label in (
+        "both-clean",
+        "agree",
+        "epubveri-extra",
+        "epubcheck-extra",
+        "both-extra",
+        "unavailable",
+    ):
+        lines.append(f"{label}: {classes[label]} book(s)")
+    for (side, code), n in sorted(extra_occurrences.items()):
+        lines.append(
+            f"{side} {code}: {n} occurrence(s) in {extra_books[side, code]} book(s)"
+        )
+    return lines + details
 
 
 def summarize(lines: list[str]) -> dict[str, Counter[str]]:

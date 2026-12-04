@@ -1228,7 +1228,7 @@ content).
 ## Fast sweep subcommand
 
 `bindery fast-sweep [ROOT] [--mode audit|extract] [--from-file PATH] [--jar PATH]
-[--out PATH] [--summary]` runs a multi-core JVM epubcheck census over every EPUB
+[--out PATH] [--summary] [--epubveri [--oracle-out PATH]]` runs a multi-core JVM epubcheck census over every EPUB
 under ROOT, paying JVM startup once instead of per book. Paths ride
 `library.iter_epubs`, so `.caltrash` (deletions pending Calibre's own cleanup) is
 never swept; `--from-file` names the paths directly instead (a file, or `-` for
@@ -1249,6 +1249,26 @@ aggregates it per code (occurrences and distinct books). `--out PATH` writes
 the raw lines to a file alongside stdout. Exit codes: 0 swept, 1 invocation
 problem (no root, no java, no epubcheck jar, `--summary` without extract
 mode).
+
+`--epubveri` adds an advisory comparison with a user-installed executable
+selected by `EPUBVERI_BIN` or `PATH`. Bindery probes `epubveri --version` before
+starting. A missing executable produces a stderr warning and an epubcheck-only
+sweep. A failed or unrecognized version probe returns exit 1. Both validators read
+the same canonical paths. The comparison reads epubcheck IDs verbatim from
+`messages[].ID` and counts their reported locations, including additional locations
+and one occurrence for a message with no location. epubveri contributes one ID per
+occurrence from `--format ids`. The audit CSV still uses aggregated epubcheck counts.
+
+With `--summary`, Bindery counts `both-clean`, `agree`, `epubveri-extra`,
+`epubcheck-extra`, `both-extra`, and `unavailable` books. The first five classes
+compare exact ID sets, and `both-clean` means both sets are empty. The report
+includes the extra IDs per divergent book and the book and occurrence counts per
+extra ID on each side. Missing results and epubveri invocation errors are
+unavailable for that book and keep the sweep exit at 0. `--oracle-out PATH` is valid
+with `--epubveri` and records `path ||| exit ||| CODE,CODE` in canonical path order.
+An absent exit status is `-`. A missing executable leaves the sidecar path alone.
+Output path errors return exit 1. The comparison is read-only. epubcheck alone
+drives repair acceptance.
 
 ## Run verbs (acquisition slices)
 
