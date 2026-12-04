@@ -1,0 +1,96 @@
+"""Machine-readable reports shared by the CLI surfaces."""
+
+from __future__ import annotations
+
+import json
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import TYPE_CHECKING, Literal, NotRequired, TypedDict
+
+if TYPE_CHECKING:
+    from .validate import CheckResult
+
+
+@dataclass
+class Outcome:
+    epub: Path
+    status: str
+    before: CheckResult | None
+    after: CheckResult | None
+    summary: str
+    # Phase 1 and CalibreQuarry use this data directly for consent decisions.
+    fixes: dict[str, int] = field(default_factory=dict)
+    ncx_uid_synced: bool = False
+    watermark_refusals: int = 0
+
+
+class CheckCounts(TypedDict):
+    fatals: int
+    errors: int
+    warnings: int
+
+
+class RepairMeasurements(TypedDict):
+    before: CheckCounts | None
+    after: CheckCounts | None
+    summary: str
+    fixes: dict[str, int]
+    ncx_uid_synced: bool
+    watermark_refusals: int
+
+
+class LibraryBookRecord(RepairMeasurements):
+    path: str
+    status: str
+    applied: bool
+
+
+class RepairRecord(LibraryBookRecord):
+    mode: Literal["repair"]
+    output: str | None
+    error: NotRequired[str]
+
+
+def _counts(result: CheckResult | None) -> CheckCounts | None:
+    if result is None:
+        return None
+    return {
+        "fatals": result.fatals,
+        "errors": result.errors,
+        "warnings": result.warnings,
+    }
+
+
+def _measurements(outcome: Outcome) -> RepairMeasurements:
+    return {
+        "before": _counts(outcome.before),
+        "after": _counts(outcome.after),
+        "summary": outcome.summary,
+        "fixes": outcome.fixes,
+        "ncx_uid_synced": outcome.ncx_uid_synced,
+        "watermark_refusals": outcome.watermark_refusals,
+    }
+
+
+def library_record(outcome: Outcome, *, applied: bool) -> LibraryBookRecord:
+    return {
+        "path": str(outcome.epub),
+        "status": outcome.status,
+        **_measurements(outcome),
+        "applied": applied,
+    }
+
+
+def repair_record(outcome: Outcome, output: Path | None) -> RepairRecord:
+    return {
+        "mode": "repair",
+        "path": str(outcome.epub),
+        "output": str(output) if output is not None else None,
+        "status": outcome.status,
+        "applied": False,
+        **_measurements(outcome),
+    }
+
+
+def write_json(path: Path, payload: object) -> None:
+    path.write_text(json.dumps(payload, indent=2) + "\n")

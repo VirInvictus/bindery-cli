@@ -5,16 +5,10 @@ Advisory by contract: the verdict never flags a book."""
 
 import tempfile
 import unittest
-import zipfile
 from pathlib import Path
 
 from bindery.audit import analyze_a11y, load_book
-
-CONTAINER = (
-    '<container xmlns="urn:oasis:names:tc:opendocument:xmlns:container">'
-    '<rootfiles><rootfile full-path="content.opf" '
-    'media-type="application/oebps-package+xml"/></rootfiles></container>'
-)
+from tests.helpers import build_epub
 
 
 def _opf(meta: str = "") -> str:
@@ -27,13 +21,8 @@ def _opf(meta: str = "") -> str:
 
 
 def _book(tmp, doc, opf=None):
-    p = Path(tmp) / "t.epub"
-    with zipfile.ZipFile(p, "w") as z:
-        z.writestr("mimetype", "application/epub+zip")
-        z.writestr("META-INF/container.xml", CONTAINER)
-        z.writestr("content.opf", opf or _opf())
-        z.writestr("c1.xhtml", doc)
-    return load_book(p)
+    path = build_epub(Path(tmp) / "t.epub", opf or _opf(), {"c1.xhtml": doc})
+    return load_book(path)
 
 
 class TestA11y(unittest.TestCase):

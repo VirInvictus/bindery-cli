@@ -15,11 +15,11 @@ import sys
 import tempfile
 import textwrap
 import zipfile
-from dataclasses import dataclass, field
 from itertools import islice
 from pathlib import Path
 
 from . import __version__, fastsweep
+from ._reports import Outcome, RepairRecord, library_record, repair_record, write_json
 from ._ui import available_themes as _ui_available_themes
 from ._ui import configure_theme as _ui_configure_theme
 from ._ui import tqdm
@@ -53,23 +53,6 @@ from .validate import (
     run_epubcheck,
     set_daemon_pool_size,
 )
-
-
-@dataclass
-class Outcome:
-    epub: Path
-    # accept | partial | reject | nochange | equal | unvalidated | error | unreadable
-    status: str
-    before: CheckResult | None
-    after: CheckResult | None
-    summary: str
-    # The structured half of `summary`: the RepairReport's own data, so
-    # consumers (run phase1's decisions, CalibreQuarry's lossy-consent
-    # mirror) read fix classes as data instead of substring-matching the
-    # rendered string.
-    fixes: dict[str, int] = field(default_factory=dict)
-    ncx_uid_synced: bool = False
-    watermark_refusals: int = 0
 
 
 def _flags_from_args(args: argparse.Namespace) -> RepairFlags:
@@ -519,14 +502,6 @@ def _sweep_select_parallel(
 _MANUAL_STATUSES = frozenset(
     {"nochange", "equal", "partial", "reject", "error", "unreadable"}
 )
-
-
-def _counts_dict(r: CheckResult | None) -> dict | None:
-    return (
-        None
-        if r is None
-        else {"fatals": r.fatals, "errors": r.errors, "warnings": r.warnings}
-    )
 
 
 def _unreadable_reason(e: Exception) -> str:
@@ -1189,21 +1164,10 @@ def run_library(args) -> int:
                 "rejected": rejected,
             },
             "books": [
-                {
-                    "path": str(o.epub),
-                    "status": o.status,
-                    "before": _counts_dict(o.before),
-                    "after": _counts_dict(o.after),
-                    "summary": o.summary,
-                    "fixes": o.fixes,
-                    "ncx_uid_synced": o.ncx_uid_synced,
-                    "watermark_refusals": o.watermark_refusals,
-                    "applied": o.epub in applied_paths,
-                }
-                for o in records
+                library_record(o, applied=o.epub in applied_paths) for o in records
             ],
         }
-        Path(args.json).expanduser().write_text(json.dumps(payload, indent=2) + "\n")
+        write_json(Path(args.json).expanduser(), payload)
 
     # 2 lets scripts and cron distinguish "ran fine but some books are in trouble"
     # from a clean sweep (0) and a usage error (1).
@@ -1296,11 +1260,9 @@ def run_repair(args) -> int:
             )
             return 1
 
-    def emit(record: dict) -> None:
+    def emit(record: RepairRecord) -> None:
         if getattr(args, "json_path", None):
-            Path(args.json_path).expanduser().write_text(
-                json.dumps(record, indent=2) + "\n"
-            )
+            write_json(Path(args.json_path).expanduser(), record)
 
     with tempfile.TemporaryDirectory() as td:
         work = Path(td)
@@ -1313,38 +1275,13 @@ def run_repair(args) -> int:
             )
         except (zipfile.BadZipFile, OSError, RuntimeError) as e:
             print(f"error: cannot read {src}: {e}", file=sys.stderr)
-            emit(
-                {
-                    "mode": "repair",
-                    "path": str(src),
-                    "output": str(dst) if dst else None,
-                    "status": "error",
-                    "applied": False,
-                    "before": None,
-                    "after": None,
-                    "summary": "",
-                    "fixes": {},
-                    "ncx_uid_synced": False,
-                    "watermark_refusals": 0,
-                    "error": f"{type(e).__name__}: {e}",
-                }
-            )
+            record = repair_record(Outcome(src, "error", None, None, ""), dst)
+            record["error"] = f"{type(e).__name__}: {e}"
+            emit(record)
             return 1
         if getattr(args, "diff", None) and o.status != "error":
             _print_repair_diff(src, work / "repaired.epub")
-        base_record = {
-            "mode": "repair",
-            "path": str(src),
-            "output": str(dst) if dst else None,
-            "status": o.status,
-            "applied": False,
-            "before": _counts_dict(o.before),
-            "after": _counts_dict(o.after),
-            "summary": o.summary,
-            "fixes": o.fixes,
-            "ncx_uid_synced": o.ncx_uid_synced,
-            "watermark_refusals": o.watermark_refusals,
-        }
+        base_record = repair_record(o, dst)
         if o.status == "nochange":
             print("no applicable fixes; nothing written.")
             emit(base_record)
@@ -1767,7 +1704,7 @@ def run_phase1(args) -> int:
             "decisions_needed": decisions,
             "books": books,
         }
-        Path(args.json).expanduser().write_text(json.dumps(payload, indent=2) + "\n")
+        write_json(Path(args.json).expanduser(), payload)
 
     # Exit codes per the library contract: a flagged or rejected book is
     # trouble (2), a broken invocation is (1), an all-clean run is (0).
@@ -1933,7 +1870,7 @@ def run_phase3(args) -> int:
             "decisions_needed": decisions,
             "books": books,
         }
-        Path(args.json).expanduser().write_text(json.dumps(payload, indent=2) + "\n")
+        write_json(Path(args.json).expanduser(), payload)
 
     if repair_rc == 1:
         return 1

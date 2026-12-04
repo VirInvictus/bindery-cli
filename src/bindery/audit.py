@@ -81,7 +81,6 @@ Exit codes:
 """
 
 import html
-import json
 import os
 import re
 import sys
@@ -90,6 +89,7 @@ from collections import Counter
 from pathlib import Path
 from xml.etree import ElementTree as ET
 
+from bindery._reports import write_json
 from bindery.pagination import ROMAN_MAX, ROMAN_RE, roman_value
 
 
@@ -3439,7 +3439,7 @@ def write_audit_json(
         "books": records,
     }
     try:
-        Path(json_path).expanduser().write_text(json.dumps(payload, indent=2) + "\n")
+        write_json(Path(json_path).expanduser(), payload)
         return True
     except OSError as e:
         print(f"ERROR: could not write --json file {json_path}: {e}", file=sys.stderr)

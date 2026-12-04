@@ -43,6 +43,7 @@ from bindery.epub import (
     strip_presentational_attrs,
     sync_ncx_uid,
 )
+from tests.helpers import write_zip
 
 OPF = (
     '<?xml version="1.0"?>'
@@ -75,12 +76,17 @@ CONTENT = (
 
 
 def build(path: Path) -> None:
-    with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as z:
-        z.writestr("OEBPS/c1.xhtml", CONTENT)
-        z.writestr("OEBPS/toc.ncx", NCX_BAD)
-        z.writestr("OEBPS/content.opf", OPF)
-        z.writestr("OEBPS/img.jpg", b"\xff\xd8\xffBINARY")
-        z.writestr("mimetype", "application/epub+zip")  # wrong place + deflated
+    write_zip(
+        path,
+        (
+            ("OEBPS/c1.xhtml", CONTENT),
+            ("OEBPS/toc.ncx", NCX_BAD),
+            ("OEBPS/content.opf", OPF),
+            ("OEBPS/img.jpg", b"\xff\xd8\xffBINARY"),
+            ("mimetype", "application/epub+zip"),
+        ),
+        compression=zipfile.ZIP_DEFLATED,
+    )
 
 
 class TestParts(unittest.TestCase):

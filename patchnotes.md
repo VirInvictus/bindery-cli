@@ -1,5 +1,18 @@
 # bindery-cli Patch Notes
 
+## v1.7.1 (2026-12-04)
+
+### Repair reports share their fields and EPUB tests share their fixtures
+
+The single-file and library repair reports serialize the same structured
+measurements through one implementation. Tests pin the fields consumed
+by the acquisition workflow and their existing JSON order. Audit and
+observe use the same JSON writer. Common EPUB test fixtures share an
+archive builder that preserves the entry order and compression each
+test needs (#69).
+
+Suite: 1228 tests.
+
 ## v1.7.0 (2026-12-04)
 
 ### Fast sweeps can compare epubcheck with epubveri

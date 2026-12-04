@@ -15,6 +15,7 @@ from unittest.mock import patch
 
 from bindery import fastsweep
 from bindery.cli import main
+from tests.helpers import write_zip
 
 
 def _java_toolchain_available() -> bool:
@@ -24,12 +25,15 @@ def _java_toolchain_available() -> bool:
 def _fixture_epub(dirpath: Path, name: str) -> Path:
     """A minimal EPUB: enough archive shape for epubcheck to answer with
     counts (it need not be schema-valid; extract lists whatever codes fire)."""
-    p = dirpath / name
-    with zipfile.ZipFile(p, "w", zipfile.ZIP_DEFLATED) as z:
-        z.writestr("mimetype", "application/epub+zip")
-        z.writestr("META-INF/container.xml", "<container/>")
-        z.writestr("content.opf", "<package/>")
-    return p
+    return write_zip(
+        dirpath / name,
+        (
+            ("mimetype", "application/epub+zip"),
+            ("META-INF/container.xml", "<container/>"),
+            ("content.opf", "<package/>"),
+        ),
+        compression=zipfile.ZIP_DEFLATED,
+    )
 
 
 class TestCollectPaths(unittest.TestCase):

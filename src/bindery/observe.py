@@ -39,6 +39,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from . import __version__
+from ._reports import write_json
 
 SCHEMA = "bindery-observe-v2"
 SCHEMA_V1 = "bindery-observe-v1"
@@ -684,7 +685,7 @@ def run_observe(args) -> int:
     if previous is not None:
         artifact["trend"] = build_trend(previous, artifact)
 
-    output.write_text(json.dumps(artifact, indent=2) + "\n")
+    write_json(output, artifact)
 
     lib = artifact["library"]
     print(

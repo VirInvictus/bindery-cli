@@ -29,6 +29,7 @@ from bindery.cli import (
 )
 from bindery.epub import RepairFlags, RepairReport
 from bindery.validate import CheckResult, OracleTimeout
+from tests.helpers import write_zip
 
 try:
     import html5lib  # noqa: F401
@@ -45,9 +46,14 @@ BROKEN_CONTENT = (
 
 
 def build(path: Path) -> None:
-    with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as z:
-        z.writestr("mimetype", "application/epub+zip")
-        z.writestr("OEBPS/c1.xhtml", BROKEN_CONTENT)
+    write_zip(
+        path,
+        (
+            ("mimetype", "application/epub+zip"),
+            ("OEBPS/c1.xhtml", BROKEN_CONTENT),
+        ),
+        compression=zipfile.ZIP_DEFLATED,
+    )
 
 
 class TestEpubcheckFailureIsError(unittest.TestCase):
@@ -497,6 +503,26 @@ class TestStructuredFixRecord(unittest.TestCase):
                 )
             data = json.loads(jout.read_text())
         self.assertEqual(rc, 0)
+        self.assertEqual(
+            list(data),
+            [
+                "mode",
+                "path",
+                "output",
+                "status",
+                "applied",
+                "before",
+                "after",
+                "summary",
+                "fixes",
+                "ncx_uid_synced",
+                "watermark_refusals",
+            ],
+        )
+        self.assertEqual((data["path"], data["output"]), (str(src), str(dst)))
+        self.assertTrue(data["applied"])
+        self.assertIsNone(data["before"])
+        self.assertIsNone(data["after"])
         self.assertEqual(data["status"], "unvalidated")
         self.assertEqual(data["fixes"], {"fix_ncx_playorder": 2})
         self.assertFalse(data["ncx_uid_synced"])
@@ -879,6 +905,22 @@ class TestJsonAndManualList(unittest.TestCase):
             self.assertEqual(data["summary"]["unreadable"], 1)
             self.assertEqual(data["summary"]["unvalidated"], 1)
             statuses = {b["path"]: b["status"] for b in data["books"]}
+            for record in data["books"]:
+                self.assertEqual(
+                    list(record),
+                    [
+                        "path",
+                        "status",
+                        "before",
+                        "after",
+                        "summary",
+                        "fixes",
+                        "ncx_uid_synced",
+                        "watermark_refusals",
+                        "applied",
+                    ],
+                )
+                self.assertFalse(record["applied"])
             self.assertEqual(statuses[str(bad)], "unreadable")
             self.assertEqual(statuses[str(good)], "unvalidated")
             # the unreadable book needs manual work; the unvalidated one does not

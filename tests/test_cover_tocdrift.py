@@ -5,17 +5,10 @@ never move an exit code, they report the shape a human judges."""
 import pathlib
 import tempfile
 import unittest
-import zipfile
 
 from bindery import audit
 from bindery.audit import analyze_cover, analyze_tocdrift, load_book
-
-CONTAINER = (
-    '<?xml version="1.0"?><container version="1.0" '
-    'xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles>'
-    '<rootfile full-path="content.opf" '
-    'media-type="application/oebps-package+xml"/></rootfiles></container>'
-)
+from tests.helpers import build_epub
 
 DOC = (
     '<?xml version="1.0"?><html xmlns="http://www.w3.org/1999/xhtml">'
@@ -24,17 +17,7 @@ DOC = (
 
 
 def _epub(tmp, opf, files, name="t.epub", opf_path="content.opf"):
-    p = pathlib.Path(tmp) / name
-    with zipfile.ZipFile(p, "w") as z:
-        z.writestr("mimetype", "application/epub+zip")
-        z.writestr(
-            "META-INF/container.xml",
-            CONTAINER.replace('full-path="content.opf"', f'full-path="{opf_path}"'),
-        )
-        z.writestr(opf_path, opf)
-        for entry, data in files.items():
-            z.writestr(entry, data)
-    return p
+    return build_epub(pathlib.Path(tmp) / name, opf, files, opf_path=opf_path)
 
 
 def _opf(manifest, spine_ref="c1", meta="", guide="", version="3.0"):
