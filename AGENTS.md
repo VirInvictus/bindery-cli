@@ -240,6 +240,10 @@ The rules that bite. Each states the rule and the one reason behind it.
   unreadable. The media-type `peek` catches `BadZipFile` too.
 - `mimetype` is written first and stored, with the constant-epoch timestamp and a
   fresh `ZipInfo`. Repairing a book twice must produce identical bytes.
+- The placeholder image repair plans its signature-confirmed rename and MIME edit together.
+  Probe the source spelling and feed the combined rename map into the same source and
+  destination layouts as space repairs, so an ambiguous or refused rename licenses no
+  media-type change.
 - A document that is not valid UTF-8 is copied byte-for-byte and counted
   (`non_utf8_docs_skipped`), never decoded with replacement. The same guard covers
   the stylesheet branches that the reference encodes select.

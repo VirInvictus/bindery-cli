@@ -439,8 +439,14 @@ EPUB 2 declaration).
   magic bytes confirm the extension; `font/*` is blessed on both package versions, so no
   version gate is needed; `.eot` is never touched, epubcheck rejects EOT as a font src
   however it is declared): a PNG renamed `.jpg` keeps its wrong-but-consistent
-  declaration rather than gaining a worse one. Attribute-only, quote-style preserved; files
-  absent from the archive belong to `--prune-missing-resources`. The font half's gain sits
+  declaration rather than gaining a worse one. The ordinary edit changes only the media-type
+  value and preserves its quote style. For RSC-032, a manifest item declared
+  `application/octet-stream` with no extension or an `.unknown` extension is renamed when
+  its signature identifies JPEG, PNG, or GIF. The manifest declaration and references
+  follow the new entry name, including stylesheet URLs, inline CSS, and SVG references.
+  Duplicate source entries or manifest declarations, destination collisions, and non-UTF-8
+  reference documents refuse the image rename. Files absent from the archive belong to
+  `--prune-missing-resources`. The font half's gain sits
   on the INFO axis the counts do not measure, so the flag rides `no_worse`.
 - **`--fix-cover`**: repair dangling EPUB2 cover wiring (the cover-wiring ruling's
   deterministic half). A `<meta name="cover" content="X">` whose `X` names no manifest id is
@@ -1113,9 +1119,10 @@ body-text analyzers read it and `emptytext` never calls an extensionless
 prose spine EMPTY: *foreign titles* name a title or series that
 matches none of the package's own metadata (dc:title, creator, publisher, series),
 flagged either by a volume/book marker with named words in front of it or by a
-head `<title>` repeated across the book (a part label whose marker leads, "BOOK
-ONE: ...", never flags; the comparison also runs on the volume-marker-stripped
-form so a book's own running headers stay clean); *ad signatures* (jnovels,
+head `<title>` repeated across the book. The exact normalized `Unknown` head title is a
+Calibre placeholder and is ignored. A part label whose marker leads, "BOOK
+ONE: ...", never flags. The comparison also runs on the volume-marker-stripped
+form so a book's own running headers stay clean. *Ad signatures* (jnovels,
 kokoro connect, zerobooks, a generic light-novel download plug) are searched in
 visible body text, with a signature that matches the book's own metadata
 skipped outright (a legitimate Kokoro Connect volume names its own series on

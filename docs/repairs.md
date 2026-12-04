@@ -571,10 +571,16 @@ stamped `image/png` by an aggregator). The font slice is covered too: a `ttf`,
 `otf`, `woff`, or `woff2` whose declared type is not the exact `font/*`
 spelling (for example `application/x-font-ttf`) is rewritten to it.
 
-The edit is attribute-only and quote-preserving, and it fires only when the
-file's magic bytes confirm the extension, so a misnamed-but-consistent file (a
-PNG renamed `.jpg`) is never made worse. `.eot` is never touched, since
-epubcheck rejects EOT as a font source however it is declared.
+For a recognized extension, the edit is attribute-only and quote-preserving,
+and it fires only when the file's magic bytes confirm the extension, so a
+misnamed-but-consistent file (a PNG renamed `.jpg`) is never made worse. `.eot`
+is never touched, since epubcheck rejects EOT as a font source however it is
+declared.
+
+For RSC-032, an `application/octet-stream` item with no extension or an
+`.unknown` extension is renamed when its signature identifies a JPEG, PNG, or
+GIF. The archive name, manifest media-type, and references are updated
+together. Ambiguous renames are refused.
 
 Accepted under the no-worse bar: the font half's gain sits on the INFO axis,
 which the counts do not measure.

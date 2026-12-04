@@ -403,6 +403,7 @@ is applied unless epubcheck agrees.
 | RSC-020 / RSC-012: broken fragment link | `--strip-broken-anchors` |
 | OPF-001: unparsable EPUB version | `--fix-package-version` |
 | OPF-029: wrong media type | `--fix-media-types` |
+| RSC-032: JPEG, PNG, or GIF stored as an unknown binary | `--fix-media-types` |
 | OPF-030: unique identifier not found | `--fix-unique-identifier` |
 | OPF-014: property should be declared (EPUB 3) | `--fix-item-properties` |
 | OPF-032: guide reference is not a content document | `--prune-invalid-guide-refs` |

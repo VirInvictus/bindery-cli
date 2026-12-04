@@ -2813,6 +2813,8 @@ def _marked_foreign_title(text: str, own: set[str]) -> bool:
 def _repeated_title_worthy(norm: str) -> bool:
     """A repeated head title worth judging: some real words in it, not a
     furniture phrase ('contents' stamped on every shell page)."""
+    if norm == "unknown":
+        return False
     words = set(norm.split())
     if words and words <= _FURNITURE_WORDS:
         return False

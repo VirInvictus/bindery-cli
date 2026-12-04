@@ -1,5 +1,22 @@
 # bindery-cli Patch Notes
 
+## v1.6.1 (2026-12-04)
+
+### Placeholder titles stay quiet and mislabeled images get their extensions back
+
+The contamination audit skips Calibre's repeated `Unknown` chapter title.
+A longer head title containing that word still gets the usual foreign-title
+check (#78).
+
+`--fix-media-types` recognizes JPEG, PNG, and GIF signatures in
+`application/octet-stream` items with an `.unknown` or missing extension.
+The archive entry, manifest MIME type, and references move together.
+Ambiguous names and non-UTF-8 reference documents refuse the rename.
+EPUBCheck 5.4.0 cleared the specimen's single `RSC-032` error with zero
+new findings (#77).
+
+Suite: 1222 tests.
+
 ## v1.6.0 (2026-12-02)
 
 ### The OPF-hygiene flags, an advisory accessibility lens, and a window into the diff

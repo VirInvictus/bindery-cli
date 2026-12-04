@@ -75,6 +75,21 @@ def _doc(title, body=PROSE):
 class ForeignTitleTests(unittest.TestCase):
     """Sweep (a): another series' name where the book's own identity belongs."""
 
+    def test_repeated_unknown_placeholder_is_ignored(self):
+        for title, expected in (
+            ("Unknown", []),
+            ("Unknown Chapter", ["Unknown Chapter"]),
+        ):
+            with self.subTest(title=title), tempfile.TemporaryDirectory() as tmp:
+                files = {f"s{i}.xhtml": _doc(title) for i in range(4)}
+                opf = _opf(
+                    [(f"s{i}", path) for i, path in enumerate(files)], "A Real Book"
+                )
+                result = analyze_contamination(load_book(_epub(tmp, opf, files)))
+                self.assertEqual(
+                    [item["title"] for item in result["foreign_titles"]], expected
+                )
+
     def _mdzs_files(self):
         # the MDZS vol-2 shape: every content doc's head <title> is the
         # template's original book, never the real one

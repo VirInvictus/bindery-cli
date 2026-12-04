@@ -2827,6 +2827,92 @@ class TestFixMediaTypes(unittest.TestCase):
                     z.read("OEBPS/content.opf").decode("utf-8"),
                 )
 
+    def test_placeholder_image_rename_rewrites_all_references(self):
+        cases = (
+            (
+                "p%20ic.unknown",
+                "p ic.unknown",
+                "p_ic.jpg",
+                b"\xff\xd8\xff\xe0JFIF",
+                "jpeg",
+            ),
+            ("pic", "pic", "pic.png", b"\x89PNG\r\n\x1a\n", "png"),
+            ("pic.unknown", "pic.unknown", "pic.gif", b"GIF89a", "gif"),
+            ("pic.unknown", "pic.unknown", None, b"\xff\xd8\xff\xe0JFIF", "jpeg"),
+            ("pic.unknown", "pic.unknown", None, b"not an image", "png"),
+        )
+        for href, raw, renamed, data, media in cases:
+            with (
+                self.subTest(href=href, renamed=renamed, media=media),
+                tempfile.TemporaryDirectory() as td,
+            ):
+                src, dst = Path(td) / "in.epub", Path(td) / "out.epub"
+                with zipfile.ZipFile(src, "w") as z:
+                    z.writestr("mimetype", "application/epub+zip")
+                    z.writestr("META-INF/container.xml", TestFixContainer.CONTAINER)
+                    z.writestr(
+                        "OEBPS/content.opf",
+                        (
+                            '<package xmlns="http://www.idpf.org/2007/opf" version="2.0">'
+                            '<manifest><item id="doc" href="doc.xhtml" media-type="application/xhtml+xml"/>'
+                            f'<item id="pic" href="{href}" media-type="application/octet-stream"/>'
+                            '</manifest><spine><itemref idref="doc"/></spine></package>'
+                        ),
+                    )
+                    chapter = CONTENT.replace(
+                        "</head>",
+                        f'<style>p {{ background: url("{href}") }}</style></head>',
+                    )
+                    z.writestr(
+                        "OEBPS/doc.xhtml",
+                        chapter.replace(
+                            "</body>",
+                            f'<img src="{href}" style="background: url({href})" /></body>',
+                        ),
+                    )
+                    z.writestr(
+                        "OEBPS/sub/style.css", f'p {{ background: url("../{href}") }}'
+                    )
+                    z.writestr(
+                        "OEBPS/sub/art.svg", f'<svg><image href="../{href}" /></svg>'
+                    )
+                    z.writestr(f"OEBPS/{raw}", data)
+                    if renamed is None and media == "jpeg":
+                        z.writestr("OEBPS/pic.jpg", b"other member")
+                flags = RepairFlags(
+                    fix_media_types=True, url_spaces=True, prune_missing=True
+                )
+                report = repair_epub(src, dst, flags)
+                with zipfile.ZipFile(dst) as z:
+                    opf = z.read("OEBPS/content.opf").decode()
+                    if renamed is None:
+                        self.assertIn(
+                            f'href="{href}" media-type="application/octet-stream"', opf
+                        )
+                        self.assertIsNone(report.fixes.get("media_types_normalized"))
+                        self.assertEqual(z.read(f"OEBPS/{raw}"), data)
+                        continue
+                    self.assertEqual(report.fixes.get("entries_renamed"), 1)
+                    self.assertEqual(report.fixes.get("media_types_normalized"), 1)
+                    self.assertNotIn(f"OEBPS/{raw}", z.namelist())
+                    self.assertEqual(z.read(f"OEBPS/{renamed}"), data)
+                    self.assertIn(f'href="{renamed}" media-type="image/{media}"', opf)
+                    document = z.read("OEBPS/doc.xhtml").decode()
+                    self.assertIn(f'src="{renamed}"', document)
+                    self.assertIn(f'style="background: url({renamed})"', document)
+                    self.assertIn(
+                        f'<style>p {{ background: url("{renamed}") }}</style>', document
+                    )
+                    self.assertIn(
+                        f'url("../{renamed}")', z.read("OEBPS/sub/style.css").decode()
+                    )
+                    self.assertIn(
+                        f'href="../{renamed}"', z.read("OEBPS/sub/art.svg").decode()
+                    )
+                again = Path(td) / "again.epub"
+                repair_epub(dst, again, flags)
+                self.assertEqual(dst.read_bytes(), again.read_bytes())
+
     def test_single_quoted_declaration_keeps_its_quote_style(self):
         with tempfile.TemporaryDirectory() as td:
             src, dst = Path(td) / "in.epub", Path(td) / "out.epub"

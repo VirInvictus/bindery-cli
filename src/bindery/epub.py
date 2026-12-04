@@ -17,6 +17,7 @@ import copy
 import posixpath
 import re
 import zipfile
+from collections import Counter
 from collections.abc import Callable
 from dataclasses import dataclass, field, replace
 from html import unescape as _html_unescape
@@ -69,6 +70,7 @@ from .transforms import (
     style_block_tags,
     unwrap_block_in_inline,
     unwrap_illegal_tags,
+    walk_attrs,
 )
 from .watermark import strip_watermark_html
 
@@ -1242,12 +1244,88 @@ _MEDIA_TYPES: dict[str, tuple[str, tuple[bytes, ...]]] = {
     ".woff": ("font/woff", (b"wOFF",)),
     ".woff2": ("font/woff2", (b"wOF2",)),
 }
-_MEDIA_TYPE_ATTR_RE = re.compile(
-    r"""((?:^|\s)media-type\s*=\s*)(["'])((?:(?!\2).)*)(\2)""", re.IGNORECASE
+_PLACEHOLDER_IMAGES = (
+    (b"\xff\xd8\xff", ".jpg", "image/jpeg"),
+    (b"\x89PNG\r\n\x1a\n", ".png", "image/png"),
+    (b"GIF87a", ".gif", "image/gif"),
+    (b"GIF89a", ".gif", "image/gif"),
 )
 
 
-def fix_manifest_media_types(opf_text: str, opf_dir: str, peek) -> tuple[str, int]:
+def _peek_member(archive: zipfile.ZipFile, name: str) -> bytes | None:
+    try:
+        with archive.open(name) as entry:
+            return entry.read(8)
+    except (KeyError, OSError, RuntimeError, zipfile.BadZipFile):
+        return None
+
+
+def _plan_placeholder_images(
+    archive: zipfile.ZipFile, opf_text: str, opf_dir: str, renames: dict[str, str]
+) -> tuple[dict[str, str], dict[str, str]]:
+    """Plan the image and manifest edits together against the source layout."""
+    declarations: Counter[str] = Counter()
+    candidates: set[str] = set()
+    for tag in _ITEM_TAG_RE.finditer(_PROTECTED_RE.sub(" ", opf_text)):
+        attrs = {
+            name.lower(): value
+            for name, quote, value, *_ in walk_attrs(tag[0], 1)
+            if quote
+        }
+        resolved = _resolve_href(opf_dir, attrs.get("href", ""))
+        if resolved is None:
+            continue
+        declarations[resolved] += 1
+        if (
+            attrs.get("media-type") == "application/octet-stream"
+            and posixpath.splitext(resolved)[1].lower() in ("", ".unknown")
+            and not resolved.upper().startswith("META-INF/")
+        ):
+            candidates.add(resolved)
+    if not candidates:
+        return {}, {}
+
+    names = archive.namelist()
+    raw_by_path = {_norm_path(raw): raw for raw in names}
+    entries = Counter(map(_norm_path, names))
+    occupied = entries.keys() | {_norm_path(name) for name in renames.values()}
+    planned: dict[str, tuple[str, str, str]] = {}
+    targets: Counter[str] = Counter()
+    for path in sorted(candidates):
+        if entries[path] != 1 or declarations[path] != 1:
+            continue
+        raw = raw_by_path[path]
+        head = _peek_member(archive, raw)
+        if head is None:
+            continue
+        for magic, extension, media_type in _PLACEHOLDER_IMAGES:
+            if head.startswith(magic):
+                stem, suffix = posixpath.splitext(renames.get(raw, raw))
+                # A percent-encoded dot is part of the raw spelling; do not
+                # infer which bytes of that spelling constitute the suffix.
+                if suffix.lower() not in ("", ".unknown") or (
+                    not suffix and path.lower().endswith(".unknown")
+                ):
+                    break
+                target = stem + extension
+                normalized = _norm_path(target)
+                if normalized not in occupied:
+                    planned[path] = (raw, target, media_type)
+                    targets[normalized] += 1
+                break
+
+    image_renames: dict[str, str] = {}
+    media_types: dict[str, str] = {}
+    for path, (raw, target, media_type) in planned.items():
+        if targets[_norm_path(target)] == 1:
+            image_renames[raw] = target
+            media_types[path] = media_type
+    return image_renames, media_types
+
+
+def fix_manifest_media_types(
+    opf_text: str, opf_dir: str, peek, image_media_types: dict[str, str] | None = None
+) -> tuple[str, int]:
     """Normalize wrong manifest ``media-type`` declarations (OPF-029, and
     since v0.56.0 the CSS-007 font slice).
 
@@ -1266,24 +1344,36 @@ def fix_manifest_media_types(opf_text: str, opf_dir: str, peek) -> tuple[str, in
     def repl(m: re.Match) -> str:
         nonlocal changed
         tag = m.group(0)
-        hm = _HREF_ATTR_RE.search(tag)
-        mm = _MEDIA_TYPE_ATTR_RE.search(tag)
-        if not hm or not mm:
+        attrs = {
+            name.lower(): (value, start, end)
+            for name, quote, value, _, _, start, end in walk_attrs(tag, 1)
+            if quote
+        }
+        if "href" not in attrs or "media-type" not in attrs:
             return tag
-        resolved = _resolve_href(opf_dir, hm.group(2))
+        resolved = _resolve_href(opf_dir, attrs["href"][0])
         if resolved is None:
             return tag
-        expected = _MEDIA_TYPES.get(posixpath.splitext(resolved)[1].lower())
-        if expected is None or mm.group(3) == expected[0]:
-            return tag
-        head = peek(resolved)
-        if head is None or not any(head.startswith(magic) for magic in expected[1]):
+        current, start, end = attrs["media-type"]
+        media_type = (image_media_types or {}).get(resolved)
+        if media_type is None:
+            expected = _MEDIA_TYPES.get(posixpath.splitext(resolved)[1].lower())
+            if expected is None or current == expected[0]:
+                return tag
+            head = peek(resolved)
+            if head is None or not any(head.startswith(magic) for magic in expected[1]):
+                return tag
+            media_type = expected[0]
+        elif current != "application/octet-stream":
             return tag
         changed += 1
-        start, end = mm.span(3)
-        return tag[:start] + expected[0] + tag[end:]
+        return tag[:start] + media_type + tag[end:]
 
-    return _ITEM_TAG_RE.sub(repl, opf_text), changed
+    def rewrite(segment: str) -> tuple[str, int]:
+        before = changed
+        return _ITEM_TAG_RE.sub(repl, segment), changed - before
+
+    return outside_protected_map(opf_text, rewrite)
 
 
 def strip_epub3_attributes(text: str) -> tuple[str, int]:
@@ -1631,7 +1721,12 @@ def _rewrite_rename_ref(
 
 
 def rewrite_space_renames(
-    text: str, lookup_dir: str, out_dir: str, resolved_map: dict[str, str]
+    text: str,
+    lookup_dir: str,
+    out_dir: str,
+    resolved_map: dict[str, str],
+    *,
+    inline_css: bool = False,
 ) -> tuple[str, int]:
     """Rewrite src/href values that resolve to a renamed entry, to the
     entry's new spelling relative to the document. `lookup_dir` is the
@@ -1655,10 +1750,38 @@ def rewrite_space_renames(
         return out
 
     def rewrite_tag(m: re.Match) -> str:
-        return _RENAME_REF_ATTR_RE.sub(ref_sub, m.group(0))
+        nonlocal count
+        tag = _RENAME_REF_ATTR_RE.sub(ref_sub, m.group(0))
+        if inline_css:
+            for name, quote, value, _, _, start, end in walk_attrs(tag, 1):
+                if name.lower() == "style" and quote:
+                    decoded = _decode_numeric_refs(
+                        _xml_unescape(value, _XML_ATTR_ENTITIES)
+                    )
+                    css, n = rewrite_space_renames_css(
+                        decoded, lookup_dir, out_dir, resolved_map
+                    )
+                    if n:
+                        count += n
+                        escaped = _xml_escape(
+                            css, {quote: "&quot;" if quote == '"' else "&apos;"}
+                        )
+                        return tag[:start] + escaped + tag[end:]
+        return tag
+
+    def rewrite_style(m: re.Match) -> str:
+        nonlocal count
+        css, n = rewrite_space_renames_css(
+            m[1], lookup_dir, out_dir, resolved_map, xml=True
+        )
+        count += n
+        start, end = m.span(1)
+        return m[0][: start - m.start()] + css + m[0][end - m.start() :]
 
     def run(t: str) -> tuple[str, int]:
         before = count
+        if inline_css:
+            t = _STYLE_BLOCK_RE.sub(rewrite_style, t)
         # the delta, not the cumulative: outside_protected_map sums every
         # segment's return
         return _START_TAG_OR_PI_RE.sub(rewrite_tag, t), count - before
@@ -1667,33 +1790,40 @@ def rewrite_space_renames(
 
 
 def rewrite_space_renames_css(
-    text: str, lookup_dir: str, out_dir: str, resolved_map: dict[str, str]
+    text: str,
+    lookup_dir: str,
+    out_dir: str,
+    resolved_map: dict[str, str],
+    *,
+    xml: bool = False,
 ) -> tuple[str, int]:
     """The same rewrite for stylesheet url() tokens (quoted and bare)."""
     count = 0
+
+    def replacement(hit: tuple[str, str]) -> str:
+        resolved, fragment = hit
+        path = _encode_ref_path(
+            posixpath.relpath(resolved_map[resolved], out_dir or ".")
+        )
+        if xml:
+            path = _xml_escape(path)
+        return path + (f"#{fragment}" if fragment else "")
 
     def sub_quoted(m: re.Match) -> str:
         nonlocal count
         hit = _resolve_rename_target(m.group(3), lookup_dir, resolved_map)
         if hit is None:
             return m.group(0)
-        resolved, fragment = hit
-        new_value = _encode_ref_path(
-            posixpath.relpath(resolved_map[resolved], out_dir or ".")
-        ) + (f"#{fragment}" if fragment else "")
         count += 1
-        return m.group(1) + m.group(2) + new_value + m.group(4) + m.group(5)
+        return m.group(1) + m.group(2) + replacement(hit) + m.group(4) + m.group(5)
 
     def sub_bare(m: re.Match) -> str:
         nonlocal count
         hit = _resolve_rename_target(m.group(2), lookup_dir, resolved_map)
         if hit is None:
             return m.group(0)
-        new_value = _encode_ref_path(
-            posixpath.relpath(resolved_map[hit[0]], out_dir or ".")
-        )
         count += 1
-        return m.group(1) + new_value + m.group(3)
+        return m.group(1) + replacement(hit) + m.group(3)
 
     def sub_import(m: re.Match) -> str:
         # the bare-string import rides the same rename map as url(): its
@@ -1702,12 +1832,8 @@ def rewrite_space_renames_css(
         hit = _resolve_rename_target(m.group(3), lookup_dir, resolved_map)
         if hit is None:
             return m.group(0)
-        resolved, fragment = hit
-        new_value = _encode_ref_path(
-            posixpath.relpath(resolved_map[resolved], out_dir or ".")
-        ) + (f"#{fragment}" if fragment else "")
         count += 1
-        return m.group(1) + m.group(2) + new_value + m.group(2)
+        return m.group(1) + m.group(2) + replacement(hit) + m.group(2)
 
     text = _RENAME_CSS_URL_QUOTED_RE.sub(sub_quoted, text)
     text = _RENAME_CSS_URL_BARE_RE.sub(sub_bare, text)
@@ -3024,6 +3150,7 @@ class _ContentFixCtx:
     internal_numbering: list[bool]
     stub_hrefs: frozenset[str]
     space_renames: dict[str, str]
+    rename_inline_css: bool
     space_resolved: dict[str, str]
     present: frozenset[str]
     anchor_present: frozenset[str]
@@ -3179,7 +3306,11 @@ def _content_fix_pipeline(
             counts["stripped_pagination"] = n
     if ctx.space_renames:
         text, n = rewrite_space_renames(
-            text, src_doc_dir, out_doc_dir, ctx.space_resolved
+            text,
+            src_doc_dir,
+            out_doc_dir,
+            ctx.space_resolved,
+            inline_css=ctx.rename_inline_css,
         )
         if n:
             counts["renamed_refs_rewritten"] = n
@@ -3494,11 +3625,6 @@ def repair_epub(
         # computed once: the archive's file set for existence checks, and every
         # content document's id set for fragment checks.
         present: frozenset[str] = frozenset()
-        # normalized -> raw archive name: hrefs resolve to normalized paths,
-        # but the zip stores raw (possibly percent-encoded) names, so any
-        # zin.open by a resolved path needs the map (a raw "%21" name never
-        # opens by its decoded spelling)
-        norm_to_raw: dict[str, str] = {}
         ids_by_doc: dict[str, frozenset[str]] = {}
         opf_dir = posixpath.dirname(opf) if opf else ""
 
@@ -3509,20 +3635,28 @@ def repair_epub(
         # values). A book with any non-UTF-8 document refuses its renames
         # entirely: those entries pass through byte-for-byte with no
         # chance to rewrite the references pointing at renamed targets.
-        space_renames: dict[str, str] = {}
-        if flags.url_spaces:
-            space_renames = space_rename_map(zin.namelist())
-            if space_renames:
-                for i in zin.infolist():
-                    low_i = i.filename.lower()
-                    if low_i.endswith(
-                        (".ncx", ".opf", ".css", ".xpgt", ".svg")
-                    ) or low_i.endswith(CONTENT_SUFFIXES):
-                        try:
-                            zin.read(i).decode("utf-8")
-                        except UnicodeDecodeError:
-                            space_renames = {}
-                            break
+        space_renames = space_rename_map(zin.namelist()) if flags.url_spaces else {}
+        image_media_types: dict[str, str] = {}
+        media_src_names: dict[str, str] = {}
+        if flags.fix_media_types:
+            for name in zin.namelist():
+                media_src_names.setdefault(_norm_path(name), name)
+            if opf_text is not None:
+                image_renames, image_media_types = _plan_placeholder_images(
+                    zin, opf_text, opf_dir, space_renames
+                )
+                space_renames.update(image_renames)
+        if space_renames:
+            for i in zin.infolist():
+                if i.filename.lower().endswith(
+                    (".ncx", ".opf", ".css", ".xpgt", ".svg") + CONTENT_SUFFIXES
+                ):
+                    try:
+                        zin.read(i).decode("utf-8")
+                    except UnicodeDecodeError:
+                        space_renames.clear()
+                        image_media_types.clear()
+                        break
         # resolved spelling -> new spelling, the lookup shape the rewrite
         # helpers take
         space_resolved = (
@@ -3537,7 +3671,6 @@ def repair_epub(
         if (
             flags.prune_missing
             or flags.strip_anchors
-            or flags.fix_media_types
             or flags.declare_missing
             or flags.prune_ncx_targets
             or flags.encode_ref_brackets
@@ -3545,9 +3678,9 @@ def repair_epub(
             or flags.strip_dead_font_faces
             or flags.prune_dead_spine
         ):
-            for n in zin.namelist():
-                norm_to_raw.setdefault(_norm_path(space_renames.get(n, n)), n)
-            present = frozenset(norm_to_raw)
+            present = frozenset(
+                _norm_path(space_renames.get(n, n)) for n in zin.namelist()
+            )
             if space_renames:
                 present_src = frozenset(_norm_path(n) for n in zin.namelist())
         # --declare-missing-items: the whole-book reference census (which
@@ -3676,6 +3809,7 @@ def repair_epub(
             internal_numbering=internal_numbering,
             stub_hrefs=stub_hrefs,
             space_renames=space_renames,
+            rename_inline_css=bool(image_media_types),
             space_resolved=space_resolved,
             present=present,
             anchor_present=anchor_present,
@@ -4173,17 +4307,13 @@ def repair_epub(
                     def peek(resolved: str) -> bytes | None:
                         # open the RAW archive name: a resolved (normalized)
                         # path silently missed the entry on wild-style books
-                        raw = norm_to_raw.get(resolved, resolved)
-                        try:
-                            with zin.open(raw) as f:
-                                return f.read(8)
-                        # BadZipFile subclasses Exception directly (not
-                        # OSError): one entry with a corrupt local header is
-                        # a skipped probe, never an unreadable book
-                        except (KeyError, OSError, RuntimeError, zipfile.BadZipFile):
-                            return None
+                        return _peek_member(
+                            zin, media_src_names.get(resolved, resolved)
+                        )
 
-                    text, n = fix_manifest_media_types(text, opf_dir, peek)
+                    text, n = fix_manifest_media_types(
+                        text, opf_dir, peek, image_media_types
+                    )
                     if n:
                         report.add({"media_types_normalized": n})
                         opf_changed = True
@@ -4314,6 +4444,7 @@ def repair_epub(
                         posixpath.dirname(name),
                         posixpath.dirname(out_item.filename),
                         space_resolved,
+                        inline_css=bool(image_media_types),
                     )
                     if n:
                         report.add({"renamed_refs_rewritten": n})
