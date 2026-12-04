@@ -12,7 +12,7 @@ checked against.
 
 bindery-cli repairs well-formedness and a few specific validity defects in EPUBs. It is
 deliberately narrow: every transform is deterministic and semantics-preserving, and the
-result is only kept when epubcheck confirms it improved. Deterministic is meant at the
+result is kept when it passes the selected validator's gate. Deterministic is meant at the
 byte level: repairing the same book twice, in separate processes, produces identical
 archives. bindery-cli does not reflow, restyle, re-compress, or restructure content, and
 it does not attempt to fix arbitrary schema (RSC-005) violations, which are usually
@@ -814,7 +814,7 @@ is no worse, so a still-broken book can never be auto-applied.
 ### Verdicts and application
 
 Only `accept` repairs are applied in place. `partial` repairs are reported for manual
-follow-up and never auto-applied (the book still does not open). If epubcheck cannot
+follow-up and never auto-applied (the book still does not open). If the validator cannot
 be run or its output cannot be parsed during a validated run, the book is an `error`:
 the gate has not accepted anything, so nothing is applied or written. With
 `--no-validate`, the gate is skipped and repairs are trusted on the RepairReport alone.
@@ -857,7 +857,31 @@ and `--no-validate` skips them with the rest of the gate.
 
 ### The oracle
 
-The oracle runs two ways: the `epubcheck --json -` subprocess, or a persistent
+The repair gate defaults to epubcheck. `bindery config` prints the saved or
+default oracle and its config path. `bindery config --oracle {epubcheck,epubveri}`
+atomically saves `[repair] oracle` to `$XDG_CONFIG_HOME/bindery/config.ini`
+when `XDG_CONFIG_HOME` is absolute, or `~/.config/bindery/config.ini` otherwise.
+It exits 0 on success or 1 for a config error. The same `--oracle` option on
+`repair`, `library`, `run phase1`, and `run phase3` overrides the saved value
+for that invocation. `--no-validate` bypasses oracle selection and validation.
+
+Each validated run uses a single engine for candidate selection and for both
+sides of the gate. `library --audit` consumes epubcheck counts and refuses an
+epubveri run at setup. An unavailable selected executable is a setup error
+(exit 1). Validation failures never switch engines. When the gate uses
+epubveri, repair and library JSON and the acquisition summaries carry an
+additive `oracle: "epubveri"` field. The default epubcheck payloads keep their
+existing shape.
+
+epubveri is an external executable looked up via `EPUBVERI_BIN` or `PATH`.
+The gate runs it with `-i PATH --format json` and takes fatal, error, and
+warning counts from a completed per-input summary in the Veripublica JSON
+format. The tool, convention, input path, completion status, and exit status
+must agree, with all gate severities present and unsuppressed. Invalid output
+is a failed check. The acceptance thresholds and structural veto apply to
+both validators.
+
+epubcheck runs two ways: the `epubcheck --json -` subprocess, or a persistent
 daemon (`_EpubcheckDaemon`, a bounded pool sized by `--workers`) that writes
 `FastDaemon.java` at runtime and launches it through Java's single-file source
 launcher (in-memory compilation by the running JVM: no javac, no version skew),
@@ -875,7 +899,7 @@ seconds per started 500 archive entries above 1,000, capped at 1,800 seconds. A
 path that does not open as a zip falls back to the size term alone. One
 subprocess retry follows a timed-out attempt (the daemon path's subprocess
 fallback is that attempt); only a double timeout raises `OracleTimeout`, which
-the gate reports as `(epubcheck timeout)` rather than `(epubcheck failed)`. An
+the gate reports as `(epubcheck timeout)` or `(epubveri timeout)`. An
 exhausted budget is a timing result, never a repair verdict, so the sweep
 selectors keep such a book a candidate.
 
@@ -1199,7 +1223,8 @@ The optional repair preview (default on; `--no-preview` skips) composes the
 shipped library runner in-process (`run phase1`'s pattern): a dry-run sweep
 over the default flag set, recording per-candidate status, before/after
 counts, and the fix breakdown. The preview measures what `--apply` would
-write; it never writes. `--workers N` governs the preview's sweep pass; the
+write; it never writes. The preview uses epubcheck to match the census.
+`--workers N` governs the preview's sweep pass; the
 census is parallel inside its own JVM.
 
 The artifact is versioned (`schema: bindery-observe-v2`) and strictly
@@ -1265,14 +1290,14 @@ extra ID on each side. Missing results and epubveri invocation errors are
 unavailable for that book and keep the sweep exit at 0. `--oracle-out PATH` is valid
 with `--epubveri` and records `path ||| exit ||| CODE,CODE` in canonical path order.
 An absent exit status is `-`. A missing executable leaves the sidecar path alone.
-Output path errors return exit 1. The comparison is read-only. epubcheck alone
-drives repair acceptance.
+Output path errors return exit 1. The comparison is read-only and independent
+of the configured repair oracle.
 
 ## Run verbs (acquisition slices)
 
 `bindery run phase1 DIR [--json FILE] [--apply-lossy] [--backup DIR] [--non-interactive]`. The dry run's decisions carry one of two apply labels: `apply_lossy` when a queued repair fires a lossy strip (the consent flag exists for exactly those books), and `apply` when none did, advising `bindery library <library> --sweep --only all --all --apply`, the command that applies exactly what the run previewed (issue #44: a polish-only book never needed the lossy consent, and the previously documented follow-up omitted `--all`, applying fewer fixes than the run previewed).
 composes the shipped read-only audit battery (corruption sweep, content battery,
-monolithic) with the gated repair sweep (epubcheck, watermark detection,
+monolithic) with the gated repair sweep (validation, watermark detection,
 repairability) over one directory of loose files, in the phase-1 skill's
 documented order. It introduces no new repair classes: every fix, gate, and
 safety net is the shipped one. The verb is read-only until `--apply-lossy` is
@@ -1282,13 +1307,13 @@ directory). Consent questions never block the
 verb: they surface as `decisions_needed` entries in the JSON (never prompts),
 and `--non-interactive` declares that contract for callers. Exit codes per the
 library contract: 0 clean, 1 usage, 2 when any book is flagged, rejected,
-unreadable, or failed epubcheck; a consent question alone is not trouble.
+unreadable, or failed validation; a consent question alone is not trouble.
 
 `bindery run phase3 --ids IDS [--json FILE] [--non-interactive]` (run from the
 library directory) is exactly `library --id IDS --sweep --only all --apply
---all --install-to-calibre` plus a pre/post epubcheck summary over the swept
+--all --install-to-calibre` plus a pre/post validation summary over the swept
 books. It is the post-import apply step by design: the batch was vetted in
-phase 1, the epubcheck gate still governs every replacement, and the atomic
+phase 1, the repair gate still governs every replacement, and the atomic
 replacement contract is untouched. The scope refusal is mechanical: no `--ids`,
 no sweep, exit 2 (a library-wide sweep is a dedicated hours-long task, never a
 verb call). Books left partial or unreadable surface as `decisions_needed`.
@@ -1300,8 +1325,11 @@ line (`rejected_projection`), never summed into the totals.
 `bindery doctor` is the environment self-check and the one verb that must
 always work: it reports the Python floor and stack tier (full
 vir_tui+cquarry vs the 3.12/3.13 stack-free core), the epubcheck oracle and
-its version, Java (the daemon's viability), the optional html5lib, and
-whether a Calibre library is discoverable from the current directory. It
+its version, Java (the daemon's viability), optional epubveri and html5lib,
+and whether a Calibre library is discoverable from the current directory.
+It probes epubveri through the same `EPUBVERI_BIN` or `PATH` lookup as
+`fast-sweep` and reports its version, absence, or probe failure. It also
+shows the configured repair oracle and flags an unavailable selection. It
 imports none of the VirInvictus stack (their absence is the finding, not a
 crash), never raises, and always exits 0: a diagnosis is not a failure.
 

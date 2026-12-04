@@ -12,6 +12,7 @@ and trusts the RepairReport alone.
 from __future__ import annotations
 
 import atexit
+import json
 import os
 import queue
 import re
@@ -103,6 +104,64 @@ def oracle_timeout_for(
 
 def epubcheck_available() -> bool:
     return shutil.which("epubcheck") is not None
+
+
+def _epubveri_counts(stdout: str, path: str, status: int) -> CheckResult | None:
+    """Read the convention 0.7 JSON report for exactly the requested EPUB."""
+    if status not in (0, 1):
+        return None
+    verdict = "ok" if status == 0 else "problems"
+    try:
+        report = json.loads(stdout)
+        if (report["tool"], report["convention"], report["status"]) != (
+            "epubveri",
+            "0.7",
+            verdict,
+        ):
+            return None
+        inputs = report["inputs"]
+        if not isinstance(inputs, list) or len(inputs) != 1:
+            return None
+        entry = inputs[0]
+        if (entry["path"], entry["status"]) != (path, verdict):
+            return None
+        summary = entry["summary"]
+        severities = ("fatal", "error", "warning")
+        counts = [summary[key] for key in severities]
+        suppressed = summary.get("suppressed", [])
+        if (
+            any(type(count) is not int or count < 0 for count in counts)
+            or not isinstance(suppressed, list)
+            or any(level not in ("info", "usage") for level in suppressed)
+            or bool(counts[0] or counts[1]) != bool(status)
+        ):
+            return None
+        return CheckResult(*counts)
+    except (ValueError, TypeError, KeyError, AttributeError):
+        return None
+
+
+def run_epubveri(
+    path: Path, *, binary: str, entry_count: int | None = None
+) -> CheckResult | None:
+    """Validate through the external CLI, with the same per-book timeout budget."""
+    path_str = str(path.absolute())
+    timeout = oracle_timeout_for(path, entry_count=entry_count)
+    for _attempt in range(2):
+        try:
+            result = subprocess.run(
+                [binary, "-i", path_str, "--format", "json"],
+                capture_output=True,
+                encoding="utf-8",
+                timeout=timeout,
+                check=False,
+            )
+        except subprocess.TimeoutExpired:
+            continue
+        except (OSError, UnicodeError):
+            return None
+        return _epubveri_counts(result.stdout, path_str, result.returncode)
+    raise OracleTimeout(f"epubveri timed out twice at {timeout}s on {path}")
 
 
 def _english_locale_env() -> dict[str, str]:

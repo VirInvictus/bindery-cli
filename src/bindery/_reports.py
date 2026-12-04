@@ -49,6 +49,7 @@ class RepairRecord(LibraryBookRecord):
     mode: Literal["repair"]
     output: str | None
     error: NotRequired[str]
+    oracle: NotRequired[Literal["epubveri"]]
 
 
 def _counts(result: CheckResult | None) -> CheckCounts | None:

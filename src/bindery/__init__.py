@@ -1,4 +1,4 @@
-"""bindery-cli: deterministic, epubcheck-gated EPUB repair and content auditing.
+"""bindery-cli: deterministic, validator-gated EPUB repair and content auditing.
 
 The repair side: an always-on core of five well-formedness fixes plus the NCX
 pipeline and the mimetype fix, with the structural repairs, the four lossy
@@ -11,7 +11,7 @@ Calibre plugin built from this core.
 Single source of truth for the version. pyproject.toml must match VERSION below.
 """
 
-VERSION = "1.7.5"
+VERSION = "1.8.0"
 __version__ = VERSION
 
 from .epub import RepairReport, repair_epub  # noqa: E402

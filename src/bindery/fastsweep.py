@@ -308,8 +308,8 @@ def run(paths: list[str], mode: str, jar: Path) -> list[str]:
         shutil.rmtree(workdir, ignore_errors=True)
 
 
-def find_epubveri() -> str | None:
-    """Probe an optional installed executable before starting the sweep."""
+def probe_epubveri() -> tuple[str, str] | None:
+    """Return the executable and version line for an optional epubveri install."""
     configured = os.environ.get("EPUBVERI_BIN")
     binary = shutil.which(configured or "epubveri")
     if binary is None and configured and Path(configured).exists():
@@ -326,13 +326,19 @@ def find_epubveri() -> str | None:
         )
     except (OSError, subprocess.TimeoutExpired, UnicodeError) as exc:
         raise FastSweepError("epubveri --version could not run") from exc
+    version = probe.stdout.strip()
     if probe.returncode != 0 or not re.fullmatch(
-        r"epubveri\s+\d+\.\d+\.\d+(?:[-+][a-zA-Z0-9.+-]+)?", probe.stdout.strip()
+        r"epubveri[ \t]+\d+\.\d+\.\d+(?:[-+][a-zA-Z0-9.+-]+)?", version
     ):
         raise FastSweepError(
             "epubveri --version failed or returned an unrecognized version"
         )
-    return binary
+    return binary, version
+
+
+def find_epubveri() -> str | None:
+    install = probe_epubveri()
+    return install[0] if install else None
 
 
 def _epubveri_book(binary: str, path: str) -> EpubveriBook:

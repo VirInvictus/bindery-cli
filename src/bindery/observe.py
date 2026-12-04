@@ -505,7 +505,15 @@ def _preview_payload(
     `--limit` samples the preview the same way (issue #53)."""
     from .cli import _repair_sweep
 
-    argv = ["library", str(root), "--sweep", "--quiet", f"--workers={workers}"]
+    argv = [
+        "library",
+        str(root),
+        "--sweep",
+        "--quiet",
+        f"--workers={workers}",
+        "--oracle",
+        "epubcheck",
+    ]
     if limit:
         argv.append(f"--limit={limit}")
     return _repair_sweep(argv)

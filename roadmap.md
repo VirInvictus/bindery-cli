@@ -11,7 +11,8 @@ added phases non-monotonically, and two distinct efforts both carry "Phase 4".
 Cross-repo notes cite them, so the ledger keeps the identifiers.
 
 Standing rules: `spec.md` is the contract (deterministic, semantics-preserving,
-epubcheck-gated repairs; an opt-in lossy lane; dry-run default; atomic replacement).
+validator-gated repairs with epubcheck as the default; an opt-in lossy lane;
+dry-run default; atomic replacement).
 The plugin vendors the core and never gates (the epubcheck latency ruling).
 `tests/test_version.py` pins the version carriers.
 

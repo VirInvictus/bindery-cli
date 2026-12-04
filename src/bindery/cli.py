@@ -16,6 +16,7 @@ from itertools import islice
 from pathlib import Path
 
 from . import __version__, fastsweep
+from ._config import ORACLES, ConfigError, config_path, configured_oracle, save_oracle
 from ._phase_reports import (
     _phase1_decisions,
     _phase1_status,
@@ -64,8 +65,35 @@ from .validate import (
     gate,
     no_worse,
     run_epubcheck,
+    run_epubveri,
     set_daemon_pool_size,
 )
+
+
+def _epubveri_for_gate(args) -> str | None:
+    if getattr(args, "no_validate", False):
+        return None
+    if (getattr(args, "oracle", None) or configured_oracle()) == "epubcheck":
+        return None
+    if getattr(args, "audit", None):
+        raise ConfigError(
+            "--audit uses epubcheck counts; use --oracle epubcheck or replace --audit with --sweep"
+        )
+    try:
+        binary = fastsweep.find_epubveri()
+    except fastsweep.FastSweepError as exc:
+        raise ConfigError(str(exc)) from exc
+    if binary is None:
+        raise ConfigError(
+            "epubveri is selected but unavailable; install it or pass --oracle epubcheck"
+        )
+    return binary
+
+
+def _measure(path: Path, epubveri_binary: str | None, **options) -> CheckResult | None:
+    if epubveri_binary is not None:
+        return run_epubveri(path, binary=epubveri_binary, **options)
+    return run_epubcheck(path, **options)
 
 
 def process_book(
@@ -74,11 +102,13 @@ def process_book(
     validate: bool,
     flags: RepairFlags | None = None,
     before: CheckResult | None = None,
+    *,
+    epubveri_binary: str | None = None,
 ) -> Outcome:
     """Repair `epub` into a temp file and decide whether the result is acceptable.
 
-    `before` is a pre-measured epubcheck result for `epub` (from a --sweep pass),
-    saving a second multi-second run; when None it is measured here."""
+    `before` is a result from the selected oracle, measured by the live sweep
+    or supplied by a compatible audit CSV. When None it is measured here."""
     repaired = workdir / "repaired.epub"
     report = repair_epub(epub, repaired, flags=flags)
     if not report:
@@ -115,12 +145,12 @@ def process_book(
 
     if before is None:
         try:
-            before = run_epubcheck(epub, entry_count=report.entry_count)
+            before = _measure(epub, epubveri_binary, entry_count=report.entry_count)
         except OracleTimeout:
             timed_out = True
     after = None
     try:
-        after = run_epubcheck(repaired, entry_count=report.out_entry_count)
+        after = _measure(repaired, epubveri_binary, entry_count=report.out_entry_count)
     except OracleTimeout:
         timed_out = True
     if before is None or after is None:
@@ -129,7 +159,8 @@ def process_book(
         # repair, so it must never be applied. Only --no-validate skips the gate.
         # A timeout after the scaled budget and the retry says so by name (issue
         # #15): the flake must not read as a crash.
-        reason = "epubcheck timeout" if timed_out else "epubcheck failed"
+        engine = "epubveri" if epubveri_binary else "epubcheck"
+        reason = f"{engine} {'timeout' if timed_out else 'failed'}"
         return Outcome(
             epub,
             "error",
@@ -296,18 +327,26 @@ def _select(epubs, only: str, audit: dict | None, audit_hits: list | None = None
         yield epub
 
 
-def _sweep_select(epubs, only: str, root: Path, checks: dict, *, quiet: bool):
-    """Candidate selection driven by a live epubcheck sweep instead of an audit CSV.
+def _sweep_select(
+    epubs,
+    only: str,
+    root: Path,
+    checks: dict,
+    *,
+    quiet: bool,
+    epubveri_binary: str | None = None,
+):
+    """Candidate selection driven by a live sweep of the selected oracle.
 
     Each result is cached in `checks` so process_book reuses it as the book's
-    `before` measurement instead of running epubcheck twice. A book the oracle
+    `before` measurement instead of running the validator twice. A book the oracle
     cannot read stays a candidate (it cannot be proven clean); process_book will
     classify it as an error."""
     for epub in epubs:
         if not quiet:
             tqdm.write(f"[sweep] {epub.relative_to(root)}", file=sys.stderr)
         try:
-            counts = run_epubcheck(epub)
+            counts = _measure(epub, epubveri_binary)
         except OracleTimeout:
             counts = None
         if counts is not None:
@@ -321,11 +360,18 @@ def _sweep_select(epubs, only: str, root: Path, checks: dict, *, quiet: bool):
 
 
 def _sweep_select_parallel(
-    epubs, only: str, root: Path, checks: dict, *, quiet: bool, workers: int
+    epubs,
+    only: str,
+    root: Path,
+    checks: dict,
+    *,
+    quiet: bool,
+    workers: int,
+    epubveri_binary: str | None = None,
 ):
-    """--workers N: k concurrent epubcheck workers over the sweep pass.
+    """--workers N: k concurrent validator workers over the sweep pass.
 
-    epubcheck runs in a subprocess that releases the GIL, so threads
+    The validator runs in a subprocess that releases the GIL, so threads
     parallelize the oracle honestly (this pass measured ~4.4 s/book on the
     2026-08-27 full-library walk). Books are checked in windows of `workers`;
     each window is consumed (and its keepers yielded) before the next one is
@@ -342,7 +388,7 @@ def _sweep_select_parallel(
 
     def _oracle(epub: Path) -> CheckResult | None:
         try:
-            return run_epubcheck(epub)
+            return _measure(epub, epubveri_binary)
         except OracleTimeout:
             return None
 
@@ -490,6 +536,7 @@ class _HelpJsonAction(argparse.Action):
                 "3": "audit: findings PLUS a failed --json/--tag write",
                 "130": "interrupted",
                 "per_verb": {
+                    "config": "0 displayed or saved; 1 configuration error",
                     "repair": "0 clean/probed/written (a probe writes "
                     "nothing, not even the sibling; partial writes, exit 0); "
                     "1 trouble or invocation problem; never 2",
@@ -664,7 +711,7 @@ def run_library(args) -> int:
         return 1
     if args.sweep and args.no_validate:
         print(
-            "error: --sweep is an epubcheck sweep; drop --no-validate", file=sys.stderr
+            "error: --sweep runs the repair oracle; drop --no-validate", file=sys.stderr
         )
         return 1
     if args.sweep and args.only == "ncx":
@@ -696,7 +743,8 @@ def run_library(args) -> int:
             return 1
 
     validate = not args.no_validate
-    if validate and not epubcheck_available():
+    epubveri_binary = _epubveri_for_gate(args)
+    if validate and epubveri_binary is None and not epubcheck_available():
         print(
             "error: epubcheck not found. install it or pass --no-validate.",
             file=sys.stderr,
@@ -776,7 +824,8 @@ def run_library(args) -> int:
     # The daemon pool grows with the worker count: N workers on one warm JVM
     # serialized behind its pipe, so --workers N silently degraded to serial
     # exactly when epubcheck was present (reported 2026-09-08).
-    set_daemon_pool_size(workers)
+    if epubveri_binary is None:
+        set_daemon_pool_size(workers)
     if not args.sweep and workers > 1:
         print(
             "note: --workers applies to the --sweep candidate pass; ignored here.",
@@ -785,7 +834,13 @@ def run_library(args) -> int:
     if args.sweep:
         if workers > 1:
             selected = _sweep_select_parallel(
-                all_epubs, args.only, root, checks, quiet=args.quiet, workers=workers
+                all_epubs,
+                args.only,
+                root,
+                checks,
+                quiet=args.quiet,
+                workers=workers,
+                epubveri_binary=epubveri_binary,
             )
         else:
             iterator = (
@@ -794,7 +849,12 @@ def run_library(args) -> int:
                 else tqdm(all_epubs, desc="Sweeping", unit="book")
             )
             selected = _sweep_select(
-                iterator, args.only, root, checks, quiet=args.quiet
+                iterator,
+                args.only,
+                root,
+                checks,
+                quiet=args.quiet,
+                epubveri_binary=epubveri_binary,
             )
     else:
         selected = _select(all_epubs, args.only, audit, audit_hits)
@@ -815,6 +875,8 @@ def run_library(args) -> int:
 
     mode = "APPLY" if args.apply else "DRY-RUN"
     print(f"Bindery {mode}: {header}, only={args.only}, validate={validate}\n")
+    if epubveri_binary is not None:
+        print("Repair oracle: epubveri\n")
 
     accepted = applied = rejected = equal = nochange = unvalidated = partials = 0
     errors = unreadable = processed = 0
@@ -846,6 +908,7 @@ def run_library(args) -> int:
                     validate,
                     flags=_flags_from_args(args),
                     before=checks.get(epub),
+                    epubveri_binary=epubveri_binary,
                 )
             except (zipfile.BadZipFile, OSError, RuntimeError) as e:
                 # One corrupt (non-zip, truncated, encrypted) book must not abort a
@@ -994,7 +1057,8 @@ def run_library(args) -> int:
     print(f"no change:       {nochange}")
     print(f"equal (skipped): {equal}")
     print(f"unvalidated:     {unvalidated}")
-    print(f"epubcheck errors:{errors}")
+    engine = "epubveri" if epubveri_binary else "epubcheck"
+    print(f"{engine} errors:{errors}")
     print(f"unreadable:      {unreadable}")
     for reason in sorted(reasons):
         print(f"  {reason}:      {reasons[reason]}")
@@ -1039,6 +1103,8 @@ def run_library(args) -> int:
                 library_record(o, applied=o.epub in applied_paths) for o in records
             ],
         }
+        if epubveri_binary is not None:
+            payload["oracle"] = "epubveri"
         write_json(Path(args.json).expanduser(), payload)
 
     # 2 lets scripts and cron distinguish "ran fine but some books are in trouble"
@@ -1132,7 +1198,11 @@ def run_repair(args) -> int:
             )
             return 1
 
+    epubveri_binary = _epubveri_for_gate(args)
+
     def emit(record: RepairRecord) -> None:
+        if epubveri_binary is not None:
+            record["oracle"] = "epubveri"
         if getattr(args, "json_path", None):
             write_json(Path(args.json_path).expanduser(), record)
 
@@ -1144,6 +1214,7 @@ def run_repair(args) -> int:
                 work,
                 validate=not args.no_validate,
                 flags=_flags_from_args(args),
+                epubveri_binary=epubveri_binary,
             )
         except (zipfile.BadZipFile, OSError, RuntimeError) as e:
             print(f"error: cannot read {src}: {e}", file=sys.stderr)
@@ -1165,8 +1236,9 @@ def run_repair(args) -> int:
             emit(base_record)
             return 1
         if o.status == "error":
+            engine = "epubveri" if epubveri_binary else "epubcheck"
             print(
-                "epubcheck failed; nothing written (pass --no-validate to skip the gate).",
+                f"{engine} failed; nothing written (pass --no-validate to skip the gate).",
                 file=sys.stderr,
             )
             emit(base_record)
@@ -1198,7 +1270,7 @@ def run_repair(args) -> int:
             return 0
         # Copy the exact bytes the gate accepted. Re-repairing src here would silently
         # drop the opt-in flags (--fix-ids, --reserialize, --strip-bad-attrs) and write
-        # a file that differs from the one epubcheck validated.
+        # a file that differs from the one the gate validated.
         shutil.copyfile(work / "repaired.epub", dst)
         base_record["applied"] = True
         emit(base_record)
@@ -1263,6 +1335,17 @@ def _probe_version(cmd: list[str]) -> str | None:
     return line[0].strip() if line else None
 
 
+def run_config(args) -> int:
+    selected = args.oracle
+    if selected is None:
+        selected = configured_oracle()
+        destination = config_path()
+    else:
+        destination = save_oracle(selected)
+    print(f"Repair oracle: {selected}\nConfig: {destination}")
+    return 0
+
+
 def run_doctor(args) -> int:
     """`bindery doctor`: the environment self-check.
 
@@ -1270,11 +1353,16 @@ def run_doctor(args) -> int:
     traceback, and always exit 0 (a diagnosis is not a failure; the findings
     are the output). It reports every install-shape fact the other verbs
     assume: Python floor and stack tier, the epubcheck oracle, Java (the
-    daemon), the optional html5lib, and whether a Calibre library is
+    daemon), optional epubveri and html5lib, and whether a Calibre library is
     discoverable here. Deliberately imports none of the VirInvictus stack:
     on a 3.12/3.13 install their absence IS the finding.
     """
     problems: list[str] = []
+    try:
+        selected = configured_oracle()
+    except ConfigError as exc:
+        selected = None
+        problems.append(str(exc))
 
     print("bindery doctor")
     print()
@@ -1307,13 +1395,31 @@ def run_doctor(args) -> int:
         path = shutil.which("epubcheck") or ""
         ver = _probe_version(["epubcheck", "--version"]) or "(version probe failed)"
         print(f"epubcheck:   {ver}  [{path}]")
-    else:
+    elif selected == "epubcheck":
         problems.append(
-            "epubcheck was not found on PATH: every validated run refuses to "
-            "start. Install it (see README, Install) or pass --no-validate to "
-            "skip the gate."
+            "epubcheck is the selected repair oracle and was not found on PATH. "
+            "Install it or select epubveri."
         )
-        print("epubcheck:   NOT FOUND (the gate refuses to run without it)")
+        print("epubcheck:   NOT FOUND (selected repair oracle)")
+    else:
+        print("epubcheck:   NOT FOUND (required for observe and fast-sweep)")
+    try:
+        verifier = fastsweep.probe_epubveri()
+    except fastsweep.FastSweepError as exc:
+        print(f"epubveri:    unavailable ({exc})")
+        if selected == "epubveri":
+            problems.append(str(exc))
+    else:
+        if verifier is None:
+            print("epubveri:    not found (optional validator comparison)")
+            if selected == "epubveri":
+                problems.append(
+                    "epubveri is the selected repair oracle and was not found"
+                )
+        else:
+            binary, version = verifier
+            print(f"epubveri:    {version}  [{binary}]")
+    print(f"repair oracle: {selected or 'unavailable (invalid config)'}")
     print()
 
     if shutil.which("java"):
@@ -1376,9 +1482,11 @@ def run_phase1(args) -> int:
     audit_records, audit_rc = _run_phase1_audit(root)
 
     print(
-        "\n== stage 2/2: gated repair sweep (epubcheck, watermarks, repairability) =="
+        "\n== stage 2/2: gated repair sweep (validation, watermarks, repairability) =="
     )
     argv = ["library", str(root), "--sweep", "--only", "all", "--all"]
+    if getattr(args, "oracle", None):
+        argv += ["--oracle", args.oracle]
     if apply:
         argv += ["--apply"]
         if args.backup:
@@ -1444,6 +1552,8 @@ def run_phase1(args) -> int:
             "decisions_needed": decisions,
             "books": books,
         }
+        if repair_payload.get("oracle") == "epubveri":
+            payload["oracle"] = "epubveri"
         write_json(Path(args.json).expanduser(), payload)
 
     # Exit codes per the library contract: a flagged or rejected book is
@@ -1497,6 +1607,8 @@ def run_phase3(args) -> int:
         "--apply",
         "--install-to-calibre",
     ]
+    if getattr(args, "oracle", None):
+        argv += ["--oracle", args.oracle]
     repair_payload, repair_rc = _repair_sweep(argv)
     books = repair_payload.get("books", [])
     before, after, projected = _pre_post_summary(books)
@@ -1543,6 +1655,8 @@ def run_phase3(args) -> int:
             "decisions_needed": decisions,
             "books": books,
         }
+        if repair_payload.get("oracle") == "epubveri":
+            payload["oracle"] = "epubveri"
         write_json(Path(args.json).expanduser(), payload)
 
     if repair_rc == 1:
@@ -1735,10 +1849,18 @@ def run_fast_sweep(args) -> int:
     return 0
 
 
+def _add_oracle_option(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument(
+        "--oracle",
+        choices=ORACLES,
+        help="override the configured repair validator for this run",
+    )
+
+
 def build_parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(
         prog="bindery",
-        description="Repair EPUBs, epubcheck-gated.",
+        description="Repair EPUBs with a validator-gated repair pass.",
         epilog="both `repair` and `library` accept the same opt-in repair-flag\n"
         "set (--all enables every one): `bindery repair --help` lists them\n"
         "grouped, and `bindery repair --help-repairs` prints the full\n"
@@ -1767,15 +1889,15 @@ def build_parser() -> argparse.ArgumentParser:
         "repair",
         help="repair a single EPUB (a probe when no output path is given)",
         usage="bindery repair [options] path [output]",
-        description="Repair one EPUB with the epubcheck-gated core pass: the "
+        description="Repair one EPUB with the validator-gated core pass: the "
         "five well-formedness fixes, the NCX pipeline, and the mimetype fix "
         "run always; every other repair is opt-in (grouped below) and "
-        "applied only when epubcheck confirms the result improved. Without "
+        "judged by the selected repair oracle. Without "
         "an output path the verb is a probe: the gate runs and the report "
         "says what would change, and nothing is written anywhere. Never "
         "prompts. Exit codes: 0 clean, probed, or written (a PARTIAL repair "
         "writes its best output and exits 0; the --json record's status "
-        "says so), 1 trouble (repair refused by the gate, epubcheck "
+        "says so), 1 trouble (repair refused by the gate, validator "
         "failure, or unreadable input) or invocation problem (bad args, "
         "or an existing output without --force). This verb does not use "
         "the tool-wide trouble=2 contract; library and the run slices do.",
@@ -1817,18 +1939,25 @@ def build_parser() -> argparse.ArgumentParser:
         "material and never part of the gate)",
     )
     _add_repair_flags(r)
+    _add_oracle_option(r)
     r.set_defaults(func=run_repair)
 
     doc = sub.add_parser(
         "doctor",
-        help="check the environment: Python stack tier, epubcheck, Java, "
+        help="check the environment: Python stack tier, repair validators, Java, "
         "html5lib, and Calibre-library discovery",
         description="Check the environment and exit 0 ALWAYS: the output "
         "is the diagnosis, never a failure (run this first). Checks: the "
-        "Python stack tier, epubcheck, Java, html5lib, and Calibre-library "
+        "Python stack tier, repair validators, Java, html5lib, and Calibre-library "
         "discovery.",
     )
     doc.set_defaults(func=run_doctor)
+
+    cfg = sub.add_parser("config", help="show or save the default repair oracle")
+    cfg.add_argument(
+        "--oracle", choices=ORACLES, help="save the default repair validator"
+    )
+    cfg.set_defaults(func=run_config)
 
     audit = sub.add_parser(
         "audit",
@@ -1955,7 +2084,7 @@ def build_parser() -> argparse.ArgumentParser:
         type=int,
         default=1,
         metavar="N",
-        help="concurrent epubcheck workers for the --sweep candidate pass "
+        help="concurrent validator workers for the --sweep candidate pass "
         "(default 1: serial, unchanged). The repair phase stays serial",
     )
     rc.add_argument(
@@ -1967,7 +2096,7 @@ def build_parser() -> argparse.ArgumentParser:
     cs.add_argument(
         "--sweep",
         action="store_true",
-        help="select candidates via a live epubcheck sweep instead of an "
+        help="select candidates via a live sweep with the selected validator instead of an "
         "--audit CSV (each sweep result doubles as that book's 'before' "
         "measurement)",
     )
@@ -2019,6 +2148,7 @@ def build_parser() -> argparse.ArgumentParser:
         "instead of a bare filesystem replace",
     )
     _add_repair_flags(lib)
+    _add_oracle_option(lib)
     lib.set_defaults(func=run_library)
 
     obs = sub.add_parser(
@@ -2091,7 +2221,7 @@ def build_parser() -> argparse.ArgumentParser:
     p1 = run_sub.add_parser(
         "phase1",
         help="the EPUB pre-import vetting slice over a directory of loose "
-        "files: corruption sweep, epubcheck, content battery, monolithic, "
+        "files: corruption sweep, validation, content battery, monolithic, "
         "watermark detection, repairability. Read-only without --apply-lossy. "
         "Exit codes: 0 clean, 2 trouble (reject/partial/error/unreadable "
         "books; decisions_needed in --json), 1 invocation problem",
@@ -2123,6 +2253,7 @@ def build_parser() -> argparse.ArgumentParser:
         help="declare the caller is not a TTY: run verbs never prompt, open "
         "questions surface in the JSON as decisions_needed",
     )
+    _add_oracle_option(p1)
     p1.set_defaults(func=run_phase1)
 
     p3 = run_sub.add_parser(
@@ -2152,6 +2283,7 @@ def build_parser() -> argparse.ArgumentParser:
         help="declare the caller is not a TTY: run verbs never prompt, open "
         "questions surface in the JSON as decisions_needed",
     )
+    _add_oracle_option(p3)
     p3.set_defaults(func=run_phase3)
 
     fs = sub.add_parser(
@@ -2243,6 +2375,9 @@ def main(argv: list[str] | None = None) -> int:
         _ui_configure_theme(preset=args.theme)
     try:
         return args.func(args)
+    except ConfigError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
     except ModuleNotFoundError as e:
         # The VirInvictus stack (vir-tui, cquarry) is marker-gated to Python
         # 3.14+ since the v0.40.0 floor drop: a 3.12/3.13 install runs the

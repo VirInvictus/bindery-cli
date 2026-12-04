@@ -1,7 +1,7 @@
 <div align="center">
   <img src="logo.svg" width="96" height="96" alt="bindery logo: an open book with a sewn gutter"/>
   <h1>bindery-cli</h1>
-  <p>Audit EPUB body text and repair broken EPUBs with safe, deterministic fixes, validated by epubcheck, with optional in-place replacement in a Calibre library.</p>
+  <p>Audit EPUB body text and repair broken EPUBs with safe, deterministic fixes, validated by epubcheck by default, with optional in-place replacement in a Calibre library.</p>
 </div>
 
 <p align="center">
@@ -19,6 +19,7 @@ record shapes are the contract. The details are in the
 - [What it fixes](#what-it-fixes)
 - [The safety contract](#the-safety-contract)
 - [Install](#install)
+- [Choosing a repair oracle](#choosing-a-repair-oracle)
 - [Repairing a book](#repairing-a-book)
 - [Sweeping a library](#sweeping-a-library)
 - [Auditing](#auditing)
@@ -30,6 +31,7 @@ record shapes are the contract. The details are in the
 - [Troubleshooting](#troubleshooting)
 - [Companion scripts](#companion-scripts)
 - [Development](#development)
+- [Related projects](#related-projects)
 - [License](#license)
 - [Support](#support)
 
@@ -44,8 +46,8 @@ bindery library ~/MyLibrary --only fatals --sweep             # dry run over a C
 bindery library ~/MyLibrary --only fatals --sweep --apply --backup ~/bindery-backups
 ```
 
-Nothing is written without an output path (`repair`) or `--apply` (`library`), and every
-repair is checked with epubcheck before it is kept.
+Writing requires an output path (`repair`) or `--apply` (`library`). The repair
+gate uses epubcheck by default.
 
 ## What it fixes
 
@@ -111,9 +113,9 @@ prints, and `bindery repair --help` lists the one-line summaries.
 
 ## The safety contract
 
-Every repair is gated by [epubcheck](https://github.com/w3c/epubcheck). The acceptance
-rule has two modes, because a fatal parse error makes epubcheck stop reading a file and
-hides every error after it:
+The selected validator measures both the original and the repaired copy. The
+acceptance rule has two modes to account for a fatal parse error masking further
+findings. [epubcheck](https://github.com/w3c/epubcheck) is the default.
 
 - If a book **had fatals**, success means **fewer fatals**. The error count may rise as
   previously hidden errors become visible once the file parses. That is the book going
@@ -135,14 +137,14 @@ a dead-spine prune, one that resolves less than half the documents the original 
 A repair that throws away broken documents can look like an error reduction, and that
 check is what stops it.
 
-If epubcheck itself fails to run (crash, timeout, unparsable output), the book is
+If the selected validator fails to run (crash, timeout, unparsable output), the book is
 reported as an error and never applied. Only an explicit `--no-validate` skips the
 gate. Originals are never modified except by an explicit `--apply`, and even then only
 after the gate accepts the result.
 
 ## Install
 
-Python 3.12+, plus epubcheck on `PATH` for the gate. Dependencies: `tqdm` for progress
+Python 3.12+, plus epubcheck on `PATH` for the default gate. Dependencies: `tqdm` for progress
 output, plus the VirInvictus libraries `vir-tui` (TUI rendering) and `cquarry`
 (read-only Calibre database access), which install on Python 3.14+ only. `html5lib` is
 an optional extra, needed only for `--reserialize`.
@@ -152,26 +154,46 @@ uv tool install bindery-cli                            # core tools
 uv tool install "bindery-cli[reserialize]"             # incl. --reserialize
 ```
 
-epubcheck (W3C's conformance checker) is the gate's oracle and the one dependency pip
-cannot install for you. It needs a Java runtime. Any of these works:
+epubcheck (W3C's conformance checker) is the default repair oracle. Install it
+separately with a Java runtime. Any of these works:
 
 - your package manager, where it ships: `apt install epubcheck` (Debian/Ubuntu),
   `brew install epubcheck` (macOS), `epubcheck` in the AUR (Arch); or
 - the release zip from [w3c/epubcheck](https://github.com/w3c/epubcheck/releases):
   unzip it and put its `epubcheck` launcher script somewhere on `PATH`.
 
-Verify with `epubcheck --version`. A validated run refuses to start without it (exit 1,
-"epubcheck not found") rather than silently skipping the gate.
+Verify with `epubcheck --version`. A repair that selects epubcheck and cannot
+find it exits 1 with "epubcheck not found".
 
 `bindery doctor` runs all of these checks for you. It reports the Python stack tier,
-the epubcheck version, Java, the optional html5lib, and whether a Calibre library is
-discoverable from the current directory. It always works and always exits 0; the
-findings are the output.
+the epubcheck version, Java, optional epubveri and html5lib, and whether a Calibre
+library is discoverable from the current directory. It looks for epubveri using
+`EPUBVERI_BIN` or `PATH` and reports its version when available. It also shows
+the configured repair oracle. The command always exits 0.
 
 The floor is two-tier. On Python 3.14 everything runs. On 3.12 and 3.13 the install
 carries the repair core only: `bindery repair` on a single EPUB works in full, while
 `bindery audit`, `bindery library`, and `bindery run` print a one-line note that the
 command needs the Python 3.14 stack.
+
+## Choosing a repair oracle
+
+Install epubveri and put it on `PATH`, or set `EPUBVERI_BIN` to its executable.
+[epubveri releases](https://github.com/veripublica/epubveri/releases)
+
+```sh
+bindery config --oracle epubveri           # save epubveri as the default
+bindery config                            # show the default and config path
+bindery repair book.epub --oracle epubcheck  # use epubcheck for this command
+bindery config --oracle epubcheck          # restore the default
+```
+
+The setting is `oracle` under `[repair]` in `~/.config/bindery/config.ini`,
+or in `$XDG_CONFIG_HOME/bindery/config.ini` when `XDG_CONFIG_HOME` is an
+absolute path. `--oracle` also works on `library`, `run phase1`, and `run phase3`.
+The gate uses the selected engine for every measurement and stops if it is
+unavailable. When using epubveri, select library candidates with `--sweep`.
+Existing `--audit` CSV files contain epubcheck counts and require `--oracle epubcheck`.
 
 ## Repairing a book
 
@@ -222,11 +244,11 @@ bindery library ~/MyLibrary --id 5071,5072 --sweep --only all --apply --all --in
 - `--id IDS` limits the sweep to a comma-separated list of Calibre book ids from that
   library. Omit `--id` for the whole-library sweep; an explicitly empty value is an
   error, never a silent fallback to the whole library.
-- `--sweep` selects candidates with a live epubcheck run and reuses each result as
+- `--sweep` selects candidates with a live check by the selected validator and reuses each result as
   that book's "before" measurement, so no book is checked twice. `--audit CSV` takes
   the `fatals,errors,warnings,path` file a previous sweep produced instead. A CSV that
   matches nothing triggers a loud warning instead of silently selecting zero books.
-- `--limit N` processes at most N candidates. `--workers N` runs that many epubcheck
+- `--limit N` processes at most N candidates. `--workers N` runs that many validator
   checks at once during the sweep; the repair step itself is always serial, because
   that is where files are replaced.
 - `--all` turns on every opt-in flag, including the four lossy strips.
@@ -358,7 +380,7 @@ bindery run phase1 ~/Downloads --apply-lossy --backup /tmp/phase1-backups
 
 **`run phase3 --ids IDS`** (from the library directory) is the scoped repair after
 import: exactly `library <that library> --id IDS --sweep --only all --apply --all
---install-to-calibre`, plus a before-and-after epubcheck summary. It refuses an
+--install-to-calibre`, plus a before-and-after validation summary. It refuses an
 unscoped library-wide sweep with exit 2 (a full-library sweep is a dedicated hours-long
 task, never a verb call), and books left partial or unreadable surface as
 `decisions_needed` in the JSON.
@@ -386,7 +408,7 @@ Behavior guarantees, the JSON configuration string, and compatibility notes are 
 Run a probe (`bindery repair book.epub`) or a dry-run sweep to see a book's codes,
 then start with the flag that addresses them. When in doubt, `--all` turns on every
 opt-in flag: the gate rejects any candidate that does not improve the book, so nothing
-is applied unless epubcheck agrees.
+is applied unless the gate accepts it.
 
 | epubcheck says | Start with |
 |---|---|
@@ -421,13 +443,14 @@ refusals are in [docs/repairs.md](docs/repairs.md).
 
 | Command | 0 | 1 | 2 | 3 |
 |---|---|---|---|---|
-| `repair` | clean, probed, or written (a partial repair writes its output too) | trouble: gate-rejected, epubcheck failure, unreadable input, or a usage problem | never | |
+| `repair` | clean, probed, or written (a partial repair writes its output too) | trouble: gate-rejected, validator failure, unreadable input, or a usage problem | never | |
 | `library` | clean | usage problem | any book rejected, errored, unreadable, or partial; a no-change book whose sweep measurement found errors or fatals (a finding no repair targets is reported, not passed as clean) | |
 | `audit` | clean | findings | usage or environment error | findings, and the `--json` or `--tag` write failed |
 | `observe` | artifact written | usage problem | the census failed mid-run | |
 | `run phase1` | clean | usage problem | any book flagged, rejected, partial, errored, or unreadable | |
 | `run phase3` | clean | usage problem | as `library`, or the sweep was unscoped | |
 | `doctor` | always | | | |
+| `config` | setting shown or saved | config file error | | |
 
 Misused command-line syntax exits 2 everywhere, before anything is validated. Two
 doors write through Calibre's database and are refused with exit 1 while Calibre is
@@ -445,7 +468,7 @@ the gate for a single-file repair; the result is then unverified.
 **Exit 1 with a message that Calibre is running.** `audit --tag` and
 `--install-to-calibre` write through `metadata.db`. Close Calibre and re-run.
 
-**A book comes back `partial`.** The repair improved it, but epubcheck still reports a
+**A book comes back `partial`.** The repair improved it, but the validator still reports a
 fatal, so nothing was applied to your library. The book is on the `--manual-list`; it
 needs a person, or a re-source.
 
@@ -454,7 +477,7 @@ book, or it damaged the spine. The summary names the reason, for example
 `(spine collapse)` or `(spine halved)`. Try the single flag for its error class
 ([above](#which-flag-for-which-epubcheck-error)) instead of `--all`.
 
-**`(epubcheck timeout)`.** epubcheck did not finish inside the book's budget. Large
+**`(epubcheck timeout)` or `(epubveri timeout)`.** The validator did not finish inside the book's budget. Large
 and entry-heavy books get a larger budget automatically (up to 30 minutes). Run the
 book on its own, without `--workers`, and try again.
 
@@ -473,16 +496,14 @@ library; this verb turns that census into minutes). Paths ride the same walker t
 library commands use, so `.caltrash` is never swept.
 
 - `--mode=audit` (the default) emits the `fatals,errors,warnings,path` CSV that
-  `bindery library --audit` reads, with counts taken from the same scale the gate
-  measures, so selection and gating always agree. A book the JVM cannot read produces
+  `bindery library --audit` reads, with aggregated epubcheck counts for the epubcheck gate. A book the JVM cannot read produces
   no row, stays a candidate, and the warning names the count.
 - `--mode=extract` emits per-book error codes; `--summary` prints the per-code report.
 - `--epubveri` compares the census with a user-installed epubveri. Set `EPUBVERI_BIN`
   to select the executable, or put `epubveri` on `PATH`. With `--mode extract --summary`,
   the report lists where the validators disagree and counts the extra IDs by book
   and occurrence. `--oracle-out PATH` saves the epubveri results, including exit codes.
-  If epubveri is missing, the sweep warns and continues with epubcheck. The repair gate
-  always uses epubcheck.
+  If epubveri is missing, the sweep warns and continues with the epubcheck census.
 
 The epubcheck jar is located from the `epubcheck` launcher or from `EPUBCHECK_JAR`
 (`--jar` overrides). `java` must be on `PATH`; there is no javac step.
@@ -508,6 +529,19 @@ ground rules for changes are in [CONTRIBUTING.md](CONTRIBUTING.md).
 Reference pages: [docs/repairs.md](docs/repairs.md) for every opt-in flag,
 [docs/audits.md](docs/audits.md) for the audit analyzers, and
 [docs/plugin.md](docs/plugin.md) for the Calibre plugin.
+
+## Related projects
+
+Barış von Kayadelen and the veripublica contributors build tools for checking and
+repairing EPUBs. Barış also helped check the message IDs behind Bindery's validator
+comparison. [Veripublica](https://github.com/veripublica)
+
+- A fast EPUB validator written in Rust, with a browser edition that checks files
+  locally. [epubveri](https://github.com/veripublica/epubveri) · [Browser edition](https://veripublica.github.io/epubveri/)
+- EPUB repairs driven by epubveri findings, with confirmation for each change.
+  [epubsana](https://github.com/veripublica/epubsana)
+- epubveri validation from calibre and Sigil. [epubveri plugins](https://github.com/veripublica/epubveri-plugins)
+- Small EPUB fixtures that each test a specific behavior. [epub-test-books](https://github.com/veripublica/epub-test-books)
 
 ## License
 

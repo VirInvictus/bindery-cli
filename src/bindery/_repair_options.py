@@ -913,8 +913,8 @@ _REPAIR_REFERENCE_PREAMBLE: tuple[str, ...] = (
     "The always-on core pass is exactly five well-formedness fixes (strip "
     "prolog junk, drop duplicate xmlns, escape bare ampersands, fix named "
     "entities, self-close void tags), the NCX pipeline, and the mimetype fix. "
-    "Everything below is opt-in, and every repair is epubcheck-gated: a "
-    "candidate is applied only when epubcheck accepts it under one of three "
+    "Everything below is opt-in. The selected validator (epubcheck by default) "
+    "measures the candidate under one of three "
     "acceptance bars. The default gate demands a measured improvement. The "
     "no-worse bar, for the lossy strips, `--fix-cover`, `--encode-url-spaces`, "
     "`--fix-media-types`, and the OPF-hygiene flags, only forbids a "
@@ -922,7 +922,7 @@ _REPAIR_REFERENCE_PREAMBLE: tuple[str, ...] = (
     "bar keyed on its fix having fired. `--all` enables every flag below at "
     "once, and library mode is dry-run by default.",
     "Statuses a record can carry: accept (gate-applied), partial (improved "
-    "but still failing epubcheck; written only by the single-file form with "
+    "but still has fatals; written only by the single-file form with "
     "an output path, never applied to a library), reject (the gate refused), "
     "error, unreadable, "
     "nochange (nothing to do), equal (already as good as the result), "
@@ -1183,7 +1183,7 @@ def _add_repair_flags(p: argparse.ArgumentParser) -> None:
     g.add_argument(
         "--no-validate",
         action="store_true",
-        help="skip the epubcheck gate: the repair still writes/appends "
+        help="skip the repair gate: the repair still writes/appends "
         "with status unvalidated (no gate check runs)",
     )
     p.add_argument(

@@ -1,5 +1,22 @@
 # bindery-cli Patch Notes
 
+## v1.8.0 (2026-12-04)
+
+### epubveri is an optional repair oracle
+
+`bindery config --oracle epubveri` saves the choice for single-book repairs,
+library sweeps, and acquisition runs. Each of those commands also accepts a
+per-run `--oracle` override. epubcheck remains the default. The selected
+validator checks both copies under the existing acceptance and spine rules.
+epubveri runs fail closed on invalid or missing results and use live sweeps
+instead of cached epubcheck CSV counts.
+
+`bindery doctor` detects epubveri through `EPUBVERI_BIN` or `PATH` and reports
+its version and the configured oracle. The README credits Barış von Kayadelen
+and links the Veripublica EPUB projects.
+
+Suite: 1242 tests.
+
 ## v1.7.5 (2026-12-04)
 
 ### The anchor census and archive writer use the same prepared document

@@ -33,10 +33,65 @@ from bindery.validate import (
     no_worse,
     oracle_timeout_for,
     run_epubcheck,
+    run_epubveri,
     set_daemon_pool_size,
 )
 
 _BOOK = Path("/tmp/anything.epub")
+
+
+class TestEpubveriOracle(unittest.TestCase):
+    def test_accepts_only_complete_matching_reports(self):
+        report = {
+            "tool": "epubveri",
+            "convention": "0.7",
+            "status": "problems",
+            "inputs": [
+                {
+                    "path": str(_BOOK),
+                    "status": "problems",
+                    "summary": {
+                        "fatal": 0,
+                        "error": 3,
+                        "warning": 1,
+                        "suppressed": ["usage"],
+                    },
+                }
+            ],
+        }
+        with mock.patch("bindery.validate.subprocess.run") as subprocess_run:
+            result = subprocess_run.return_value
+            result.returncode = 1
+            result.stdout = json.dumps(report)
+            self.assertEqual(
+                run_epubveri(_BOOK, binary="epubveri"), CheckResult(0, 3, 1)
+            )
+            for status, fields in (
+                (2, {}),
+                (0, {}),
+                (1, {"convention": "0.8"}),
+                (1, {"inputs": []}),
+            ):
+                with self.subTest(status=status, fields=fields):
+                    result.returncode = status
+                    result.stdout = json.dumps({**report, **fields})
+                    self.assertIsNone(run_epubveri(_BOOK, binary="epubveri"))
+            result.returncode = 1
+            report["inputs"][0]["summary"]["suppressed"] = ["error"]
+            result.stdout = json.dumps(report)
+            self.assertIsNone(run_epubveri(_BOOK, binary="epubveri"))
+
+    def test_timeout_retries_the_same_engine(self):
+        with mock.patch(
+            "bindery.validate.subprocess.run",
+            side_effect=subprocess.TimeoutExpired("epubveri", 1),
+        ) as subprocess_run:
+            with self.assertRaises(OracleTimeout):
+                run_epubveri(_BOOK, binary="epubveri")
+        self.assertEqual(subprocess_run.call_count, 2)
+        self.assertTrue(
+            all(call.args[0][0] == "epubveri" for call in subprocess_run.call_args_list)
+        )
 
 
 def setUpModule() -> None:

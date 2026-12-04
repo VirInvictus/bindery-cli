@@ -10,7 +10,7 @@ rule protects is specified in `spec.md`.
 ## What this is
 
 A focused EPUB repair and diagnostic tool: deterministic well-formedness fixes, gated
-by epubcheck, with atomic in-place replacement in a Calibre library. It absorbed the
+by epubcheck by default, with atomic in-place replacement in a Calibre library. It absorbed the
 retired oceanstrip tool as the lossy `--strip-watermarks` flag; any instruction that
 runs `python -m oceanstrip` is dead.
 
@@ -70,8 +70,9 @@ implement.
   and spec.md). A new fix never touches content without its own flag. If a candidate
   repair cannot be made deterministically safe, it does not belong here: report it
   for manual repair instead.
-- **The gate is the safety contract.** Never apply a repair epubcheck has not
-  accepted. Respect the two-mode logic in `validate.gate` (fatal-fixing tolerates
+- **The gate is the safety contract.** The selected oracle measures both sides
+  of the gate. Apply a validated repair only when that gate accepts it. Respect
+  the two-mode logic in `validate.gate` (fatal-fixing tolerates
   error unmasking; error-cleanup does not). The lossy strips, `--fix-cover`,
   `--encode-url-spaces`, and `--fix-media-types` are accepted by `validate.no_worse`
   or its promotion, because their gain is invisible to epubcheck, so it only forbids
@@ -331,7 +332,8 @@ The rules that bite. Each states the rule and the one reason behind it.
   into the totals.
 - The optional `fast-sweep --epubveri` comparison reads `messages[].ID` verbatim.
   A missing side of the join is unavailable, since an empty ID set requires a
-  completed report. epubveri stays an external advisory process in `fast-sweep`.
+  completed report. This comparison is advisory and independent of the explicitly
+  selected epubveri repair gate. Both routes use epubveri as an external process.
 
 ### Library replacement (library.py)
 
@@ -382,7 +384,8 @@ The rules that bite. Each states the rule and the one reason behind it.
 | `src/bindery/watermark.py` | The watermark strip |
 | `src/bindery/reserialize.py` | The html5lib rebuild |
 | `src/bindery/upgrade.py` | The 2.0-C readiness ports (the guide-to-landmark map, the root `xml:lang` to `lang` sync); pure functions, no flag consumes them yet |
-| `src/bindery/validate.py` | The epubcheck wrapper, `gate`, `no_worse`, `oracle_timeout_for`, the daemon |
+| `src/bindery/validate.py` | Validator wrappers, `gate`, `no_worse`, `oracle_timeout_for`, the epubcheck daemon |
+| `src/bindery/_config.py` | The saved per-user repair oracle |
 | `src/bindery/library.py` | The Calibre walk, `atomic_replace`, `make_backup`, `CalibreIdResolver`, `install_format` |
 | `src/bindery/audit.py` | The read-only audit runners, book loading, and the `_LazyUI` console proxy |
 | `src/bindery/_audit_analyzers.py`, `src/bindery/_audit_report.py` | Accessibility and archive checks, verdict formatting, and structured audit reports |
@@ -464,7 +467,7 @@ written last, after the final count is known.
 
 The library is real data. The loop is always: dry run on `/tmp` copies, inspect the
 report, then apply with backups. `--backup DIR` is opt-in on `bindery library
---apply`, so compose it into every apply. epubcheck is the oracle. A repaired book
+--apply`, so compose it into every apply. epubcheck is the default oracle. A repaired book
 that still has fatals is `partial` and is left for manual work, never auto-applied.
 
 ## Release flow

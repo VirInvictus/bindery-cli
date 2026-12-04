@@ -572,14 +572,44 @@ class TestDoctor(unittest.TestCase):
             mock.patch("bindery.cli.epubcheck_available", return_value=False),
             mock.patch("bindery.cli.shutil.which", return_value=None),
             mock.patch("bindery.cli.resolve_library_root", return_value=None),
+            mock.patch.dict(os.environ, {"EPUBVERI_BIN": ""}),
             redirect_stdout(out),
         ):
             rc = main(["doctor"])
         text = out.getvalue()
         self.assertEqual(rc, 0)
         self.assertIn("NOT FOUND", text)
+        self.assertIn("epubveri:    not found (optional", text)
         self.assertIn("problem:", text)
         self.assertIn("1 problem(s) found", text)
+
+    def test_reports_epubveri_from_explicit_install_path(self):
+        with tempfile.TemporaryDirectory() as td:
+            binary = Path(td) / "verifier"
+            binary.write_text("#!/bin/sh\nprintf 'epubveri 0.55.0+test\\n'\n")
+            binary.chmod(0o755)
+            out = io.StringIO()
+            with (
+                mock.patch.dict(os.environ, {"EPUBVERI_BIN": str(binary)}),
+                redirect_stdout(out),
+            ):
+                rc = main(["doctor"])
+        self.assertEqual(rc, 0)
+        self.assertIn(f"epubveri:    epubveri 0.55.0+test  [{binary}]", out.getvalue())
+
+    def test_reports_unusable_optional_epubveri_without_failing(self):
+        with tempfile.TemporaryDirectory() as td:
+            binary = Path(td) / "verifier"
+            binary.write_text("#!/bin/sh\nexit 3\n")
+            binary.chmod(0o755)
+            out = io.StringIO()
+            with (
+                mock.patch.dict(os.environ, {"EPUBVERI_BIN": str(binary)}),
+                redirect_stdout(out),
+            ):
+                rc = main(["doctor"])
+        self.assertEqual(rc, 0)
+        self.assertIn("epubveri:    unavailable", out.getvalue())
 
     def test_stack_absence_never_raises(self):
         # the doctor audience is exactly the install where vir_tui/cquarry are
@@ -599,6 +629,99 @@ class TestDoctor(unittest.TestCase):
         text = out.getvalue()
         self.assertEqual(rc, 0)
         self.assertIn("stack-free core", text)
+
+
+class TestConfiguredOracle(unittest.TestCase):
+    def test_saved_epubveri_gates_repair_and_cli_override_uses_epubcheck(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            src, dst, report = root / "in.epub", root / "out.epub", root / "report.json"
+            _phase1_book(src, broken=False, real_fix=True)
+            with (
+                mock.patch.dict(os.environ, {"XDG_CONFIG_HOME": str(root)}),
+                mock.patch(
+                    "bindery.cli.fastsweep.find_epubveri", return_value="epubveri-test"
+                ),
+                mock.patch(
+                    "bindery.cli.run_epubveri",
+                    side_effect=[CheckResult(0, 1, 0), CheckResult(0, 0, 0)],
+                ) as alternate,
+                mock.patch(
+                    "bindery.cli.run_epubcheck",
+                    side_effect=[CheckResult(0, 1, 0), CheckResult(0, 0, 0)],
+                ) as default,
+                redirect_stdout(io.StringIO()),
+            ):
+                self.assertEqual(main(["config", "--oracle", "epubveri"]), 0)
+                self.assertEqual(
+                    main(["repair", str(src), str(dst), "--json", str(report)]), 0
+                )
+                self.assertTrue(dst.is_file())
+                self.assertEqual(json.loads(report.read_text())["oracle"], "epubveri")
+                self.assertEqual(alternate.call_count, 2)
+                default.assert_not_called()
+                self.assertEqual(main(["repair", str(src), "--oracle", "epubcheck"]), 0)
+                self.assertEqual(default.call_count, 2)
+
+    def test_epubveri_refuses_epubcheck_audit_csv(self):
+        with tempfile.TemporaryDirectory() as td, redirect_stderr(io.StringIO()) as err:
+            rc = main(["library", td, "--oracle", "epubveri", "--audit", "counts.csv"])
+        self.assertEqual(rc, 1)
+        self.assertIn("--audit uses epubcheck counts", err.getvalue())
+
+    def test_library_sweep_uses_epubveri_for_selection_and_gate(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            src, report = root / "in.epub", root / "report.json"
+            _phase1_book(src, broken=False, real_fix=True)
+            original = src.read_bytes()
+            verdicts = [CheckResult(0, 1, 0), CheckResult(0, 0, 0)]
+            with (
+                mock.patch(
+                    "bindery.cli.fastsweep.find_epubveri", return_value="epubveri-test"
+                ),
+                mock.patch(
+                    "bindery.cli.run_epubveri", side_effect=verdicts
+                ) as alternate,
+                mock.patch(
+                    "bindery.cli.run_epubcheck",
+                    side_effect=AssertionError("wrong oracle"),
+                ),
+                redirect_stdout(io.StringIO()),
+            ):
+                rc = main(
+                    [
+                        "library",
+                        td,
+                        "--sweep",
+                        "--workers",
+                        "2",
+                        "--quiet",
+                        "--oracle",
+                        "epubveri",
+                        "--json",
+                        str(report),
+                    ]
+                )
+            self.assertEqual(rc, 0)
+            self.assertEqual(alternate.call_count, 2)
+            self.assertEqual(alternate.call_args_list[0].args[0], src)
+            self.assertEqual(json.loads(report.read_text())["oracle"], "epubveri")
+            self.assertEqual(src.read_bytes(), original)
+
+    def test_unavailable_selected_epubveri_refuses_to_write(self):
+        with tempfile.TemporaryDirectory() as td:
+            src, dst = Path(td) / "in.epub", Path(td) / "out.epub"
+            _phase1_book(src, broken=False, real_fix=True)
+            with (
+                mock.patch("bindery.cli.fastsweep.find_epubveri", return_value=None),
+                redirect_stderr(io.StringIO()) as err,
+            ):
+                self.assertEqual(
+                    main(["repair", str(src), str(dst), "--oracle", "epubveri"]), 1
+                )
+            self.assertIn("epubveri is selected but unavailable", err.getvalue())
+            self.assertFalse(dst.exists())
 
 
 class TestLibraryGuards(unittest.TestCase):
