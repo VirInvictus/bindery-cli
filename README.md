@@ -38,7 +38,7 @@ record shapes are the contract. The details are in the
 ## Quick start
 
 ```sh
-uv tool install bindery-cli                 # Python 3.12+; epubcheck must be on PATH
+uv tool install --python 3.14 bindery-cli   # full library stack; epubcheck must be on PATH
 bindery doctor                              # checks the installation; always exits 0
 bindery repair broken.epub                  # probe: report what a repair would change
 bindery repair broken.epub fixed.epub       # write the repaired file
@@ -144,14 +144,14 @@ after the gate accepts the result.
 
 ## Install
 
-Python 3.12+, plus epubcheck on `PATH` for the default gate. Dependencies: `tqdm` for progress
+Use Python 3.14+ for the full library stack, or Python 3.12–3.13 for single-EPUB repair only. Install epubcheck on `PATH` for the default gate. Dependencies: `tqdm` for progress
 output, plus the VirInvictus libraries `vir-tui` (TUI rendering) and `cquarry`
 (read-only Calibre database access), which install on Python 3.14+ only. `html5lib` is
 an optional extra, needed only for `--reserialize`.
 
 ```sh
-uv tool install bindery-cli                            # core tools
-uv tool install "bindery-cli[reserialize]"             # incl. --reserialize
+uv tool install --python 3.14 bindery-cli              # full library stack
+uv tool install --python 3.14 "bindery-cli[reserialize]"             # incl. --reserialize
 ```
 
 epubcheck (W3C's conformance checker) is the default repair oracle. Install it
