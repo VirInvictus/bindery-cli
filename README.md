@@ -29,7 +29,6 @@ record shapes are the contract. The details are in the
 - [Which flag for which epubcheck error](#which-flag-for-which-epubcheck-error)
 - [Exit codes](#exit-codes)
 - [Troubleshooting](#troubleshooting)
-- [Companion scripts](#companion-scripts)
 - [Development](#development)
 - [Related projects](#related-projects)
 - [License](#license)
