@@ -219,22 +219,35 @@ class RenameEndToEndTests(_TempEpub):
             self.assertIn('href="a%20b.xhtml"', opf)
             self.assertIn('href="c_d.xhtml"', opf)
 
-    def test_renamed_opf_regenates_a_stale_container(self):
+    def test_renamed_rootfiles_update_the_existing_container(self):
+        for opf, pdf in (
+            ("OEBPS/the book.opf", "PDF/book.pdf"),
+            ("OEBPS/the_book.opf", "PDF/the book.pdf"),
+            ("OEBPS/the book.opf", "PDF/the book.pdf"),
+        ):
+            with self.subTest(opf=opf, pdf=pdf):
+                self._check_renamed_rootfiles(opf, pdf)
+
+    def _check_renamed_rootfiles(self, opf, pdf):
         doc = (
             '<?xml version="1.0" encoding="utf-8"?>'
             '<html xmlns="http://www.w3.org/1999/xhtml"><head><title>p</title>'
             "</head><body><p>word word word word</p></body></html>"
         )
+        container = (
+            '<?xml version="1.0"?><container version="1.0" '
+            'xmlns="urn:oasis:names:tc:opendocument:xmlns:container">'
+            '<!-- <rootfile full-path="PDF/the book.pdf"/> -->'
+            "<rootfiles>"
+            f"<rootfile full-path='{pdf}' media-type='application/pdf'/>"
+            f'<rootfile full-path="{opf}" '
+            'media-type="application/oebps-package+xml"/></rootfiles></container>'
+        )
         src = self._build(
             "opfspaces.epub",
             {
-                "META-INF/container.xml": (
-                    '<?xml version="1.0"?><container version="1.0" '
-                    'xmlns="urn:oasis:names:tc:opendocument:xmlns:container">'
-                    '<rootfiles><rootfile full-path="OEBPS/the book.opf" '
-                    'media-type="application/oebps-package+xml"/></rootfiles></container>'
-                ),
-                "OEBPS/the book.opf": (
+                "META-INF/container.xml": container,
+                opf: (
                     '<?xml version="1.0"?>'
                     '<package xmlns="http://www.idpf.org/2007/opf" '
                     'unique-identifier="id">'
@@ -246,17 +259,25 @@ class RenameEndToEndTests(_TempEpub):
                     '</manifest><spine><itemref idref="a"/></spine></package>'
                 ),
                 "OEBPS/p.xhtml": doc,
+                pdf: "%PDF-1.4\n",
             },
         )
         dst = self._path("out.epub")
         report = repair_epub(src, dst, RepairFlags(url_spaces=True, fix_container=True))
-        self.assertEqual(report.fixes.get("entries_renamed"), 1)
+        self.assertEqual(
+            report.fixes.get("entries_renamed"), int(" " in opf) + int(" " in pdf)
+        )
+        self.assertEqual(report.fixes.get("container_generated"), 1)
+        renamed_opf = opf.replace(" ", "_")
+        renamed_pdf = pdf.replace(" ", "_")
         with zipfile.ZipFile(dst) as z:
-            self.assertIn("OEBPS/the_book.opf", z.namelist())
-            container = z.read("META-INF/container.xml").decode()
-            self.assertIn("OEBPS/the_book.opf", container)
-            self.assertNotIn(
-                "the book.opf", container.replace("OEBPS/the_book.opf", "")
+            self.assertIn(renamed_opf, z.namelist())
+            self.assertEqual(z.read(renamed_pdf), b"%PDF-1.4\n")
+            self.assertEqual(
+                z.read("META-INF/container.xml").decode(),
+                container.replace(
+                    f"full-path='{pdf}'", f"full-path='{renamed_pdf}'"
+                ).replace(f'full-path="{opf}"', f'full-path="{renamed_opf}"'),
             )
 
 

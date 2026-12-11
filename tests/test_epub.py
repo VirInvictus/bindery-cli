@@ -1094,6 +1094,36 @@ class TestRepairEpub(unittest.TestCase):
         self.assertIn("<!-- editorial note -->", c)
         self.assertIn("the author's important final words.", c)
 
+    def test_opf_rootfile_selection_order(self):
+        typed = (
+            '<rootfile full-path="typed.opf" '
+            'media-type="application/oebps-package+xml"/>'
+        )
+        missing = typed.replace("typed.opf", "missing.opf")
+        untyped = '<rootfile full-path="legacy.opf"/>'
+        alternate = '<rootfile full-path="alternate.opf" media-type="application/pdf"/>'
+        for rootfiles, expected in (
+            (alternate + untyped + typed, "typed.opf"),
+            (alternate + missing + untyped, "legacy.opf"),
+            (alternate + missing, "archive-first.opf"),
+        ):
+            with self.subTest(expected=expected):
+                src = Path(self.tmp.name) / "rootfile-order.epub"
+                with zipfile.ZipFile(src, "w") as z:
+                    for member in (
+                        "archive-first.opf",
+                        "alternate.opf",
+                        "legacy.opf",
+                        "typed.opf",
+                    ):
+                        z.writestr(member, OPF)
+                    z.writestr(
+                        "META-INF/container.xml",
+                        f"<container><rootfiles>{rootfiles}</rootfiles></container>",
+                    )
+                with zipfile.ZipFile(src) as z:
+                    self.assertEqual(_locate_opf(z), expected)
+
     def test_opf_located_via_container_xml(self):
         # A stray decoy .opf earlier in archive order must not win over the rootfile
         # declared in META-INF/container.xml: the wrong uid would be synced.
@@ -1102,9 +1132,12 @@ class TestRepairEpub(unittest.TestCase):
         with zipfile.ZipFile(src, "w", zipfile.ZIP_DEFLATED) as z:
             z.writestr("mimetype", "application/epub+zip")
             z.writestr("AAA/decoy.opf", decoy_opf)
+            z.writestr("PDF/book.pdf", "%PDF-1.4\n")
             z.writestr(
                 "META-INF/container.xml",
-                '<container><rootfiles><rootfile full-path="OEBPS/content.opf" '
+                "<container><rootfiles>"
+                '<rootfile media-type="application/pdf" full-path="PDF/book.pdf"/>'
+                '<rootfile full-path="OEBPS/content.opf" '
                 'media-type="application/oebps-package+xml"/></rootfiles></container>',
             )
             z.writestr("OEBPS/content.opf", OPF)
