@@ -100,9 +100,11 @@ converter stamps navPoint ids from UUIDs; colon-bearing) are renamed with the sa
 OPF or content documents references them), so the rename needs no cross-file
 bookkeeping.
 
-The OPF is located via `META-INF/container.xml` (falling back to the first `.opf`
-in the archive). The default pass leaves it untouched. These flags can write
-the package document when their repair conditions are met:
+The OPF is located via `META-INF/container.xml`, preferring an existing
+`application/oebps-package+xml` rootfile over an untyped `.opf` entry.
+When neither resolves, it falls back to the first `.opf` in the archive. The
+default pass leaves it untouched. These flags can write the package document
+when their repair conditions are met:
 
 - Package and metadata wiring: `--fix-package-version`, `--fix-unbound-prefix`,
   `--fix-unique-identifier`, `--fix-opf-scheme`, `--strip-empty-identifiers`,
@@ -447,7 +449,9 @@ EPUB 2 declaration).
   gateway defect: epubcheck stays fatal while the OPF is unfindable, so no other repair can be
   gate-accepted on such a book. The generated file is byte-deterministic (a fixed template plus
   the OPF path; the entry's timestamp is the constant epoch), and a healthy container is never
-  touched.
+  touched unless a declared rendition is renamed. In that case only the affected
+  `full-path` attributes are updated, preserving the selected package and any alternate
+  renditions.
 - **`--fix-media-types`**: normalize wrong manifest `media-type` declarations (OPF-029: a
   file's bytes do not match the declared type). The expected type comes from the extension,
   and the rewrite fires only when the file's magic bytes at offset 0 confirm the extension

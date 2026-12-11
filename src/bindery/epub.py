@@ -19,7 +19,7 @@ import re
 import tempfile
 import zipfile
 from collections import Counter
-from collections.abc import Callable
+from collections.abc import Callable, Iterable, Iterator
 from contextlib import ExitStack
 from dataclasses import dataclass, field, replace
 from pathlib import Path
@@ -105,30 +105,99 @@ _ITEM_ID_RE = re.compile(
     r"(<(?:[\w.-]+:)?item\b[^>]*?\b(?<![\w:.-])id=)([\"'])((?:(?!\2).)+)(\2)",
     re.IGNORECASE,
 )
-_ROOTFILE_RE = re.compile(r"full-path=([\"'])((?:(?!\1).)+)\1")
+_ROOTFILE_TAG_RE = re.compile(r"<(?:[\w.-]+:)?rootfile(?=\s|/?>)")
+_OPF_MEDIA_TYPE = "application/oebps-package+xml"
 
-# The inverse pair for the container.xml rootfile attribute: generate_container
-# escapes the book-controlled OPF path into its double-quoted attribute, and
-# every regex-based reader of that attribute unescapes before comparing against
-# zip names (which are raw). Default entities plus the quote forms.
+# ZIP member names are raw, but container.xml escapes XML attribute text.
 _XML_ATTR_ENTITIES = {"&quot;": '"', "&apos;": "'"}
 
 
-def _locate_opf(z: zipfile.ZipFile) -> str | None:
-    """The package document path, from META-INF/container.xml when possible.
+class _ContainerRootfile(NamedTuple):
+    path: str
+    media_type: str | None
+    quote: str
+    start: int
+    end: int
 
-    Falling back to the first .opf in archive order is a last resort: broken EPUBs
-    sometimes carry stray duplicate .opf entries, and picking the wrong one would
-    sync the wrong uid into the NCX.
-    """
+
+def _container_rootfiles(
+    container: str, names: set[str]
+) -> Iterator[_ContainerRootfile]:
+    """Yield existing declared renditions and their attribute value offsets."""
+    for match in _START_TAG_RE.finditer(_mask_protected(container)):
+        tag = match[0]
+        marker = _ROOTFILE_TAG_RE.match(tag)
+        if marker is None:
+            continue
+        attrs = {
+            name: (quote, value, start, end)
+            for name, quote, value, _, _, start, end in walk_attrs(tag, marker.end())
+        }
+        attr = attrs.get("full-path")
+        if attr is None:
+            continue
+        quote, value, start, end = attr
+        path = _xml_unescape(value, _XML_ATTR_ENTITIES)
+        if not quote or path not in names:
+            continue
+        media_type = attrs.get("media-type")
+        yield _ContainerRootfile(
+            path,
+            media_type[1] if media_type is not None else None,
+            quote,
+            match.start() + start,
+            match.start() + end,
+        )
+
+
+def _package_rootfile(
+    rootfiles: Iterable[_ContainerRootfile],
+) -> _ContainerRootfile | None:
+    """Choose an existing typed OPF, then an existing untyped .opf entry."""
+    untyped = None
+    for rootfile in rootfiles:
+        if rootfile.media_type == _OPF_MEDIA_TYPE:
+            return rootfile
+        if (
+            rootfile.media_type is None
+            and untyped is None
+            and rootfile.path.lower().endswith(".opf")
+        ):
+            untyped = rootfile
+    return untyped
+
+
+def _rewrite_rootfile_paths(
+    container: str, rootfiles: Iterable[_ContainerRootfile], renames: dict[str, str]
+) -> bytes | None:
+    """Keep every rendition, updating only full-path attributes that changed."""
+    parts = []
+    previous = 0
+    for rootfile in rootfiles:
+        renamed = renames.get(rootfile.path)
+        if renamed is None:
+            continue
+        escapes = {rootfile.quote: "&quot;" if rootfile.quote == '"' else "&apos;"}
+        parts.append(container[previous : rootfile.start])
+        parts.append(_xml_escape(renamed, escapes))
+        previous = rootfile.end
+    if not parts:
+        return None
+    parts.append(container[previous:])
+    return "".join(parts).encode("utf-8")
+
+
+def _locate_opf(z: zipfile.ZipFile) -> str | None:
+    """Locate the EPUB package, not a non-EPUB alternate rendition."""
+    names = z.namelist()
     try:
         container = read_archive_text(z, "META-INF/container.xml", errors="replace")
     except KeyError:
         container = ""
-    m = _ROOTFILE_RE.search(container)
-    if m and _xml_unescape(m.group(2), _XML_ATTR_ENTITIES) in z.namelist():
-        return _xml_unescape(m.group(2), _XML_ATTR_ENTITIES)
-    return next((n for n in z.namelist() if n.lower().endswith(".opf")), None)
+    rootfile = _package_rootfile(_container_rootfiles(container, set(names)))
+    if rootfile is not None:
+        return rootfile.path
+    return next((name for name in names if name.lower().endswith(".opf")), None)
 
 
 def _plan_renames(existing: set[str]) -> dict[str, str]:
@@ -4162,8 +4231,9 @@ def repair_epub(
     renames (a target that exists, two names converging) are refused per entry,
     and a book with any non-UTF-8 document refuses all of its renames.
     With `fix_container`, generate META-INF/container.xml at the located OPF when the
-    container is missing or names a file the archive does not contain (the gateway
-    defect: epubcheck stays fatal while the OPF is unfindable).
+    container is missing or does not name an existing EPUB package (the gateway
+    defect: epubcheck stays fatal while the OPF is unfindable). Otherwise keep the
+    container and update the full-path attributes of any renamed renditions.
     With `fix_media_types`, normalize wrong manifest media-type declarations
     (OPF-029) when the file's magic bytes confirm the extension (jpg/png/gif only).
     With `fix_cover`, repair dangling EPUB2 cover wiring: re-point the <meta
@@ -4395,25 +4465,21 @@ def repair_epub(
         # so no other shipped repair can ever be gate-accepted on the book.
         container_bytes: bytes | None = None
         if flags.fix_container and profile.name:
-            cm = None
-            if "META-INF/container.xml" in zin.namelist():
-                cm = _ROOTFILE_RE.search(
-                    zin.read_text("META-INF/container.xml", errors="replace")
-                )
-            rootfile = _xml_unescape(cm.group(2), _XML_ATTR_ENTITIES) if cm else None
-            # A container whose rootfile survives the renames unchanged is
-            # valid; one naming a renamed entry (typically the OPF itself)
-            # is stale in the OUTPUT archive and is regenerated against
-            # the renamed spelling.
-            rootfile_stable = (
-                bool(rootfile)
-                and rootfile in zin.namelist()
-                and (rootfile not in layout.renames)
+            names = set(zin.namelist())
+            container = (
+                zin.read_text("META-INF/container.xml", errors="replace")
+                if "META-INF/container.xml" in names
+                else ""
             )
-            if not rootfile_stable:
+            rootfiles = list(_container_rootfiles(container, names))
+            if _package_rootfile(rootfiles) is None:
                 container_bytes = generate_container(
                     layout.renames.get(profile.name, profile.name)
                 ).encode("utf-8")
+            else:
+                container_bytes = _rewrite_rootfile_paths(
+                    container, rootfiles, layout.renames
+                )
         if container_bytes is not None and "META-INF/container.xml" not in (
             zin.namelist()
         ):
