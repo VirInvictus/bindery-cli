@@ -15,12 +15,14 @@ from __future__ import annotations
 import re
 import xml.etree.ElementTree as ET
 
+from .transforms import _START_TAG_RE, _mask_protected
+
 XHTML_NS = "http://www.w3.org/1999/xhtml"
 
 # An HTML document carries an `<html>` root. A broken document without one is
 # some other kind of XML (a page template, a sidecar), and html5lib's HTML
 # algorithm must never touch it.
-_HTML_ROOT_RE = re.compile(r"<html[\s>]", re.IGNORECASE)
+_HTML_ROOT_RE = re.compile(r"<html(?=[\s/>])", re.IGNORECASE)
 
 # The reserved namespace and the standard foreign prefixes, registered so
 # the serialization reads xmlns:svg= instead of a generated ns0: (issue #54).
@@ -71,7 +73,8 @@ def reserialize_if_broken(s: str) -> tuple[str, int]:
     except ET.ParseError:
         pass
 
-    if not _HTML_ROOT_RE.search(s):
+    root_tag = _START_TAG_RE.search(_mask_protected(s))
+    if root_tag is None or not _HTML_ROOT_RE.match(root_tag[0]):
         return s, 0
 
     try:

@@ -29,6 +29,7 @@ from bindery.transforms import (
     fix_unbound_prefixes,
     fix_unterminated_attr,
     self_close_void,
+    strip_attrs_in_start_tags,
     strip_broken_tags,
     strip_invalid_attributes,
     strip_invalid_value,
@@ -36,6 +37,7 @@ from bindery.transforms import (
     style_block_tags,
     unwrap_block_in_inline,
     unwrap_illegal_tags,
+    walk_attrs,
 )
 
 
@@ -1635,6 +1637,63 @@ class TestFixDuplicateIds(unittest.TestCase):
         self.assertEqual(n, 1)
         self.assertIn('<p id="x">first</p>', out)
         self.assertIn('id="x_2"', out)
+
+
+class TestProtectedMarkupState(unittest.TestCase):
+    def test_ncx_playorder_is_global_and_accepts_prefixes(self):
+        comment = '<!-- <navPoint playOrder="7"><content src="ghost"/></navPoint> -->'
+        first = '<ncx:navPoint playOrder="9"><ncx:content src="a"/></ncx:navPoint>'
+        last = '<ncx:navPoint playOrder="9"><ncx:content src="b"/></ncx:navPoint>'
+        for force in (False, True):
+            with self.subTest(force=force):
+                out, count = fix_ncx_playorder(first + comment + last, force=force)
+                self.assertEqual(count, 2)
+                self.assertEqual(
+                    out,
+                    first.replace('"9"', '"1"') + comment + last.replace('"9"', '"2"'),
+                )
+
+    def test_idrefs_see_targets_before_a_comment(self):
+        doc = '<h2 id="sec:1">Title</h2><!-- divider --><p aria-labelledby="sec:1"/>'
+        self.assertEqual(fix_id_colons(doc), (doc.replace("sec:1", "sec_1"), 2))
+
+    def test_title_checks_the_real_head(self):
+        for doc in (
+            "<head><!-- generated --><title>Real</title></head>",
+            "<header><p>Prose</p></header>",
+            "<head><title><![CDATA[Real]]></title></head>",
+        ):
+            with self.subTest(doc=doc):
+                self.assertEqual(fix_missing_title(doc), (doc, 0))
+        for opening in ("<head />", "<head></head>"):
+            doc = f"<html>{opening}<body><svg><title>Chart</title></svg></body></html>"
+            out, count = fix_missing_title(doc)
+            self.assertEqual(count, 1)
+            self.assertEqual(ET.fromstring(out).findtext("./head/title"), "Unknown")
+            self.assertIn("<svg><title>Chart</title></svg>", out)
+
+    def test_attribute_removal_counts_only_actual_edits(self):
+        import re
+
+        doc = '<p epub:type="chapter">A</p><!-- one --><p>B</p><!-- two --><p>C</p>'
+        self.assertEqual(
+            strip_attrs_in_start_tags(doc, re.compile(r' epub:type="chapter"')),
+            (doc.replace(' epub:type="chapter"', ""), 1),
+        )
+
+    def test_multiline_attribute_remains_one_value(self):
+        doc = "<p title='first\nid=\"fake:id\"' id='real:id'/>"
+        attrs = [(name, value) for name, _, value, *_ in walk_attrs(doc, 1)]
+        self.assertEqual(attrs, [("title", 'first\nid="fake:id"'), ("id", "real:id")])
+        self.assertEqual(fix_id_colons(doc), (doc.replace("real:id", "real_id"), 1))
+        nested = '<img title=\'first\nvalue="x"\' value="remove"/>'
+        self.assertEqual(
+            strip_invalid_value(nested), (nested.replace(' value="remove"', ""), 1)
+        )
+
+    def test_multiline_commented_declaration_supplies_no_prefix(self):
+        opf = '<package><!-- marker >\n<item xmlns:x="urn:fake"/> --><item x:role="a"/></package>'
+        self.assertEqual(fix_unbound_prefixes(opf), (opf, 0))
 
 
 if __name__ == "__main__":

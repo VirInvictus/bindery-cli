@@ -44,6 +44,7 @@ from .transforms import (
     HTML_TRANSFORMS,
     XML_TRANSFORMS,
     _is_invalid_ncname,
+    _mask_protected,
     _sanitize_ncname,
     add_img_alt,
     apply_transforms,
@@ -159,7 +160,9 @@ def fix_manifest_ids(opf_text: str) -> tuple[str, int]:
     Calibre-converted books often carry manifest ids copied from random filenames that
     start with a digit; epubcheck rejects them. The href/filenames are untouched.
     """
-    rename = _plan_renames({m.group(3) for m in _ITEM_ID_RE.finditer(opf_text)})
+    rename = _plan_renames(
+        {m.group(3) for m in _ITEM_ID_RE.finditer(_mask_protected(opf_text))}
+    )
     if not rename:
         return opf_text, 0
 
@@ -169,48 +172,52 @@ def fix_manifest_ids(opf_text: str) -> tuple[str, int]:
         # quote characters are carried through untouched.
         return m.group(1) + m.group(2) + rename.get(m.group(3), m.group(3)) + m.group(4)
 
-    out = _ITEM_ID_RE.sub(repl_attr, opf_text)
-    out = _IDREF_ATTR_RE.sub(repl_attr, out)
-    # Every attribute matcher below carries the #30 lookbehind (v1.2.1,
-    # issue #34): `\b` fires right after a hyphen, so `data-fallback=` /
-    # `data-media-overlay=` / `data-toc=` / `data-name=` / `data-content=`
-    # read as the manifest edge attribute and a rename plan collision would
-    # rewrite arbitrary data. Unprefixed-only is the `_IDREF_ATTR_RE`
-    # precedent: OPF edge attributes are never namespaced.
-    out = re.sub(
-        r"(\b(?<![\w:.-])fallback=)([\"'])((?:(?!\2).)+)(\2)",
-        repl_attr,
-        out,
-        flags=re.IGNORECASE,
-    )
-    out = re.sub(
-        r"(\b(?<![\w:.-])media-overlay=)([\"'])((?:(?!\2).)+)(\2)",
-        repl_attr,
-        out,
-        flags=re.IGNORECASE,
-    )
-    out = re.sub(
-        r"(<spine\b[^>]*?\b(?<![\w:.-])toc=)([\"'])((?:(?!\2).)+)(\2)",
-        repl_attr,
-        out,
-        flags=re.IGNORECASE,
-    )
-    # The EPUB 2 cover convention points at a manifest id; Calibre and most readers
-    # find the cover through it, so a renamed cover item must be re-pointed.
-    out = re.sub(
-        r"(<meta\b[^>]*\b(?<![\w:.-])name=[\"']cover[\"'][^>]*\b(?<![\w:.-])content=)"
-        r"([\"'])((?:(?!\2).)+)(\2)",
-        repl_attr,
-        out,
-        flags=re.IGNORECASE,
-    )
-    out = re.sub(
-        r"(<meta\b[^>]*\b(?<![\w:.-])content=)([\"'])((?:(?!\2).)+)"
-        r"(\2[^>]*\b(?<![\w:.-])name=[\"']cover[\"'])",
-        repl_attr,
-        out,
-        flags=re.IGNORECASE,
-    )
+    def rewrite(segment: str) -> tuple[str, int]:
+        out = _ITEM_ID_RE.sub(repl_attr, segment)
+        out = _IDREF_ATTR_RE.sub(repl_attr, out)
+        # Every attribute matcher below carries the #30 lookbehind (v1.2.1,
+        # issue #34): `\b` fires right after a hyphen, so `data-fallback=` /
+        # `data-media-overlay=` / `data-toc=` / `data-name=` / `data-content=`
+        # read as the manifest edge attribute and a rename plan collision would
+        # rewrite arbitrary data. Unprefixed-only is the `_IDREF_ATTR_RE`
+        # precedent: OPF edge attributes are never namespaced.
+        out = re.sub(
+            r"(\b(?<![\w:.-])fallback=)([\"'])((?:(?!\2).)+)(\2)",
+            repl_attr,
+            out,
+            flags=re.IGNORECASE,
+        )
+        out = re.sub(
+            r"(\b(?<![\w:.-])media-overlay=)([\"'])((?:(?!\2).)+)(\2)",
+            repl_attr,
+            out,
+            flags=re.IGNORECASE,
+        )
+        out = re.sub(
+            r"(<spine\b[^>]*?\b(?<![\w:.-])toc=)([\"'])((?:(?!\2).)+)(\2)",
+            repl_attr,
+            out,
+            flags=re.IGNORECASE,
+        )
+        # The EPUB 2 cover convention points at a manifest id; Calibre and most readers
+        # find the cover through it, so a renamed cover item must be re-pointed.
+        out = re.sub(
+            r"(<meta\b[^>]*\b(?<![\w:.-])name=[\"']cover[\"'][^>]*\b(?<![\w:.-])content=)"
+            r"([\"'])((?:(?!\2).)+)(\2)",
+            repl_attr,
+            out,
+            flags=re.IGNORECASE,
+        )
+        out = re.sub(
+            r"(<meta\b[^>]*\b(?<![\w:.-])content=)([\"'])((?:(?!\2).)+)"
+            r"(\2[^>]*\b(?<![\w:.-])name=[\"']cover[\"'])",
+            repl_attr,
+            out,
+            flags=re.IGNORECASE,
+        )
+        return out, 0
+
+    out, _ = outside_protected_map(opf_text, rewrite)
     return out, len(rename)
 
 
@@ -505,7 +512,8 @@ def _scan_doctype_span(text: str) -> tuple[int, int] | None:
     a `<` met at bracket depth 0 before the closing `>` IS unterminated (the
     next tag has begun, so the declaration's true end is unknowable and the
     span must not swallow it)."""
-    m = re.search(r"<!DOCTYPE", text, re.IGNORECASE)
+    text = _mask_protected(text)
+    m = re.search(r"<!DOCTYPE(?=\s)", text, re.IGNORECASE)
     if m is None:
         return None
     depth = 0
@@ -889,11 +897,14 @@ def fix_cover_meta(opf_text: str, opf_dir: str) -> tuple[str, dict[str, int]]:
         body = body.replace(nm.group(0), "", 1).replace(cm2.group(0), "", 1).rstrip()
         return f"{body}{nm.group(0)}{cm2.group(0)}{close}"
 
-    opf_text = _COVER_META_RE.sub(reorder_nook, opf_text)
+    opf_text, _ = outside_protected_map(
+        opf_text, lambda text: (_COVER_META_RE.sub(reorder_nook, text), 0)
+    )
+    markup = _mask_protected(opf_text)
 
     # the guide's cover statement, resolved to an archive path
     guide_target: str | None = None
-    for m in _GUIDE_REF_RE.finditer(opf_text):
+    for m in _GUIDE_REF_RE.finditer(markup):
         tag = m.group(0)
         if not re.search(
             r"""\b(?<![\w:.-])type\s*=\s*["']cover["']""", tag, re.IGNORECASE
@@ -910,7 +921,7 @@ def fix_cover_meta(opf_text: str, opf_dir: str) -> tuple[str, dict[str, int]]:
     guide_item: str | None = None
     if guide_target is not None:
         matches: list[str] = []
-        for m in _ITEM_TAG_RE.finditer(opf_text):
+        for m in _ITEM_TAG_RE.finditer(markup):
             tag = m.group(0)
             im = _XML_ID_RE.search(tag)
             hm = _HREF_ATTR_RE.search(tag)
@@ -922,12 +933,14 @@ def fix_cover_meta(opf_text: str, opf_dir: str) -> tuple[str, dict[str, int]]:
         if len(matches) == 1:
             guide_item = matches[0]
 
+    manifest_ids = _manifest_ids(markup)
+
     def repl(m: re.Match) -> str:
         tag = m.group(0)
         cm = _COVER_CONTENT_RE.search(tag)
         if not cm:
             return tag
-        if cm.group(2) in _manifest_ids(opf_text):
+        if cm.group(2) in manifest_ids:
             return tag
         if guide_item is not None:
             counts["cover_meta_repointed"] = counts.get("cover_meta_repointed", 0) + 1
@@ -936,7 +949,10 @@ def fix_cover_meta(opf_text: str, opf_dir: str) -> tuple[str, dict[str, int]]:
         counts["cover_meta_removed"] = counts.get("cover_meta_removed", 0) + 1
         return ""
 
-    return _COVER_META_RE.sub(repl, opf_text), counts
+    patched, _ = outside_protected_map(
+        opf_text, lambda text: (_COVER_META_RE.sub(repl, text), 0)
+    )
+    return patched, counts
 
 
 def _manifest_ids(opf_text: str) -> frozenset[str]:
@@ -944,31 +960,15 @@ def _manifest_ids(opf_text: str) -> frozenset[str]:
 
 
 _SPINE_TAG_RE = re.compile(
-    r"""<(?:[\w.-]+:)?spine\b(?:(?:"[^"]*"|'[^']*'|[^>])*+)>""", re.IGNORECASE
+    r"""<(?:[\w.-]+:)?spine(?=[\s/>])(?:"[^"]*"|'[^']*'|[^>])*+>""", re.IGNORECASE
 )
-_NCX_MEDIA_RE = re.compile(
-    r"""\bmedia-type\s*=\s*["']application/x-dtbncx\+xml["']""", re.IGNORECASE
+_ITEMREF_TAG_RE = re.compile(
+    r"""<(?:[\w.-]+:)?itemref(?=[\s/>])(?:"[^"]*"|'[^']*'|[^>])*+>""", re.IGNORECASE
 )
-_SPINE_HAS_TOC_RE = re.compile(r"""\b(?<![\w:.-])toc\s*=\s*["']""", re.IGNORECASE)
-_ITEMREF_RE = re.compile(
-    r"""<(?:[\w.-]+:)?itemref\b[^>]*?\bidref\s*=\s*["']([^"']+)["'][^>]*?/?>""",
-    re.IGNORECASE,
+_PACKAGE_TAG_RE = re.compile(
+    r"""<(?:[\w.-]+:)?package(?=[\s/>])(?:"[^"]*"|'[^']*'|[^>])*+>""", re.IGNORECASE
 )
-# The two empty-shell shapes: an element with a close tag and no text,
-# and a self-closing element (which has no close tag to anchor the first)
-_EMPTY_IDENTIFIER_RE = re.compile(
-    r"""<(dc:identifier\b[^>]*?)\s*>(\s*)</dc:identifier>""", re.IGNORECASE
-)
-_EMPTY_IDENTIFIER_SELF_CLOSING_RE = re.compile(
-    r"""<(dc:identifier\b[^>]*?)/>""", re.IGNORECASE
-)
-_ITEM_HREF_VAL_RE = re.compile(r"""\bhref\s*=\s*["']([^"']+)["']""", re.IGNORECASE)
-_ITEM_MIME_VAL_RE = re.compile(
-    r"""\bmedia-type\s*=\s*["']([^"']+)["']""", re.IGNORECASE
-)
-_UNIQUE_IDENTIFIER_RE = re.compile(
-    r"""\bunique-identifier\s*=\s*["']([^"']+)["']""", re.IGNORECASE
-)
+_EMPTY_IDENTIFIER_CLOSE_RE = re.compile(r"\s*</dc:identifier\s*>", re.IGNORECASE)
 _CONTENT_SUFFIX_RE = re.compile(r"""\.(xhtml|html|htm)$""", re.IGNORECASE)
 
 
@@ -984,27 +984,34 @@ def fix_spine_toc_ref(opf_text: str) -> tuple[str, int]:
     already carries ``toc`` (even one pointing nowhere -- that class is
     the prune/dangling-edge machinery's) is never touched. The NCX
     itself, its navPoints, and the reading order are untouched."""
-    if _SPINE_HAS_TOC_RE.search(_spine_start_tag(opf_text)):
+    markup = _mask_protected(opf_text)
+    spine = _SPINE_TAG_RE.search(markup)
+    if spine is None or any(
+        name.lower() == "toc" for name, *_ in walk_attrs(spine[0], 1)
+    ):
         return opf_text, 0
+
     ncx_ids: list[str] = []
-    for im in _ITEM_TAG_RE.finditer(opf_text):
-        if not _NCX_MEDIA_RE.search(im.group(0)):
-            continue
-        idm = re.search(r"""\bid\s*=\s*["']([^"']+)["']""", im.group(0))
-        if idm:
-            ncx_ids.append(idm.group(1))
+    for item in _ITEM_TAG_RE.finditer(markup):
+        attrs = _quoted_attrs(item[0])
+        if attrs.get(
+            "media-type", ""
+        ).lower() == "application/x-dtbncx+xml" and attrs.get("id"):
+            ncx_ids.append(attrs["id"])
     if len(ncx_ids) != 1:
         return opf_text, 0
-    tag = _spine_start_tag(opf_text)
-    if tag is None:
-        return opf_text, 0
-    new_tag = tag[:-1] + f' toc="{ncx_ids[0]}">'
-    return opf_text.replace(tag, new_tag, 1), 1
+
+    tag = opf_text[spine.start() : spine.end()]
+    end = "/>" if tag.endswith("/>") else ">"
+    item_id = ncx_ids[0].replace('"', "&quot;")
+    new_tag = tag[: -len(end)].rstrip() + f' toc="{item_id}"' + end
+    return opf_text[: spine.start()] + new_tag + opf_text[spine.end() :], 1
 
 
-def _spine_start_tag(opf_text: str) -> str | None:
-    m = _SPINE_TAG_RE.search(opf_text)
-    return m.group(0) if m else None
+def _quoted_attrs(tag: str) -> dict[str, str]:
+    return {
+        name.lower(): value for name, quote, value, *_ in walk_attrs(tag, 1) if quote
+    }
 
 
 def dedupe_opf_entries(opf_text: str) -> tuple[str, dict[str, int]]:
@@ -1022,41 +1029,33 @@ def dedupe_opf_entries(opf_text: str) -> tuple[str, dict[str, int]]:
     counts) with manifest_dupes_removed and spine_dupes_removed."""
     counts: dict[str, int] = {}
 
-    def dedupe(pattern: re.Pattern[str], attr_re: re.Pattern[str], key: str):
+    def dedupe(pattern: re.Pattern[str], attribute: str, key: str) -> None:
         nonlocal opf_text
         seen: set[str] = set()
-        removed: list[str] = []
+        removed = 0
 
         def repl(m: re.Match) -> str:
-            tag = m.group(0)
-            # only the spec's self-closing shape is removed; a pattern's
-            # possessive attribute body would otherwise swallow the slash
-            # and make a trailing /?> unreachable, so the shape check
-            # lives here
-            if not tag.rstrip().endswith("/>"):
+            nonlocal removed
+            tag = m[0]
+            if not tag.endswith("/>"):
                 return tag
-            value = attr_re.search(tag)
+            value = _quoted_attrs(tag).get(attribute)
             if not value:
                 return tag
-            if value.group(1) in seen:
-                removed.append(tag)
+            if value in seen:
+                removed += 1
                 return ""
-            seen.add(value.group(1))
+            seen.add(value)
             return tag
 
-        opf_text = pattern.sub(repl, opf_text)
+        opf_text, _ = outside_protected_map(
+            opf_text, lambda text: (pattern.sub(repl, text), 0)
+        )
         if removed:
-            counts[key] = len(removed)
+            counts[key] = removed
 
-    dedupe(_ITEM_TAG_RE, _ITEM_HREF_VAL_RE, "manifest_dupes_removed")
-    dedupe(
-        re.compile(
-            r"""<(?:[\w.-]+:)?itemref\b(?:(?:"[^"]*"|'[^']*'|[^>])*+)>""",
-            re.IGNORECASE,
-        ),
-        re.compile(r"""\bidref\s*=\s*["']([^"']+)["']""", re.IGNORECASE),
-        "spine_dupes_removed",
-    )
+    dedupe(_ITEM_TAG_RE, "href", "manifest_dupes_removed")
+    dedupe(_ITEMREF_TAG_RE, "idref", "spine_dupes_removed")
     return opf_text, counts
 
 
@@ -1069,25 +1068,28 @@ def strip_empty_identifiers(opf_text: str) -> tuple[str, int]:
     metadata-validity case, not this one. Element VALUES are never
     edited: the dc: metadata carve-out stands, this removes only the
     empty shells."""
-    uid_m = _UNIQUE_IDENTIFIER_RE.search(opf_text)
-    uid = uid_m.group(1) if uid_m else None
-    count = 0
-
-    def is_wired(attrs: str) -> bool:
-        return bool(
-            uid and re.search(rf"""\bid\s*=\s*["']{re.escape(uid)}["']""", attrs)
-        )
-
-    def repl(m: re.Match) -> str:
-        nonlocal count
-        if is_wired(m.group(1)):
-            return m.group(0)
-        count += 1
-        return ""
-
-    out = _EMPTY_IDENTIFIER_RE.sub(repl, opf_text)
-    out = _EMPTY_IDENTIFIER_SELF_CLOSING_RE.sub(repl, out)
-    return out, count
+    markup = _mask_protected(opf_text)
+    package = _PACKAGE_TAG_RE.search(markup)
+    uid = _quoted_attrs(package[0]).get("unique-identifier") if package else None
+    edits: list[tuple[int, int]] = []
+    for opening in re.finditer(
+        r"""<dc:identifier(?=[\s/>])(?:"[^"]*"|'[^']*'|[^>])*+>""",
+        markup,
+        re.IGNORECASE,
+    ):
+        tag = opening[0]
+        if uid and _quoted_attrs(tag).get("id") == uid:
+            continue
+        end = opening.end()
+        if not tag.endswith("/>"):
+            close = _EMPTY_IDENTIFIER_CLOSE_RE.match(opf_text, end)
+            if close is None:
+                continue
+            end = close.end()
+        edits.append((opening.start(), end))
+    for start, end in reversed(edits):
+        opf_text = opf_text[:start] + opf_text[end:]
+    return opf_text, len(edits)
 
 
 def fix_spine_mimes(opf_text: str) -> tuple[str, int]:
@@ -1100,45 +1102,36 @@ def fix_spine_mimes(opf_text: str) -> tuple[str, int]:
     PDF); this one only fires when the file is HTML-shaped by suffix, so
     a genuinely non-HTML spine item is never mislabeled. The spine order,
     the ids, and the files are untouched."""
-    manifest: dict[str, tuple[str, str]] = {}
-    for im in _ITEM_TAG_RE.finditer(opf_text):
-        tag = im.group(0)
-        idm = re.search(r"""\bid\s*=\s*["']([^"']+)["']""", tag)
-        hm = _ITEM_HREF_VAL_RE.search(tag)
-        mm = _ITEM_MIME_VAL_RE.search(tag)
-        if idm and hm and mm:
-            manifest[idm.group(1)] = (hm.group(1), mm.group(1))
-    spine_ids: list[str] = []
-    for rm in _ITEMREF_RE.finditer(opf_text):
-        spine_ids.append(rm.group(1))
-    fixes: dict[str, str] = {}
-    for idref in spine_ids:
-        href, mime = manifest.get(idref, ("", ""))
-        if (
-            href
-            and mime
-            and mime.lower() != "application/xhtml+xml"
-            and _CONTENT_SUFFIX_RE.search(href)
-        ):
-            fixes[idref] = href
-    if not fixes:
-        return opf_text, 0
+    markup = _mask_protected(opf_text)
+    spine_ids = {
+        _quoted_attrs(ref[0]).get("idref") for ref in _ITEMREF_TAG_RE.finditer(markup)
+    }
     count = 0
 
-    def repl(im: re.Match) -> str:
+    def repl(item: re.Match) -> str:
         nonlocal count
-        tag = im.group(0)
-        idm = re.search(r"""\bid\s*=\s*["']([^"']+)["']""", tag)
-        if not idm or idm.group(1) not in fixes:
+        tag = item[0]
+        attrs = _quoted_attrs(tag)
+        mime = attrs.get("media-type")
+        item_id = attrs.get("id")
+        if not (
+            item_id
+            and item_id in spine_ids
+            and mime
+            and mime.lower() != "application/xhtml+xml"
+            and _CONTENT_SUFFIX_RE.search(attrs.get("href", ""))
+        ):
             return tag
-        mm = _ITEM_MIME_VAL_RE.search(tag)
-        if not mm:
-            return tag
-        count += 1
-        start, end = mm.span(1)
-        return tag[:start] + "application/xhtml+xml" + tag[end:]
+        for name, quote, _, _, _, start, end in walk_attrs(tag, 1):
+            if quote and name.lower() == "media-type":
+                count += 1
+                return tag[:start] + "application/xhtml+xml" + tag[end:]
+        return tag
 
-    return _ITEM_TAG_RE.sub(repl, opf_text), count
+    patched, _ = outside_protected_map(
+        opf_text, lambda text: (_ITEM_TAG_RE.sub(repl, text), 0)
+    )
+    return patched, count
 
 
 def prune_dangling_edges(opf_text: str, pruned_ids: set[str]) -> tuple[str, int]:
@@ -1924,7 +1917,7 @@ _SPINE_ITEM_RE = re.compile(
 # `\b` is what keeps `<item\b` from matching `<itemref`: "itemref" has a word
 # character right after "item", so there is no boundary there.
 _NCX_CONTENT_SRC_RE = re.compile(
-    r"""(<content\b[^>]*?(?:^|\s)(?:[\w.-]+:)?src\s*=\s*)(["'])((?:(?!\2).)*)(\2)""",
+    r"""(<(?:[\w.-]+:)?content(?=[\s/>])[^>]*?\s(?:[\w.-]+:)?src\s*=\s*)(["'])((?:(?!\2).)*)(\2)""",
     re.IGNORECASE,
 )
 
@@ -2774,7 +2767,8 @@ def strip_ncx_dangling_targets(
     is the safety net behind it."""
 
     def prune(text: str) -> tuple[str, int]:
-        tokens = list(_NCXP_TOKEN_RE.finditer(text))
+        markup = _mask_protected(text)
+        tokens = list(_NCXP_TOKEN_RE.finditer(markup))
         # top-level family nodes bucket per container; `bare` holds nodes
         # outside any navMap/pageList (DTD-invalid but seen in the wild)
         containers: list[tuple[str, list[_NcxTargetNode]]] = []
@@ -2806,7 +2800,7 @@ def strip_ncx_dangling_targets(
                 node.header_end = (
                     tokens[i + 1].start() if i + 1 < len(tokens) else len(text)
                 )
-                sm = _NCX_CONTENT_SRC_RE.search(text, node.open_end, node.header_end)
+                sm = _NCX_CONTENT_SRC_RE.search(markup, node.open_end, node.header_end)
                 node.own_src = sm.group(3) if sm else None
                 stack.append(node)
             elif m.group(2) is not None:  # family close
@@ -2888,7 +2882,7 @@ def strip_ncx_dangling_targets(
         out.append(text[pos:])
         return "".join(out), count
 
-    return outside_protected_map(ncx_text, prune)
+    return prune(ncx_text)
 
 
 def strip_broken_guide_fragments(

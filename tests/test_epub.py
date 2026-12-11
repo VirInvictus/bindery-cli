@@ -2580,6 +2580,30 @@ class TestDeclareMissingItems(unittest.TestCase):
         self.assertEqual(got, frozenset())
 
 
+class TestProtectedNcxAndDoctype(unittest.TestCase):
+    def test_ncx_prunes_across_comments(self):
+        from bindery.epub import strip_ncx_dangling_targets
+
+        ghost = '<!-- <navPoint><content src="missing"/></navPoint> -->'
+        for prefix in ("", "ncx:"):
+            with self.subTest(prefix=prefix):
+                live = f'<{prefix}navPoint><{prefix}content src="live"/></{prefix}navPoint>'
+                dead = f'<{prefix}navPoint><{prefix}content src="missing"/></{prefix}navPoint>'
+                ncx = f"<{prefix}navMap>{live}{ghost}{dead}</{prefix}navMap>"
+                self.assertEqual(
+                    strip_ncx_dangling_targets(ncx, "", frozenset({"live"})),
+                    (f"<{prefix}navMap>{live}{ghost}</{prefix}navMap>", 1),
+                )
+
+    def test_doctype_replaces_only_actual_declaration(self):
+        comment = '<!-- <!DOCTYPE html PUBLIC "comment" "comment"> -->'
+        legacy = '<!DOCTYPE html PUBLIC "actual" "actual">'
+        doc = f"{comment}\n{legacy}\n<html/>"
+        self.assertEqual(
+            fix_doctype(doc, 3), (doc.replace(legacy, "<!DOCTYPE html>"), 1)
+        )
+
+
 if __name__ == "__main__":
     unittest.main()
 
