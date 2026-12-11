@@ -1701,6 +1701,27 @@ class TestProtectedMarkupState(unittest.TestCase):
         self.assertEqual(fix_unbound_prefixes(opf), (opf, 0))
 
 
+class TestRealAttributeRemoval(unittest.TestCase):
+    def test_root_xmlns_uses_sequential_attributes(self):
+        html = """<html title='see xmlns="b"' xmlns='a' xmlns="b"><p>Prose</p></html>"""
+        result, count = drop_duplicate_xmlns(html)
+        self.assertEqual(count, 1)
+        self.assertEqual(result, html.replace(' xmlns="b"><p>', "><p>"))
+        self.assertEqual(drop_duplicate_xmlns(result), (result, 0))
+
+    def test_presentational_attributes_preserve_lookalikes_and_tooltips(self):
+        from bindery.transforms import strip_presentational_attrs
+
+        doc = """<body title='see bgcolor="red"' BGCOLOR = 'white'><p ALIGN="center" data-align="left" title='see align="center"'>text</p></body>"""
+        patched, count = strip_presentational_attrs(doc)
+        self.assertEqual(count, 2)
+        self.assertEqual(
+            patched,
+            doc.replace(" BGCOLOR = 'white'", "").replace(' ALIGN="center"', ""),
+        )
+        ET.fromstring(patched)
+
+
 if __name__ == "__main__":
     unittest.main()
 

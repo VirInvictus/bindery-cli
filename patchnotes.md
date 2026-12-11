@@ -1,5 +1,24 @@
 # bindery-cli Patch Notes
 
+## v1.9.4 (2026-12-11)
+
+### Keep references intact when renaming assets and cleaning markup
+
+Space and placeholder-image renames update matching inline CSS URLs in
+style attributes and style blocks, including CDATA wrappers. CSS comments
+keep their original text. Anchor cleanup keeps entity-escaped targets
+and ignores ids that appear only in comments, literal text, or other
+attribute values.
+
+OPF version and NCX UID checks read real package and identifier attributes.
+Dangling edges with apostrophes or a self-closing spine are removed without
+touching protected markup. Default namespace deduplication and the
+presentational strip preserve unrelated attribute values. A synthetic EPUB
+with a placeholder image and dead anchor went from two epubcheck errors
+to zero.
+
+Suite: 1282 tests.
+
 ## v1.9.3 (2026-12-11)
 
 ### Preserve live navigation and page targets during cleanup

@@ -82,7 +82,7 @@ class OpfTagMatchersSpin(unittest.TestCase):
 
     def test_cover_meta_spin_shape(self):
         text = '<meta name="cover" content="' + _apostrophe_run(500)
-        self._assert_fast_no_match(epub._COVER_META_RE, text)
+        self._assert_fast_no_match(epub._META_TAG_RE, text)
 
     def test_guide_reference_spin_shape(self):
         text = "<reference type='text' title='" + _apostrophe_run(500)
@@ -101,7 +101,7 @@ class OpfTagMatchersSpin(unittest.TestCase):
             '<item id="id1" href="a.xhtml" media-type="application/xhtml+xml"/>',
         )
         self.assertIsNotNone(epub._SPINE_ITEM_RE.search(opf))
-        self.assertIsNotNone(epub._COVER_META_RE.search(opf))
+        self.assertIsNotNone(epub._META_TAG_RE.search(opf))
         self.assertIsNotNone(epub._GUIDE_REF_RE.search(opf))
 
     def test_prune_dangling_edges_spin_shape(self):

@@ -50,8 +50,7 @@ _ATTR_RE = re.compile(
     r"""(\s+)([^\s=/>]+)(\s*=\s*)("[^"]*"|'[^']*'|[^\s>]*?(?=\s|/?>))"""
 )
 _XMLNS_DECL_RE = re.compile(r"xmlns:([A-Za-z_][\w.-]*)\s*=")
-_HTML_TAG_RE = re.compile(r"<html\b[^>]*>", re.IGNORECASE)
-_XMLNS_ATTR_RE = re.compile(r'\s+xmlns="[^"]*"')
+_HTML_ROOT_RE = re.compile(r"<html(?=[\s/>])", re.IGNORECASE)
 _EPUB_PREFIX_ATTR_RE = re.compile(
     r"""(?:\bepub:)?prefix\s*=\s*(?:"([^"]*)"|'([^']*)')"""
 )
@@ -358,32 +357,21 @@ def strip_prolog_junk(s: str) -> tuple[str, int]:
     return s[i:], 1
 
 
-@_outside_protected
 def drop_duplicate_xmlns(s: str) -> tuple[str, int]:
-    """Keep only the first `xmlns="..."` on the root <html> element.
-
-    The protected-span wrapper keeps an `<html ...>` mentioned inside a
-    comment out of the rewrite: comment content is not markup.
-    """
-    m = _HTML_TAG_RE.search(s)
-    if not m:
+    """Keep the root HTML element's first default namespace declaration."""
+    root = _START_TAG_RE.search(_mask_protected(s))
+    if root is None or not _HTML_ROOT_RE.match(root[0]):
         return s, 0
-    tag = m.group(0)
-    seen = False
-    count = 0
-
-    def repl(mm: re.Match) -> str:
-        nonlocal seen, count
-        if seen:
-            count += 1
-            return ""
-        seen = True
-        return mm.group(0)
-
-    new_tag = _XMLNS_ATTR_RE.sub(repl, tag)
-    if count:
-        s = s[: m.start()] + new_tag + s[m.start() + len(tag) :]
-    return s, count
+    tag = s[root.start() : root.end()]
+    declarations = [
+        (start, end)
+        for name, quote, _, start, end, _, _ in walk_attrs(tag, 1)
+        if quote and name == "xmlns"
+    ]
+    for start, end in reversed(declarations[1:]):
+        tag = tag[:start].rstrip() + tag[end:]
+    count = max(0, len(declarations) - 1)
+    return (s[: root.start()] + tag + s[root.end() :], count) if count else (s, 0)
 
 
 # The playOrder contract epubcheck enforces (the RSC-005 playOrder findings):
@@ -1869,16 +1857,20 @@ def strip_broken_tags(text: str) -> tuple[str, int]:
 # these are presentational hints, and readers that honor them (bgcolor
 # colors, align centers) render differently after the strip. Opt-in for
 # exactly that reason; the gate measures the RSC-005 decrease.
-_PRESENTATIONAL_BARE_RE = re.compile(
-    r"""\s+(?:align|valign|border|bgcolor|vspace|hspace|compact)=(?:"[^"]*"|'[^']*')"""
+_PRESENTATIONAL_ATTRS = frozenset(
+    {
+        "align",
+        "valign",
+        "border",
+        "bgcolor",
+        "vspace",
+        "hspace",
+        "compact",
+        "data-amznremoved",
+    }
 )
-_PRESENTATIONAL_BODY_RE = re.compile(
-    r"""\s+(?:link|vlink|alink|text|background)=(?:"[^"]*"|'[^']*')"""
-)
-_PRESENTATIONAL_LIST_TYPE_RE = re.compile(r"""\s+type=(?:"[^"]*"|'[^']*')""")
-_AMZN_JUNK_ATTR_RE = re.compile(
-    r"""\s+data-AmznRemoved(?:-[^\s=]+)?=(?:"[^"]*"|'[^']*')"""
-)
+_PRESENTATIONAL_BODY_ATTRS = frozenset({"link", "vlink", "alink", "text", "background"})
+_PRESENTATIONAL_LIST_TAGS = frozenset({"ol", "ul", "li"})
 
 
 @_outside_protected
@@ -1892,22 +1884,21 @@ def strip_presentational_attrs(s: str) -> tuple[str, int]:
     def scrub(m: re.Match) -> str:
         nonlocal count
         tag = m.group(0)
-        em = re.match(r"<([A-Za-z][\w.-]*)", tag)
-        el = em.group(1).lower() if em else ""
-        # attribute-counted (strip_epub3_attributes' convention): subn's
-        # second return is the per-tag attribute drop, never the tag itself
-        dropped = 0
-        tag, k = _PRESENTATIONAL_BARE_RE.subn("", tag)
-        dropped += k
-        tag, k = _AMZN_JUNK_ATTR_RE.subn("", tag)
-        dropped += k
-        if el == "body":
-            tag, k = _PRESENTATIONAL_BODY_RE.subn("", tag)
-            dropped += k
-        elif el in ("ol", "ul", "li"):
-            tag, k = _PRESENTATIONAL_LIST_TYPE_RE.subn("", tag)
-            dropped += k
-        count += dropped
+        element = re.match(r"<([A-Za-z][\w.:-]*)", tag)[1].lower()
+        attrs = _PRESENTATIONAL_ATTRS
+        if element == "body":
+            attrs |= _PRESENTATIONAL_BODY_ATTRS
+        elif element in _PRESENTATIONAL_LIST_TAGS:
+            attrs |= {"type"}
+        edits = [
+            (start, end)
+            for name, quote, _, start, end, _, _ in walk_attrs(tag, 1)
+            if quote
+            and (name.lower() in attrs or name.lower().startswith("data-amznremoved-"))
+        ]
+        for start, end in reversed(edits):
+            tag = tag[:start].rstrip() + tag[end:]
+        count += len(edits)
         return tag
 
     def run(t: str) -> tuple[str, int]:

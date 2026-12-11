@@ -2604,6 +2604,77 @@ class TestProtectedNcxAndDoctype(unittest.TestCase):
         )
 
 
+class TestActualOpfAndAnchorAttributes(unittest.TestCase):
+    def test_anchor_census_decodes_ids_and_ignores_quoted_or_protected_markup(self):
+        from tests.helpers import build_epub
+
+        doc = (
+            '<html><body><p id="caf&eacute;">target</p><a href="#caf%C3%A9">live</a>'
+            '<!-- <p id="ghost">ghost</p> --><![CDATA[<p id="cdata"/>]]>'
+            """<p title='see id="fake"'>text</p>"""
+            '<a href="#ghost">comment</a><a href="#cdata">literal</a>'
+            '<a href="#fake">attribute</a></body></html>'
+        )
+        opf = '<package><manifest><item id="ch" href="ch.xhtml" media-type="application/xhtml+xml"/></manifest><spine><itemref idref="ch"/></spine></package>'
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            src = build_epub(root / "in.epub", opf, {"ch.xhtml": doc})
+            dst = root / "out.epub"
+            report = repair_epub(src, dst, RepairFlags(strip_anchors=True))
+            with zipfile.ZipFile(dst) as book:
+                fixed = book.read("ch.xhtml").decode()
+        self.assertEqual(report.fixes.get("broken_fragment_hrefs_stripped"), 3)
+        self.assertIn('<a href="#caf%C3%A9">live</a>', fixed)
+        for frag in ("ghost", "cdata", "fake"):
+            self.assertNotIn(f'href="#{frag}"', fixed)
+
+    def test_package_version_uses_only_the_package_version_attribute(self):
+        from bindery.epub import package_version
+
+        opf = """<!-- <package version="3.0"/> -->
+        <opf:package data-version="3.0" title='see version="3.0"' VERSION = '2.0'/>"""
+        self.assertEqual(package_version(opf), 2)
+
+    def test_uid_reads_only_real_dc_identifier_and_wiring_ignores_data_ids(self):
+        from bindery.epub import fix_unique_identifier_wiring, opf_unique_id
+
+        start = '<package unique-identifier="uid"><metadata>'
+        end = "</metadata></package>"
+        comment = '<!-- <dc:identifier id="uid">Ghost</dc:identifier> -->'
+        title = '<dc:title id="uid">Title</dc:title>'
+        uid = '<dc:identifier id="uid">Real ID</dc:identifier>'
+        self.assertEqual(opf_unique_id(start + comment + title + uid + end), "Real ID")
+        unwired = """<dc:identifier data-id="uid" title='see id="uid"'>Real ID</dc:identifier>"""
+        after, count = fix_unique_identifier_wiring(start + comment + unwired + end)
+        self.assertEqual(count, 1)
+        self.assertIn('<dc:identifier id="uid" data-id="uid"', after)
+        self.assertEqual(opf_unique_id(after), "Real ID")
+        self.assertEqual(fix_unique_identifier_wiring(after), (after, 0))
+
+    def test_dangling_edges_match_real_attrs_and_preserve_apostrophes(self):
+        from bindery.epub import prune_dangling_edges
+
+        comment = """<!-- <spine toc="O'Reilly"/> -->"""
+        spine = """<spine title='see toc="O&apos;Reilly"' data-toc="O'Reilly" toc = "O'Reilly"/>"""
+        metadata = (
+            """<meta name="cover" title='see content="other"' content="O'Reilly"/>"""
+        )
+        fixed, count = prune_dangling_edges(comment + spine + metadata, {"O'Reilly"})
+        self.assertEqual(count, 2)
+        self.assertEqual(
+            fixed,
+            comment + spine.replace(""" toc = "O'Reilly" """.rstrip(), ""),
+        )
+
+    def test_scheme_repair_uses_the_shared_identifier_matcher(self):
+        from bindery.epub import fix_opf_scheme
+
+        opf = '<opf:dc:identifier opf:scheme="UUID">id</opf:dc:identifier>'
+        self.assertEqual(
+            fix_opf_scheme(opf), (opf.replace(' opf:scheme="UUID"', ""), 1)
+        )
+
+
 if __name__ == "__main__":
     unittest.main()
 
