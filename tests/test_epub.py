@@ -5,6 +5,7 @@ import tempfile
 import unittest
 import warnings
 import zipfile
+from io import BytesIO
 from pathlib import Path
 from unittest.mock import patch
 from xml.etree import ElementTree as ET
@@ -4217,6 +4218,53 @@ class TestFixItemProperties(unittest.TestCase):
             )
             out, _ = fix_manifest_item_properties(opf, "OEBPS", props)
             self.assertIn('properties="nav remote-resources scripted"', out)
+
+    def test_script_types_and_real_resource_references(self):
+        documents = {
+            "blocks.xhtml": (
+                '<script type="application/json">{"example":"x"}</script>'
+                '<script type="text/x-template" src="https://example.com/data">'
+                '<![CDATA[</script><img src="https://example.com/fake"/>]]></script>'
+                '<script type="text/javascript; charset=utf-8">x</script>'
+            ),
+            "module.xhtml": '<script type="MoDuLe">x</script>',
+            "classic.xhtml": '<script type="Text/JavaScript">x</script>',
+            "form.xhtml": "<form></form>",
+            "text.xhtml": (
+                '<!-- <form/><img src="https://example.com/fake"/> -->'
+                '<p>audio src="https://example.com/outside" and url(https://example.com/x)</p>'
+                """<p title="literal src='https://example.com/fake'"></p>"""
+                '<p data-src="https://example.com/fake"> &lt;svg/&gt; </p>'
+                "<style>/* url(https://example.com/comment) */"
+                'p::after { content: "url(https://example.com/string)" }</style>'
+            ),
+            "image.xhtml": '<img src="https://example.com/image"/>',
+            "link.xhtml": '<link rel="stylesheet" href="https://example.com/css"/>',
+            "style-attribute.xhtml": (
+                '<p style="background-image: url(&quot;https://example.com/a&quot;);"></p>'
+            ),
+            "style-body.xhtml": (
+                "<style><![CDATA[p { background: url(https://example.com/a) }]]></style>"
+            ),
+        }
+        buf = BytesIO()
+        with zipfile.ZipFile(buf, "w") as z:
+            for name, body in documents.items():
+                z.writestr(name, "<html>" + body + "</html>")
+        with zipfile.ZipFile(buf) as z:
+            props = collect_item_properties(z)
+        self.assertEqual(
+            props,
+            {
+                "module.xhtml": frozenset({"scripted"}),
+                "classic.xhtml": frozenset({"scripted"}),
+                "form.xhtml": frozenset({"scripted"}),
+                "image.xhtml": frozenset({"remote-resources"}),
+                "link.xhtml": frozenset({"remote-resources"}),
+                "style-attribute.xhtml": frozenset({"remote-resources"}),
+                "style-body.xhtml": frozenset({"remote-resources"}),
+            },
+        )
 
     def test_item_already_carrying_the_token_is_untouched(self):
         with tempfile.TemporaryDirectory() as td:

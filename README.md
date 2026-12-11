@@ -97,8 +97,9 @@ content), so they never run by default. They group the way the CLI help groups t
     reflow into the middle of a sentence: "where the hay cart **16** was taking him").
     Roman chapter numbers, page-list anchors, and years are preserved. Every removal
     requires prose flow, and four safety nets guard every edit.
-  - **`--strip-broken-tags`**: remove leaked HTML closing tags missing their open
-    brackets (for example `</p>`) that render as raw text.
+  - **`--strip-broken-tags`**: remove incomplete HTML closing tags (for example
+    `/p>`) from prose. Complete escaped tags, code examples, and script data stay
+    intact.
   - **`--strip-watermarks`**: remove known producer and distributor watermarks
     (OceanofPDF, ABC Amber LIT Converter) and stray marker files, deleting only
     wrappers whose entire visible text is the stamp.

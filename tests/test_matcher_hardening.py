@@ -46,6 +46,14 @@ class GreedyStartTagSpin(unittest.TestCase):
         self.assertIsNone(m)
         self.assertLess(elapsed, 5.0)
 
+    def test_content_markup_with_unterminated_quote_finishes(self):
+        doc = "<p title='broken " + _apostrophe_run() + " /p&gt;"
+        signal.alarm(20)
+        try:
+            self.assertEqual(transforms.strip_broken_tags(doc), (doc, 0))
+        finally:
+            signal.alarm(0)
+
     def test_success_shape_is_unchanged(self):
         text = "<p class='x' data-y=\"a>b\">body</p>"
         m = _START_TAG_RE.search(text)

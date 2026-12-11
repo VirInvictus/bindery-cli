@@ -475,6 +475,26 @@ class TestProtectedSpans(unittest.TestCase):
         out, n = strip_broken_tags(text)
         self.assertEqual((out, n), (text, 0))
 
+    def test_broken_tags_strip_keeps_script_data_and_literally_authored_text(self):
+        script = (
+            '<h:script data-note="a > b" type="text/x-template">'
+            '<![CDATA["</h:script>"]]>&lt;p&gt; /p&gt; &lt;/p&gt;</h:script>'
+        )
+        authored = (
+            '<p title="quoted /p&gt;">Example &lt;p&gt; text &lt;/p&gt;.</p>'
+            "<pre><code> /p&gt; </code> /p&gt; </pre>"
+            "<p>See &lt;/p&gt; and path/p&gt;.</p>"
+        )
+        src = script + authored + "<p>prose /div&gt; continues</p>"
+        out, count = strip_broken_tags(src)
+        self.assertEqual(
+            (out, count), (script + authored + "<p>prose  continues</p>", 1)
+        )
+
+    def test_broken_tags_strip_keeps_unclosed_literal_content(self):
+        text = '<script type="text/x-template"> /div&gt;'
+        self.assertEqual(strip_broken_tags(text), (text, 0))
+
     def test_illegal_tag_unwrap_leaves_cdata_and_comments_alone(self):
         text = "<p>y</p><![CDATA[if (a) { <w> } ]]><!-- <st>kept</st> -->"
         out, n = unwrap_illegal_tags(text)

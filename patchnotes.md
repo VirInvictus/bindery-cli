@@ -1,5 +1,19 @@
 # bindery-cli Patch Notes
 
+## v1.9.6 (2026-12-11)
+
+### Preserve authored EPUB examples and infer manifest properties from markup
+
+The broken-tag strip removes incomplete closing fragments in prose.
+Escaped closing tags, code examples, and script data stay intact, even when
+a validator would accept a change to them.
+
+Manifest repair reads element and attribute boundaries. JavaScript and
+modules still trigger the scripted declaration. Script data blocks and
+prose quoting a resource URL no longer add manifest properties.
+
+Suite: 1287 tests.
+
 ## v1.9.5 (2026-12-11)
 
 ### Document the shipped commands and audit findings
