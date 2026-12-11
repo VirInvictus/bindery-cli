@@ -925,6 +925,9 @@ def _manifest_ids(opf_text: str) -> frozenset[str]:
 _SPINE_TAG_RE = re.compile(
     r"""<(?:[\w.-]+:)?spine(?=[\s/>])(?:"[^"]*"|'[^']*'|[^>])*+>""", re.IGNORECASE
 )
+_SPINE_BOUNDARY_RE = re.compile(
+    rf"{_SPINE_TAG_RE.pattern}|</(?:[\w.-]+:)?spine\s*>", re.IGNORECASE
+)
 _ITEMREF_TAG_RE = re.compile(
     r"""<(?:[\w.-]+:)?itemref(?=[\s/>])(?:"[^"]*"|'[^']*'|[^>])*+>""", re.IGNORECASE
 )
@@ -985,7 +988,7 @@ def _quoted_attrs(tag: str) -> dict[str, str]:
 def dedupe_opf_entries(opf_text: str) -> tuple[str, dict[str, int]]:
     """Remove the OPF's duplicate declarations, all but the first (issue #70
     item 4, Calibre's DuplicateHref): a manifest ``item`` whose ``href``
-    appears twice (or a spine ``itemref`` whose ``idref`` does) is a
+    appears twice (or an ``itemref`` whose ``idref`` repeats in one spine) is a
     schema violation the second spelling of which no reader needs.
 
     Only self-closing ``<item .../>`` elements are removed (the spec's
@@ -997,8 +1000,7 @@ def dedupe_opf_entries(opf_text: str) -> tuple[str, dict[str, int]]:
     counts) with manifest_dupes_removed and spine_dupes_removed."""
     counts: dict[str, int] = {}
 
-    def dedupe(pattern: re.Pattern[str], attribute: str, key: str) -> None:
-        nonlocal opf_text
+    def dedupe(text: str, pattern: re.Pattern[str], attribute: str, key: str) -> str:
         seen: set[str] = set()
         removed = 0
 
@@ -1016,14 +1018,39 @@ def dedupe_opf_entries(opf_text: str) -> tuple[str, dict[str, int]]:
             seen.add(value)
             return tag
 
-        opf_text, _ = outside_protected_map(
-            opf_text, lambda text: (pattern.sub(repl, text), 0)
+        out, _ = outside_protected_map(
+            text, lambda chunk: (pattern.sub(repl, chunk), 0)
         )
         if removed:
-            counts[key] = removed
+            counts[key] = counts.get(key, 0) + removed
+        return out
 
-    dedupe(_ITEM_TAG_RE, "href", "manifest_dupes_removed")
-    dedupe(_ITEMREF_TAG_RE, "idref", "spine_dupes_removed")
+    opf_text = dedupe(opf_text, _ITEM_TAG_RE, "href", "manifest_dupes_removed")
+    edits: list[tuple[int, int, str]] = []
+    opens: list[re.Match[str]] = []
+    nested = False
+    for boundary in _SPINE_BOUNDARY_RE.finditer(_mask_protected(opf_text)):
+        tag = boundary[0]
+        if not tag.startswith("</"):
+            if not tag.endswith("/>"):
+                nested = bool(opens)
+                opens.append(boundary)
+            continue
+        if not opens:
+            continue
+        opening = opens.pop()
+        if opens or nested:
+            continue
+        name = re.match(r"<([^\s/>]+)", opening[0])
+        if name is None or name[1].lower() != tag[2:-1].strip().lower():
+            continue
+        start, end = opening.end(), boundary.start()
+        body = opf_text[start:end]
+        out = dedupe(body, _ITEMREF_TAG_RE, "idref", "spine_dupes_removed")
+        if body != out:
+            edits.append((start, end, out))
+    for start, end, out in reversed(edits):
+        opf_text = opf_text[:start] + out + opf_text[end:]
     return opf_text, counts
 
 
