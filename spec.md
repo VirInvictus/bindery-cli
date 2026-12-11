@@ -462,7 +462,8 @@ EPUB 2 declaration).
   The EPUB3 `properties="cover-image"` slice is audit-only by ruling. A cover meta whose
   `content` attribute is spelled before its `name` has the two moved to the attrs region's
   end in name-then-content order (some readers, the Nook notably, only recognize the cover
-  when `name` comes first). Cover wiring is invisible
+  when `name` comes first). The swap accepts either quote style, preserves unrelated
+  attributes, and counts only tags that survive. Cover wiring is invisible
   to epubcheck, so the flag rides `no_worse`, with the `partial` rule intact.
 - **`--fix-ncx-ref`**: wire a spine that carries no `toc` attribute onto the manifest's
   single `application/x-dtbncx+xml` item: the `<spine toc="id">` reference tells readers
@@ -744,7 +745,21 @@ the refusal is counted (`watermark_refusals`) and reported for manual repair, an
 ### Opt-in, lossy: stub-document strip (`--strip-stub-docs`)
 Drops spine documents whose entire visible BODY text is one identical short placeholder repeated across the spine: the Bookmate/DRM-sample export whose chapters are all the same "content unavailable" notice, valid XHTML that epubcheck passes. The identity rule mirrors the emptytext analyzer's placeholder signals and is deliberately conservative: a candidate doc's visible body text is 12–600 characters (short, not blank) and IDENTICAL to the text of at least two other spine docs, and the class covers at least 30% of the spine; only the single most common repeated class qualifies. The pool is the `<body>` span, not the whole document (whole document when a doc has none: a converter stamps the same head `<title>` on every shell page, which would weld unrelated docs into a fake stub class), and an image-carrier page (an `<img>`/`<image>` present, whatever short text it carries) is exempt outright, from the license count AND from the drop: placeholder text stamped onto an image page never licenses anything, and a cover or an illustrated part-divider is furniture the strip must never delete.
 
-The drop cascades fully: the placeholder archive entries, their manifest items and spine itemrefs (with every package edge rewritten), their NCX navPoints (the always-on playOrder resequencing heals the sequence afterward), their nav toc `<li>` entries, the OPF guide `<reference>` elements naming a dropped file (dropped by `prune_guide_refs_to`, the same sweep the manifest prune and the shell prune run; a reference left behind would read OPF-031 + RSC-007 on the pruned book), and the broken-reference existence sets: `anchor_present`/`anchor_present_src` subtract the dropped files, so under `--prune-missing-resources` a surviving document's link INTO a dropped stub strips (anchor text kept) instead of dangling; the strip on its own leaves such a link in place. The rename and encode passes keep the full sets deliberately: they read the SOURCE layout by design. Refusals, each reported as a no-op: no repeated class, the class under the fraction bar, and the class covering the whole spine (a book whose every spine doc is the same stub is EMPTY; it needs a re-source, never a repair). Accepted under the `no_worse` bar with the partial rule intact.
+The drop cascades to the placeholder archive entries, manifest items, spine
+itemrefs, and OPF guide references. It prunes NCX navPoints that target
+dropped stubs, then resequences playOrder as needed. For EPUB 3 it prunes list
+items only in a manifest-declared navigation document's `epub:type="toc"`
+section. Both nav passes prune nested stub entries and promote surviving
+children of a dead parent. They refuse edits that would empty a required TOC.
+Chapter lists and other navigation sections keep their prose and markup.
+
+The reference existence sets also subtract dropped stubs. With
+`--prune-missing-resources`, a link to a dropped stub loses its destination
+and keeps its anchor text. The strip on its own leaves that link in place.
+The rename and encode passes use the full source sets. With no repeated
+class, a class below the fraction threshold, or a class covering the entire
+spine, the strip is a no-op. A book whose whole spine is placeholder text
+needs a replacement source. The `no_worse` bar and partial rule apply.
 
 The fourth lossy mode, the page-number strip, has its own section below.
 
@@ -955,14 +970,13 @@ the block. For each book:
   corridor degrades the merge to delete-only instead of swallowing the divider. The
   running-header cascade reaches only runheads in the number's own prose run.
   Every other removal is delete-only, leaving the existing paragraph break.
-- **Navigation targets survive.** An `id` anywhere in a removed block (a page-list or
-  internal-link target) is preserved: `<a id=...>` anchors are hoisted into the merged
-  paragraph, an id on the removed `<p>` itself becomes an empty anchor there, and a
-  delete-only removal keeps an emptied `<p id=...></p>` shell instead of deleting
-  outright. Single- and double-quoted ids are both recognized. The anchors are real
-  ids only: `id` and `xml:id` count (xml:id is an id the oracle resolves fragments
-  against); a `data-id` is arbitrary data no reader can resolve and never protects a
-  block.
+- **Navigation targets survive.** Quoted `id` and `xml:id` attributes on the
+  paragraph or any descendant are retained when the visible page label is
+  removed. An inline anchor or span keeps its attributes in an empty tag.
+  Other descendant ids become empty anchors, as does the paragraph's id
+  when it is merged into another paragraph. The delete-only path keeps an
+  emptied paragraph shell when it carries targets. Attributes such as
+  `data-id` do not identify navigation targets.
 
 ### Safety nets
 

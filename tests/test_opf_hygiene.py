@@ -194,6 +194,22 @@ class TestNookReorder(unittest.TestCase):
         self.assertEqual(counts.get("cover_nook_reordered"), 1)
         self.assertIn('<meta name="cover" content="cover-img"/>', out)
 
+    def test_reorder_walks_real_attributes_and_is_idempotent(self):
+        title = """title='see content="x"'"""
+        opf = (
+            OPF_HEAD
+            + f"<meta {title} content='cover-img' name='cover'/>"
+            + self.MANIFEST
+        )
+        out, counts = fix_cover_meta(opf, "")
+        self.assertEqual(counts, {"cover_nook_reordered": 1})
+        self.assertIn(f"<meta {title} name='cover' content='cover-img'/>", out)
+        self.assertEqual(fix_cover_meta(out, ""), (out, {}))
+
+    def test_deleted_meta_counts_only_the_removal(self):
+        opf = OPF_HEAD + '<meta content="missing" name="cover"/>' + self.MANIFEST
+        self.assertEqual(fix_cover_meta(opf, "")[1], {"cover_meta_removed": 1})
+
     def test_name_first_is_untouched(self):
         opf = OPF_HEAD + '<meta name="cover" content="cover-img"/>' + self.MANIFEST
         out, counts = fix_cover_meta(opf, "")

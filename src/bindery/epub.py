@@ -846,6 +846,9 @@ _COVER_META_RE = re.compile(
     r"""<meta\b(?=(?:[^>]*\b(?<![\w:.-])name=)["']cover["'])(?:(?:"[^"]*"|'[^']*'|[^>])*+)>""",
     re.IGNORECASE,
 )
+_META_TAG_RE = re.compile(
+    r"""<(?:[\w.-]+:)?meta(?=[\s/>])(?:"[^"]*"|'[^']*'|[^>])*+>""", re.IGNORECASE
+)
 _COVER_CONTENT_RE = re.compile(
     r"""\s+content\s*=\s*(["'])((?:(?!\1).)+)\1""", re.IGNORECASE
 )
@@ -870,89 +873,75 @@ def fix_cover_meta(opf_text: str, opf_dir: str) -> tuple[str, dict[str, int]]:
     verdict. Returns (text, counts) with cover_meta_repointed and
     cover_meta_removed.
     """
-    counts: dict[str, int] = {}
-
-    # The Nook compatibility half (issue #70 item 4, Calibre's NookCover):
-    # some readers only recognize the cover meta when `name` precedes
-    # `content` in the tag's attribute order. A meta carrying both with
-    # content spelled first has its two attributes swapped, byte-otherwise
-    # verbatim.
-    def reorder_nook(m: re.Match) -> str:
-        tag = m.group(0)
-        raw = tag.encode("utf-8")
-        try:
-            n_at = raw.index(b'name="')
-            c_at = raw.index(b'content="')
-        except ValueError:
-            return tag
-        if n_at < c_at:
-            return tag
-        nm = re.search(r"""\s+name\s*=\s*(?:"[^"]*"|'[^']*')""", tag, re.IGNORECASE)
-        cm2 = re.search(r"""\s+content\s*=\s*(?:"[^"]*"|'[^']*')""", tag, re.IGNORECASE)
-        if not nm or not cm2:
-            return tag
-        counts["cover_nook_reordered"] = counts.get("cover_nook_reordered", 0) + 1
-        close = "/>" if tag.rstrip().endswith("/>") else ">"
-        body = tag[: -len(close)].rstrip()
-        body = body.replace(nm.group(0), "", 1).replace(cm2.group(0), "", 1).rstrip()
-        return f"{body}{nm.group(0)}{cm2.group(0)}{close}"
-
-    opf_text, _ = outside_protected_map(
-        opf_text, lambda text: (_COVER_META_RE.sub(reorder_nook, text), 0)
-    )
+    counts: Counter[str] = Counter()
     markup = _mask_protected(opf_text)
-
-    # the guide's cover statement, resolved to an archive path
-    guide_target: str | None = None
-    for m in _GUIDE_REF_RE.finditer(markup):
-        tag = m.group(0)
-        if not re.search(
-            r"""\b(?<![\w:.-])type\s*=\s*["']cover["']""", tag, re.IGNORECASE
+    guide_target = None
+    for guide in _GUIDE_REF_RE.finditer(markup):
+        attrs = _quoted_attrs(guide[0])
+        if attrs.get("type", "").lower() == "cover" and attrs.get("href"):
+            guide_target = _resolve_href(opf_dir, attrs["href"])
+            break
+    manifest_ids: set[str] = set()
+    guide_items: list[str] = []
+    for item in _ITEM_TAG_RE.finditer(markup):
+        attrs = _quoted_attrs(item[0])
+        if item_id := _decode_numeric_refs(
+            _xml_unescape(attrs.get("id", ""), _XML_ATTR_ENTITIES)
         ):
-            continue
-        hm = _HREF_ATTR_RE.search(tag)
-        if not hm:
-            continue
-        guide_target = _resolve_href(opf_dir, hm.group(2))
-        break
-
-    # the manifest item (if any) that carries the guide's file; ambiguous
-    # when two items claim the same file, and ambiguity means no re-point
-    guide_item: str | None = None
-    if guide_target is not None:
-        matches: list[str] = []
-        for m in _ITEM_TAG_RE.finditer(markup):
-            tag = m.group(0)
-            im = _XML_ID_RE.search(tag)
-            hm = _HREF_ATTR_RE.search(tag)
-            if not im or not hm:
-                continue
-            resolved = _resolve_href(opf_dir, hm.group(2))
-            if resolved is not None and resolved == guide_target:
-                matches.append(im.group(3))
-        if len(matches) == 1:
-            guide_item = matches[0]
-
-    manifest_ids = _manifest_ids(markup)
+            manifest_ids.add(item_id)
+            if (
+                guide_target is not None
+                and _resolve_href(opf_dir, attrs.get("href", "")) == guide_target
+            ):
+                guide_items.append(item_id)
 
     def repl(m: re.Match) -> str:
-        tag = m.group(0)
-        cm = _COVER_CONTENT_RE.search(tag)
-        if not cm:
+        tag = m[0]
+        pairs = [
+            attr
+            for attr in walk_attrs(tag, 1)
+            if attr[0].lower() in {"name", "content"}
+        ]
+        if len(pairs) != 2:
             return tag
-        if cm.group(2) in manifest_ids:
+        attrs = {attr[0].lower(): attr for attr in pairs}
+        if "name" not in attrs or "content" not in attrs:
             return tag
-        if guide_item is not None:
-            counts["cover_meta_repointed"] = counts.get("cover_meta_repointed", 0) + 1
-            start, end = cm.span(2)
-            return tag[:start] + guide_item + tag[end:]
-        counts["cover_meta_removed"] = counts.get("cover_meta_removed", 0) + 1
-        return ""
+        _, name_quote, name, name_start, name_end, _, _ = attrs["name"]
+        _, quote, content, start, end, value_start, value_end = attrs["content"]
+        if not name_quote or not quote or name.lower() != "cover":
+            return tag
+        content_attr = tag[start:end]
+        if (
+            _decode_numeric_refs(_xml_unescape(content, _XML_ATTR_ENTITIES))
+            not in manifest_ids
+        ):
+            if len(guide_items) != 1:
+                counts["cover_meta_removed"] += 1
+                return ""
+            counts["cover_meta_repointed"] += 1
+            escaped_id = _xml_escape(
+                guide_items[0], {quote: "&quot;" if quote == '"' else "&apos;"}
+            )
+            content_attr = tag[start:value_start] + escaped_id + tag[value_end:end]
+        if name_start < start:
+            return tag[:start] + content_attr + tag[end:]
 
-    patched, _ = outside_protected_map(
-        opf_text, lambda text: (_COVER_META_RE.sub(repl, text), 0)
+        # Nook expects name before content. Swap the real attributes in
+        # place so whitespace and unrelated attributes survive byte for byte.
+        counts["cover_nook_reordered"] += 1
+        return (
+            tag[:start]
+            + tag[name_start:name_end]
+            + tag[end:name_start]
+            + content_attr
+            + tag[name_end:]
+        )
+
+    out, _ = outside_protected_map(
+        opf_text, lambda text: (_META_TAG_RE.sub(repl, text), 0)
     )
-    return patched, counts
+    return out, dict(counts)
 
 
 def _manifest_ids(opf_text: str) -> frozenset[str]:
@@ -2366,72 +2355,91 @@ def strip_stub_manifest(
     return text, items, refs, pruned
 
 
-def _drop_balanced_elements(
-    text: str, tag: str, matches: Callable[[str], bool]
-) -> tuple[str, int]:
-    """Remove whole balanced `<tag>...</tag>` elements (nesting respected:
-    a non-greedy match would end at the first inner end tag) where
-    `matches(inner_html)` holds. Used for NCX navPoints and nav `<li>`s."""
-    token = re.compile(rf"<{tag}\b[^>]*>|</{tag}\s*>", re.IGNORECASE)
-    out: list[tuple[int, int]] = []  # (start, end) spans to drop
-    depth = 0
-    top_start = -1
-    for m in token.finditer(text):
-        if m.group(0).startswith("</"):
-            depth -= 1
-            if depth == 0 and top_start != -1:
-                inner = text[text.index(">", top_start) + 1 : m.start()]
-                if matches(inner):
-                    out.append((top_start, m.end()))
-                top_start = -1
-        else:
-            if depth == 0:
-                top_start = m.start()
-            depth += 1
-    if not out:
-        return text, 0
-    result = []
-    pos = 0
-    for start, end in out:
-        result.append(text[pos:start])
-        pos = end
-    result.append(text[pos:])
-    return "".join(result), len(out)
+_NAV_TAG_RE = re.compile(
+    r"""<(/?)(?:[\w.-]+:)?nav(?=[\s/>])(?:"[^"]*"|'[^']*'|[^>])*+>""",
+    re.IGNORECASE,
+)
+_NAV_LIST_ITEM_RE = re.compile(
+    r"""<(/?)(?:[\w.-]+:)?li(?=[\s/>])(?:"[^"]*"|'[^']*'|[^>])*+>""", re.IGNORECASE
+)
+_NAV_LINK_RE = re.compile(
+    r"""<(?:[\w.-]+:)?a(?=[\s/>])(?:"[^"]*"|'[^']*'|[^>])*+>""", re.IGNORECASE
+)
 
 
 def strip_ncx_stub_navpoints(
     text: str, doc_dir: str, stub_hrefs: frozenset[str]
 ) -> tuple[str, int]:
-    """Remove navPoint elements whose <content src> targets a dropped stub
-    doc. The chapter is gone from the reading order; a ToC entry that opens
-    the placeholder page is exactly the defect this flag removes. Runs
-    before the always-on playOrder resequencing, so the sequence heals."""
-
-    def matches(inner: str) -> bool:
-        sm = _NCX_CONTENT_SRC_RE.search(inner)
-        if not sm:
-            return False
-        resolved = _resolve_href(doc_dir, sm.group(3))
-        return resolved is not None and resolved in stub_hrefs
-
-    return _drop_balanced_elements(text, "navPoint", matches)
+    """Drop only the NCX nodes that target a stub, promoting live children."""
+    return _prune_ncx_targets(
+        text, doc_dir, lambda node, path: node.name == "navpoint" and path in stub_hrefs
+    )
 
 
 def strip_nav_stub_items(
     text: str, doc_dir: str, stub_hrefs: frozenset[str]
 ) -> tuple[str, int]:
-    """The EPUB3 nav half: drop toc `<li>` entries whose first link targets
-    a dropped stub doc. Same shape as the NCX half; `<li>` nests, so the
-    balanced scanner is required here too."""
+    """Prune stub entries from the EPUB 3 nav TOC, preserving live children."""
+    markup = _mask_protected(text)
+    toc_lists: list[list[_NavigationNode]] = []
+    opening = None
+    for nav in _NAV_TAG_RE.finditer(markup):
+        if not nav[1]:
+            if nav[0].endswith("/>"):
+                continue
+            if opening is not None:
+                return text, 0
+            opening = nav
+            continue
+        if opening is None:
+            return text, 0
+        start = opening.end()
+        attrs = _quoted_attrs(opening[0])
+        opening = None
+        if "toc" not in attrs.get("epub:type", "").split():
+            continue
+        roots: list[_NavigationNode] = []
+        stack: list[_NavigationNode] = []
+        for tag in _NAV_LIST_ITEM_RE.finditer(markup, start, nav.start()):
+            if tag[1]:
+                if not stack:
+                    return text, 0
+                node = stack.pop()
+                node.close_start, node.close_end = tag.span()
+                if node.children:
+                    node.header_end = node.children[0].open_start
+                    node.splice_tail = node.children[-1].close_end
+                    # Distinct nested lists cannot be promoted as one
+                    # run of items without also editing those list tags.
+                    if any(
+                        markup[a.close_end : b.open_start].strip()
+                        for a, b in zip(node.children, node.children[1:], strict=False)
+                    ):
+                        return text, 0
+                else:
+                    node.header_end = node.close_start
+                link = _NAV_LINK_RE.search(markup, node.open_end, node.header_end)
+                node.own_src = _quoted_attrs(link[0]).get("href") if link else None
+            else:
+                node = _NavigationNode("li", tag.start(), tag.end())
+                (stack[-1].children if stack else roots).append(node)
+                if tag[0].endswith("/>"):
+                    node.close_end = tag.end()
+                else:
+                    stack.append(node)
+        if stack:
+            return text, 0
+        toc_lists.append(roots)
+    if opening is not None:
+        return text, 0
 
-    def matches(inner: str) -> bool:
-        hm = _HREF_ATTR_RE.search(inner)
-        if not hm:
-            return False
-        resolved = _resolve_href(doc_dir, hm.group(2))
-        return resolved is not None and resolved in stub_hrefs
+    def dead(node: _NavigationNode) -> bool:
+        return (
+            node.own_src is not None
+            and _resolve_href(doc_dir, node.own_src) in stub_hrefs
+        )
 
-    return _drop_balanced_elements(text, "li", matches)
+    return _prune_navigation(text, [], toc_lists, dead)
 
 
 def prune_dead_links(
@@ -2714,14 +2722,14 @@ _NCXP_TOKEN_RE = re.compile(
 
 
 @dataclass
-class _NcxTargetNode:
-    """One navPoint/navTarget/pageTarget element located in the NCX text.
+class _NavigationNode:
+    """One target in an NCX or list item in the EPUB 3 TOC.
 
     Spans index the tags for the edit pass; `header_end` is where the
     node's own header (navLabel, then the `<content>` that `own_src` came
     from) ends and the first navPoint-family child or the node's own end
-    tag begins -- the splice edit removes [open_start, header_end) so the
-    dead label and dead target go with the tags while the children stay.
+    tag begins. The splice drops the dead node's own label and target.
+    For XHTML, `splice_tail` also removes the surrounding nested list tags.
     The survival pass fills `action`: "drop" removes the whole span,
     "splice" removes the tags plus that header, None keeps the node."""
 
@@ -2731,8 +2739,9 @@ class _NcxTargetNode:
     header_end: int = -1
     close_start: int = -1
     close_end: int = -1
+    splice_tail: int | None = None
     own_src: str | None = None
-    children: list[_NcxTargetNode] = field(default_factory=list)
+    children: list[_NavigationNode] = field(default_factory=list)
     keeps: bool = True
     action: str | None = None
 
@@ -2766,123 +2775,137 @@ def strip_ncx_dangling_targets(
     amputation). This is text surgery over a possibly-broken book; the gate
     is the safety net behind it."""
 
-    def prune(text: str) -> tuple[str, int]:
-        markup = _mask_protected(text)
-        tokens = list(_NCXP_TOKEN_RE.finditer(markup))
-        # top-level family nodes bucket per container; `bare` holds nodes
-        # outside any navMap/pageList (DTD-invalid but seen in the wild)
-        containers: list[tuple[str, list[_NcxTargetNode]]] = []
-        bare: list[_NcxTargetNode] = []
-        stack: list[_NcxTargetNode] = []
-        cur_name: str | None = None
-        cur_bucket: list[_NcxTargetNode] = []
+    return _prune_ncx_targets(ncx_text, ncx_dir, lambda node, path: path not in present)
 
-        def bucket() -> list[_NcxTargetNode]:
-            if stack:
-                return stack[-1].children
-            return cur_bucket if cur_name else bare
 
-        for i, m in enumerate(tokens):
-            if m.group(1) is not None:  # navPoint/navTarget/pageTarget open
-                if m.group(0).endswith("/>"):
-                    # self-closing: complete leaf, no <content> child
-                    bucket().append(
-                        _NcxTargetNode(
-                            name=m.group(1).lower(),
-                            open_start=m.start(),
-                            open_end=m.end(),
-                        )
+def _prune_ncx_targets(
+    ncx_text: str, ncx_dir: str, drop_target: Callable[[_NavigationNode, str], bool]
+) -> tuple[str, int]:
+    markup = _mask_protected(ncx_text)
+    tokens = list(_NCXP_TOKEN_RE.finditer(markup))
+    # top-level family nodes bucket per container; `bare` holds nodes
+    # outside any navMap/pageList (DTD-invalid but seen in the wild)
+    containers: list[tuple[str, list[_NavigationNode]]] = []
+    bare: list[_NavigationNode] = []
+    stack: list[_NavigationNode] = []
+    cur_name: str | None = None
+    cur_bucket: list[_NavigationNode] = []
+
+    def bucket() -> list[_NavigationNode]:
+        if stack:
+            return stack[-1].children
+        return cur_bucket if cur_name else bare
+
+    for i, m in enumerate(tokens):
+        if m.group(1) is not None:  # navPoint/navTarget/pageTarget open
+            if m.group(0).endswith("/>"):
+                # self-closing: complete leaf, no <content> child
+                bucket().append(
+                    _NavigationNode(
+                        name=m.group(1).lower(),
+                        open_start=m.start(),
+                        open_end=m.end(),
                     )
-                    continue
-                node = _NcxTargetNode(
-                    name=m.group(1).lower(), open_start=m.start(), open_end=m.end()
                 )
-                node.header_end = (
-                    tokens[i + 1].start() if i + 1 < len(tokens) else len(text)
-                )
-                sm = _NCX_CONTENT_SRC_RE.search(markup, node.open_end, node.header_end)
-                node.own_src = sm.group(3) if sm else None
-                stack.append(node)
-            elif m.group(2) is not None:  # family close
-                if not stack or stack[-1].name != m.group(2).lower():
-                    return text, 0  # unbalanced tree: never guess
-                node = stack.pop()
-                # the parent AFTER the pop: the closed node joins its
-                # parent's children, never its own
-                bucket().append(node)
-                node.close_start, node.close_end = m.start(), m.end()
-            elif m.group(3) is not None:  # navMap/pageList open
-                if stack or cur_name is not None:
-                    return text, 0  # a container inside a node or container
-                if not m.group(0).endswith("/>"):
-                    cur_name, cur_bucket = m.group(3).lower(), []
-            else:  # container close
-                if stack or cur_name != m.group(4).lower():
-                    return text, 0  # a node still open under the container
-                containers.append((cur_name, cur_bucket))
-                cur_name, cur_bucket = None, []
-        if stack or cur_name is not None:
-            return text, 0  # unclosed element at end of part: same refusal
-
-        # Survival, children before parents (every node lands after its
-        # parent in the pre-order flat list, so the reversed walk is
-        # post-order): a dead node keeps only what survives beneath it.
-        flat: list[_NcxTargetNode] = []
-        work: list[_NcxTargetNode] = list(bare)
-        for _, b in containers:
-            work.extend(b)
-        while work:
-            n = work.pop()
-            flat.append(n)
-            work.extend(n.children)
-        for n in reversed(flat):
-            resolved = _resolve_href(ncx_dir, n.own_src) if n.own_src else None
-            # None covers a missing <content>, an external scheme, and a
-            # bare fragment (it would resolve inside the NCX itself): none
-            # of those is the absent-document class
-            if resolved is None or resolved in present:
                 continue
-            child_keeps = any(c.keeps for c in n.children)
-            n.action = "splice" if child_keeps else "drop"
-            n.keeps = child_keeps
-        for _, b in containers:
-            if b and not any(n.keeps for n in b):
-                return text, 0  # the prune would empty a required container
+            node = _NavigationNode(
+                name=m.group(1).lower(), open_start=m.start(), open_end=m.end()
+            )
+            node.header_end = (
+                tokens[i + 1].start() if i + 1 < len(tokens) else len(ncx_text)
+            )
+            sm = _NCX_CONTENT_SRC_RE.search(markup, node.open_end, node.header_end)
+            node.own_src = sm.group(3) if sm else None
+            stack.append(node)
+        elif m.group(2) is not None:  # family close
+            if not stack or stack[-1].name != m.group(2).lower():
+                return ncx_text, 0  # unbalanced tree: never guess
+            node = stack.pop()
+            # the parent AFTER the pop: the closed node joins its
+            # parent's children, never its own
+            bucket().append(node)
+            node.close_start, node.close_end = m.start(), m.end()
+        elif m.group(3) is not None:  # navMap/pageList open
+            if stack or cur_name is not None:
+                return ncx_text, 0  # a container inside a node or container
+            if not m.group(0).endswith("/>"):
+                cur_name, cur_bucket = m.group(3).lower(), []
+        else:  # container close
+            if stack or cur_name != m.group(4).lower():
+                return ncx_text, 0  # a node still open under the container
+            containers.append((cur_name, cur_bucket))
+            cur_name, cur_bucket = None, []
+    if stack or cur_name is not None:
+        return ncx_text, 0  # unclosed element at end of part: same refusal
 
-        tops: list[_NcxTargetNode] = list(bare)
-        for _, b in containers:
-            tops.extend(b)
-        edits: list[tuple[int, int]] = []
-        count = 0
-        work = [(n, False) for n in tops]  # (node, inside a dropped span)
-        while work:
-            n, buried = work.pop()
-            if buried or n.action is None:
-                work.extend((c, buried or n.action == "drop") for c in n.children)
-                continue
-            if n.action == "drop":
-                edits.append((n.open_start, n.close_end))
-                count += 1
-                work.extend((c, True) for c in n.children)
-            else:
-                # splice: the tags AND the dead node's own header (its
-                # navLabel and its dead <content>) go; only the children
-                # survive, re-homed one level up
-                edits.append((n.open_start, n.header_end))
-                edits.append((n.close_start, n.close_end))
-                count += 1
-                work.extend((c, False) for c in n.children)
-        if not edits:
-            return text, 0
-        out: list[str] = []
-        pos = 0
-        for start, end in sorted(edits):
-            out.append(text[pos:start])
-            pos = end
-        out.append(text[pos:])
-        return "".join(out), count
+    def dead(node: _NavigationNode) -> bool:
+        resolved = _resolve_href(ncx_dir, node.own_src) if node.own_src else None
+        return resolved is not None and drop_target(node, resolved)
 
-    return prune(ncx_text)
+    return _prune_navigation(ncx_text, bare, [nodes for _, nodes in containers], dead)
+
+
+def _prune_navigation(
+    text: str,
+    bare: list[_NavigationNode],
+    containers: list[list[_NavigationNode]],
+    dead: Callable[[_NavigationNode], bool],
+) -> tuple[str, int]:
+    """Remove dead labels and targets and retain surviving descendants."""
+    # Survival, children before parents (every node lands after its
+    # parent in the pre-order flat list, so the reversed walk is
+    # post-order): a dead node keeps only what survives beneath it.
+    flat: list[_NavigationNode] = []
+    work: list[_NavigationNode] = list(bare)
+    for b in containers:
+        work.extend(b)
+    while work:
+        n = work.pop()
+        flat.append(n)
+        work.extend(n.children)
+    for n in reversed(flat):
+        if not dead(n):
+            continue
+        child_keeps = any(c.keeps for c in n.children)
+        n.action = "splice" if child_keeps else "drop"
+        n.keeps = child_keeps
+    for b in containers:
+        if b and not any(n.keeps for n in b):
+            return text, 0  # the prune would empty a required container
+
+    tops: list[_NavigationNode] = list(bare)
+    for b in containers:
+        tops.extend(b)
+    edits: list[tuple[int, int]] = []
+    count = 0
+    work = [(n, False) for n in tops]  # (node, inside a dropped span)
+    while work:
+        n, buried = work.pop()
+        if buried or n.action is None:
+            work.extend((c, buried or n.action == "drop") for c in n.children)
+            continue
+        if n.action == "drop":
+            edits.append((n.open_start, n.close_end))
+            count += 1
+            work.extend((c, True) for c in n.children)
+        else:
+            # splice: the tags AND the dead node's own header (its
+            # navLabel and its dead <content>) go; only the children
+            # survive, re-homed one level up
+            edits.append((n.open_start, n.header_end))
+            tail = n.splice_tail if n.splice_tail is not None else n.close_start
+            edits.append((tail, n.close_end))
+            count += 1
+            work.extend((c, False) for c in n.children)
+    if not edits:
+        return text, 0
+    out: list[str] = []
+    pos = 0
+    for start, end in sorted(edits):
+        out.append(text[pos:start])
+        pos = end
+    out.append(text[pos:])
+    return "".join(out), count
 
 
 def strip_broken_guide_fragments(
@@ -3100,6 +3123,7 @@ class _ContentFixCtx:
     delete_layer: bool
     internal_numbering: list[bool]
     stub_hrefs: frozenset[str]
+    nav_documents: frozenset[str]
     space_renames: dict[str, str]
     rename_inline_css: bool
     space_resolved: dict[str, str]
@@ -3112,7 +3136,7 @@ def _content_fix_pipeline(
     flags: RepairFlags,
     ctx: _ContentFixCtx,
     doc_index: int,
-    src_doc_dir: str,
+    src_doc_name: str,
     out_doc_dir: str,
 ) -> tuple[str, dict[str, int], int]:
     """Run every opt-in content-doc fix, in the order `repair_epub` applies
@@ -3133,6 +3157,7 @@ def _content_fix_pipeline(
     stub-subtracted `anchor_present` on that same layout, and pagination
     reads its per-document verdict through `doc_index`.
     """
+    src_doc_dir = posixpath.dirname(src_doc_name)
     counts: dict[str, int] = {}
     refused = 0
     text, counts = apply_transforms(text, HTML_TRANSFORMS)
@@ -3144,7 +3169,7 @@ def _content_fix_pipeline(
         text, n = fix_comment_double_hyphen(text)
         if n:
             counts["fix_comment_double_hyphen"] = n
-    if flags.strip_stub_docs and ctx.stub_hrefs:
+    if ctx.stub_hrefs and _norm_path(src_doc_name) in ctx.nav_documents:
         # the EPUB3 nav toc: drop li entries linking a stub doc
         text, n = strip_nav_stub_items(text, src_doc_dir, ctx.stub_hrefs)
         if n:
@@ -3660,7 +3685,7 @@ def _prepare_anchor_documents(
                 flags,
                 fix_ctx,
                 doc_index_by_name[name],
-                posixpath.dirname(name),
+                name,
                 posixpath.dirname(out_name),
             )
             prepared.put(item, text, counts, refused)
@@ -4270,6 +4295,14 @@ def repair_epub(
         anchor_present = layout.output - stub_renamed
         # Build the content inputs after the source and output layouts settle.
         # With anchor cleanup, the prepared text supplies both the census and the writer.
+        nav_documents: set[str] = set()
+        if stub_hrefs and profile.text is not None:
+            for item in _ITEM_TAG_RE.finditer(_mask_protected(profile.text)):
+                attrs = _quoted_attrs(item[0])
+                if "nav" in attrs.get("properties", "").split():
+                    path = _resolve_href(profile.directory, attrs.get("href", ""))
+                    if path is not None:
+                        nav_documents.add(path)
         fix_ctx = _ContentFixCtx(
             pkg_major=profile.major,
             book_css_tags=book_css_tags,
@@ -4278,6 +4311,7 @@ def repair_epub(
             delete_layer=delete_layer,
             internal_numbering=internal_numbering,
             stub_hrefs=stub_hrefs,
+            nav_documents=frozenset(nav_documents),
             space_renames=layout.renames,
             rename_inline_css=bool(layout.image_types),
             space_resolved=layout.resolved,
@@ -4504,7 +4538,7 @@ def repair_epub(
                         flags,
                         fix_ctx,
                         doc_index_by_name[name],
-                        posixpath.dirname(name),
+                        name,
                         posixpath.dirname(out_item.filename),
                     )
                 if refused:
