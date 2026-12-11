@@ -40,6 +40,7 @@ from .reserialize import reserialize_if_broken
 from .transforms import (
     _PROTECTED_RE,
     _START_TAG_OR_PI_RE,
+    _START_TAG_RE,
     _STYLE_BLOCK_RE,
     HTML_TRANSFORMS,
     XML_TRANSFORMS,
@@ -95,7 +96,6 @@ MARKER_NAMES = {"oceanofpdf.com"}
 # Attribute regexes accept either quote style: a single-quoting toolchain would
 # otherwise make the NCX-001 sync and OPF location silently no-op. The ([\"']) group
 # plus the tempered (?:(?!\1).)* body match a value up to its own quote character.
-_UID_ATTR_RE = re.compile(r"unique-identifier=([\"'])((?:(?!\1).)+)\1")
 # The optional prefix matches fix_manifest_ids up with the id-bearing tag the
 # same way _ITEM_TAG_RE matches it for the other readers: a prefixed
 # <opf:item id="..."> whose id needs the repair must be seen, or its spine
@@ -227,14 +227,6 @@ def fix_manifest_ids(opf_text: str) -> tuple[str, int]:
 # `data-id`/`xml:id` values read as ids here.
 _XML_ID_RE = re.compile(
     r"""(\b(?<![\w:.-])id=)(["'])((?:(?!\2).)*)(\2)""", re.IGNORECASE
-)
-# The anchor-index collection set (ids_by_doc): `id` AND `xml:id` -- xml:id is
-# a real XML id the oracle resolves fragments against, so dropping it from the
-# set (the way the strict _XML_ID_RE does) would read hrefs targeting
-# xml:id-declared anchors as broken -- but never `data-id`, arbitrary data
-# (issue #30).
-_ANCHOR_ID_RE = re.compile(
-    r"""(?:^|\s)(?:xml:)?id\s*=\s*(["'])((?:(?!\1).)*)\1""", re.IGNORECASE
 )
 
 
@@ -381,7 +373,8 @@ _OPF_SCHEME_ATTR_RE = re.compile(
     r"""\s+(?:[\w.-]+:)?opf:scheme\s*=\s*(["'])(?:(?!\1).)*\1"""
 )
 _DC_IDENTIFIER_TAG_RE = re.compile(
-    r"<(?:[\w.-]+:)?dc:identifier\b[^>]*>", re.IGNORECASE
+    r"""<(?:[\w.-]+:)?dc:identifier(?=[\s/>])(?:"[^"]*"|'[^']*'|[^>])*+>""",
+    re.IGNORECASE,
 )
 
 
@@ -837,20 +830,13 @@ def generate_container(opf_path: str) -> str:
 # Attribute-scoped removers for the reference edges that point at manifest
 # ids (quote-aware, whitespace-anchored so data-* names stay out). The EPUB2
 # cover meta is removed whole: its only payload IS the id reference.
-_EDGE_ATTR_RES = (
-    re.compile(r"""\s+toc\s*=\s*(?:"[^"]*"|'[^']*')(?=[\s>])""", re.IGNORECASE),
-    re.compile(r"""\s+media-overlay\s*=\s*(?:"[^"]*"|'[^']*')""", re.IGNORECASE),
-    re.compile(r"""\s+fallback\s*=\s*(?:"[^"]*"|'[^']*')""", re.IGNORECASE),
-)
-_COVER_META_RE = re.compile(
-    r"""<meta\b(?=(?:[^>]*\b(?<![\w:.-])name=)["']cover["'])(?:(?:"[^"]*"|'[^']*'|[^>])*+)>""",
+_EDGE_ATTRS = frozenset({"toc", "media-overlay", "fallback"})
+_OPF_EDGE_TAG_RE = re.compile(
+    r"""<(?:[\w.-]+:)?(?:spine|item|itemref)(?=[\s/>])(?:"[^"]*"|'[^']*'|[^>])*+>""",
     re.IGNORECASE,
 )
 _META_TAG_RE = re.compile(
     r"""<(?:[\w.-]+:)?meta(?=[\s/>])(?:"[^"]*"|'[^']*'|[^>])*+>""", re.IGNORECASE
-)
-_COVER_CONTENT_RE = re.compile(
-    r"""\s+content\s*=\s*(["'])((?:(?!\1).)+)\1""", re.IGNORECASE
 )
 _GUIDE_REF_RE = re.compile(
     r"""<(?:[\w.-]+:)?reference\b(?:(?:"[^"]*"|'[^']*'|[^>])*+)>""", re.IGNORECASE
@@ -997,6 +983,11 @@ def fix_spine_toc_ref(opf_text: str) -> tuple[str, int]:
     return opf_text[: spine.start()] + new_tag + opf_text[spine.end() :], 1
 
 
+def _package_attrs(markup: str) -> dict[str, str]:
+    package = _PACKAGE_TAG_RE.search(markup)
+    return _quoted_attrs(package[0]) if package else {}
+
+
 def _quoted_attrs(tag: str) -> dict[str, str]:
     return {
         name.lower(): value for name, quote, value, *_ in walk_attrs(tag, 1) if quote
@@ -1058,8 +1049,7 @@ def strip_empty_identifiers(opf_text: str) -> tuple[str, int]:
     edited: the dc: metadata carve-out stands, this removes only the
     empty shells."""
     markup = _mask_protected(opf_text)
-    package = _PACKAGE_TAG_RE.search(markup)
-    uid = _quoted_attrs(package[0]).get("unique-identifier") if package else None
+    uid = _package_attrs(markup).get("unique-identifier")
     edits: list[tuple[int, int]] = []
     for opening in re.finditer(
         r"""<dc:identifier(?=[\s/>])(?:"[^"]*"|'[^']*'|[^>])*+>""",
@@ -1133,39 +1123,38 @@ def prune_dangling_edges(opf_text: str, pruned_ids: set[str]) -> tuple[str, int]
     resource itself is gone; re-pointing at a guess would fabricate a
     reference). Edges to live ids are never touched. Returns (text, count).
     """
-    count = 0
 
-    def strip_attrs(m: re.Match) -> str:
-        nonlocal count
-        tag = m.group(0)
-        for attr_re in _EDGE_ATTR_RES:
-            am = attr_re.search(tag)
-            if not am:
-                continue
-            vm = re.search(r'=["\']([^"\']*)["\']', am.group(0))
-            if vm and vm.group(1) in pruned_ids:
-                tag = tag.replace(am.group(0), "")
+    def strip_segment(text: str) -> tuple[str, int]:
+        count = 0
+
+        def strip_attrs(m: re.Match) -> str:
+            nonlocal count
+            tag = m[0]
+            edits = [
+                (start, end)
+                for name, quote, value, start, end, _, _ in walk_attrs(tag, 1)
+                if quote and name.lower() in _EDGE_ATTRS and value in pruned_ids
+            ]
+            for start, end in reversed(edits):
+                tag = tag[:start].rstrip() + tag[end:]
+            count += len(edits)
+            return tag
+
+        def strip_cover(m: re.Match) -> str:
+            nonlocal count
+            attrs = _quoted_attrs(m[0])
+            if (
+                attrs.get("name", "").lower() == "cover"
+                and attrs.get("content") in pruned_ids
+            ):
                 count += 1
-        return tag
+                return ""
+            return m[0]
 
-    out = re.sub(
-        r"""<(?:[\w.-]+:)?(?:spine|item|itemref)\b(?:(?:"[^"]*"|'[^']*'|[^>])*+)>""",
-        strip_attrs,
-        opf_text,
-        flags=re.IGNORECASE,
-    )
+        out = _OPF_EDGE_TAG_RE.sub(strip_attrs, text)
+        return _META_TAG_RE.sub(strip_cover, out), count
 
-    def strip_cover(m: re.Match) -> str:
-        nonlocal count
-        tag = m.group(0)
-        cm = _COVER_CONTENT_RE.search(tag)
-        if cm and cm.group(2) in pruned_ids:
-            count += 1
-            return ""
-        return tag
-
-    out = _COVER_META_RE.sub(strip_cover, out)
-    return out, count
+    return outside_protected_map(opf_text, strip_segment)
 
 
 def prune_guide_refs_to(
@@ -1381,17 +1370,6 @@ def strip_epub3_attributes(text: str) -> tuple[str, int]:
     return strip_attrs_in_start_tags(text, _EPUB3_ATTR_RE)
 
 
-# The optional namespace prefix is the issue #20 matcher lesson: some
-# writers declare `<opf:package version="2.0">`, and the bare-`<package`
-# spelling silently left every prefixed OPF unversioned -- the EPUB2-targeted
-# fixes unlicensed on books whose whole error mass is EPUB3-on-EPUB2
-# (2026-11-23, the Morimoto cookbook: 2,600 findings inert behind one prefix).
-_PACKAGE_VERSION_RE = re.compile(
-    r"""<(?:[\w.-]+:)?package\b[^>]*?\bversion=(?:"([^"]*)"|'([^']*)')""",
-    re.IGNORECASE,
-)
-
-
 def package_version(opf_text: str | None) -> int | None:
     """The major version of the OPF ``<package>`` element, or None.
 
@@ -1401,14 +1379,12 @@ def package_version(opf_text: str | None) -> int | None:
     strips legal attributes and downgrades legal elements (reported
     2026-09-08). An absent or unparseable version licenses nothing: the fix
     would be unmoored from its charter. A namespace-prefixed package element
-    reads the same as a bare one (see _PACKAGE_VERSION_RE).
+    reads the same as a bare one.
     """
     if opf_text is None:
         return None
-    m = _PACKAGE_VERSION_RE.search(opf_text)
-    if m is None:
-        return None
-    raw = m.group(1) if m.group(1) is not None else m.group(2)
+    attrs = _package_attrs(_mask_protected(opf_text))
+    raw = attrs.get("version", "")
     try:
         return int(raw.split(".")[0])
     except ValueError:
@@ -1751,24 +1727,59 @@ def rewrite_space_renames(
                         return tag[:start] + escaped + tag[end:]
         return tag
 
-    def rewrite_style(m: re.Match) -> str:
+    def rewrite_style_body(css: str) -> str:
         nonlocal count
-        css, n = rewrite_space_renames_css(
-            m[1], lookup_dir, out_dir, resolved_map, xml=True
-        )
-        count += n
-        start, end = m.span(1)
-        return m[0][: start - m.start()] + css + m[0][end - m.start() :]
+        parts = _PROTECTED_RE.split(css)
+        for i, part in enumerate(parts):
+            if i % 2 == 0:
+                parts[i], n = rewrite_space_renames_css(
+                    part, lookup_dir, out_dir, resolved_map, xml=True
+                )
+            elif part.startswith("/*<![CDATA[*/"):
+                opening, closing = "/*<![CDATA[*/", "/*]]>*/"
+                rewritten, n = rewrite_space_renames_css(
+                    part[len(opening) : -len(closing)],
+                    lookup_dir,
+                    out_dir,
+                    resolved_map,
+                )
+                parts[i] = opening + rewritten + closing
+            elif part.startswith("<![CDATA["):
+                opening, closing = "<![CDATA[", "]]>"
+                rewritten, n = rewrite_space_renames_css(
+                    part[len(opening) : -len(closing)],
+                    lookup_dir,
+                    out_dir,
+                    resolved_map,
+                )
+                parts[i] = opening + rewritten + closing
+            else:
+                continue
+            count += n
+        return "".join(parts)
+
+    if inline_css:
+        parts: list[str] = []
+        last = 0
+        for style in _STYLE_BLOCK_RE.finditer(_mask_protected(text)):
+            start, end = style.span(1)
+            parts.extend((text[last:start], rewrite_style_body(text[start:end])))
+            last = end
+        if parts:
+            text = "".join(parts) + text[last:]
 
     def run(t: str) -> tuple[str, int]:
         before = count
-        if inline_css:
-            t = _STYLE_BLOCK_RE.sub(rewrite_style, t)
-        # the delta, not the cumulative: outside_protected_map sums every
-        # segment's return
         return _START_TAG_OR_PI_RE.sub(rewrite_tag, t), count - before
 
-    return outside_protected_map(text, run)
+    out, _ = outside_protected_map(text, run)
+    return out, count
+
+
+_CSS_COMMENT_OR_STRING_RE = re.compile(
+    r"""(/\*.*?(?:\*/|\Z))|"(?:\\.|[^"\\])*+"|'(?:\\.|[^'\\])*+'""",
+    re.DOTALL,
+)
 
 
 def rewrite_space_renames_css(
@@ -1817,10 +1828,21 @@ def rewrite_space_renames_css(
         count += 1
         return m.group(1) + m.group(2) + replacement(hit) + m.group(2)
 
-    text = _RENAME_CSS_URL_QUOTED_RE.sub(sub_quoted, text)
-    text = _RENAME_CSS_URL_BARE_RE.sub(sub_bare, text)
-    text = _CSS_BARE_IMPORT_RE.sub(sub_import, text)
-    return text, count
+    def rewrite(part: str) -> str:
+        part = _RENAME_CSS_URL_QUOTED_RE.sub(sub_quoted, part)
+        part = _RENAME_CSS_URL_BARE_RE.sub(sub_bare, part)
+        return _CSS_BARE_IMPORT_RE.sub(sub_import, part)
+
+    if "/*" not in text:
+        return rewrite(text), count
+    out: list[str] = []
+    last = 0
+    for token in _CSS_COMMENT_OR_STRING_RE.finditer(text):
+        if token[1] is not None:
+            out.extend((rewrite(text[last : token.start()]), token[0]))
+            last = token.end()
+    out.append(rewrite(text[last:]))
+    return "".join(out), count
 
 
 # Attribute accessors for the reference repairs. Whitespace-anchored (not \b)
@@ -2952,23 +2974,23 @@ def strip_broken_guide_fragments(
 
 
 def opf_unique_id(opf_text: str) -> str | None:
-    """The dc:identifier value referenced by the OPF unique-identifier attribute."""
-    attr = _UID_ATTR_RE.search(opf_text)
-    if not attr:
+    """Read the referenced Dublin Core identifier for the NCX UID sync."""
+    markup = _mask_protected(opf_text)
+    uid = _package_attrs(markup).get("unique-identifier")
+    if not uid:
         return None
-    idpat = rf"id=[\"']{re.escape(attr.group(2))}[\"']"
-    m = re.search(rf"{idpat}[^>]*>([^<]+)<", opf_text) or re.search(
-        rf"<dc:identifier[^>]*{idpat}[^>]*>([^<]+)", opf_text
-    )
-    return m.group(1).strip() if m else None
-
-
-# The OPF-030 wiring repair (v0.56.0; the census lane's recorded recipe). The
-# dominant family: the package names an id but NO dc:identifier carries any id
-# attribute at all (a converter dropped the ids wholesale).
-_DC_IDENTIFIER_TAG_RE = re.compile(
-    r"""<dc:identifier\b(?:"[^"]*"|'[^']*'|[^>])*+>""", re.IGNORECASE
-)
+    for identifier in _DC_IDENTIFIER_TAG_RE.finditer(markup):
+        if (
+            identifier[0].endswith("/>")
+            or _quoted_attrs(identifier[0]).get("id") != uid
+        ):
+            continue
+        start = identifier.end()
+        end = opf_text.find("<", start)
+        if end != -1:
+            value = opf_text[start:end].strip()
+            return value or None
+    return None
 
 
 def fix_unique_identifier_wiring(opf_text: str) -> tuple[str, int]:
@@ -2989,19 +3011,20 @@ def fix_unique_identifier_wiring(opf_text: str) -> tuple[str, int]:
     that already carries an id (wiring X onto a different identifier than the
     first is a choice, not a determination). Returns (text, count).
     """
-    attr = _UID_ATTR_RE.search(opf_text)
-    if attr is None:
+    markup = _mask_protected(opf_text)
+    uid = _package_attrs(markup).get("unique-identifier")
+    if not uid or _is_invalid_ncname(uid):
         return opf_text, 0
-    uid = attr.group(2)
-    if _is_invalid_ncname(uid):
+    for tag in _START_TAG_OR_PI_RE.finditer(markup):
+        if not tag[0].startswith("<?") and _quoted_attrs(tag[0]).get("id") == uid:
+            return opf_text, 0
+    identifier = _DC_IDENTIFIER_TAG_RE.search(markup)
+    if identifier is None or any(
+        name.lower() == "id" for name, *_ in walk_attrs(identifier[0], 1)
+    ):
         return opf_text, 0
-    if re.search(rf"""id\s*=\s*(["']){re.escape(uid)}\1""", opf_text):
-        return opf_text, 0
-    m = _DC_IDENTIFIER_TAG_RE.search(opf_text)
-    if m is None or re.search(r"""\bid\s*=""", m.group(0)):
-        return opf_text, 0
-    wired = m.group(0).replace("<dc:identifier", f'<dc:identifier id="{uid}"', 1)
-    return opf_text[: m.start()] + wired + opf_text[m.end() :], 1
+    pos = re.match(r"<[\w:.-]+", identifier[0]).end() + identifier.start()
+    return opf_text[:pos] + f' id="{uid}"' + opf_text[pos:], 1
 
 
 def sync_ncx_uid(ncx_text: str, uid: str) -> tuple[str, bool]:
@@ -3125,7 +3148,6 @@ class _ContentFixCtx:
     stub_hrefs: frozenset[str]
     nav_documents: frozenset[str]
     space_renames: dict[str, str]
-    rename_inline_css: bool
     space_resolved: dict[str, str]
     present: frozenset[str]
     anchor_present: frozenset[str]
@@ -3285,7 +3307,7 @@ def _content_fix_pipeline(
             src_doc_dir,
             out_doc_dir,
             ctx.space_resolved,
-            inline_css=ctx.rename_inline_css,
+            inline_css=True,
         )
         if n:
             counts["renamed_refs_rewritten"] = n
@@ -3690,7 +3712,10 @@ def _prepare_anchor_documents(
             )
             prepared.put(item, text, counts, refused)
         ids[_norm_path(out_name)] = frozenset(
-            match.group(2) for match in _ANCHOR_ID_RE.finditer(text)
+            _decode_numeric_refs(_xml_unescape(value, _XML_ATTR_ENTITIES))
+            for tag in _START_TAG_RE.finditer(_mask_protected(text))
+            for name, quote, value, *_ in walk_attrs(tag[0], 1)
+            if quote and name.lower() in {"id", "xml:id"}
         )
     return {name: anchors for name, anchors in ids.items() if name not in stub_renamed}
 
@@ -4313,7 +4338,6 @@ def repair_epub(
             stub_hrefs=stub_hrefs,
             nav_documents=frozenset(nav_documents),
             space_renames=layout.renames,
-            rename_inline_css=bool(layout.image_types),
             space_resolved=layout.resolved,
             present=layout.output,
             anchor_present=anchor_present,
@@ -4595,7 +4619,7 @@ def repair_epub(
                         posixpath.dirname(name),
                         posixpath.dirname(out_item.filename),
                         layout.resolved,
-                        inline_css=bool(layout.image_types),
+                        inline_css=True,
                     )
                     if n:
                         report.add({"renamed_refs_rewritten": n})

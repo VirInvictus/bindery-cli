@@ -260,5 +260,55 @@ class RenameEndToEndTests(_TempEpub):
             )
 
 
+class TestInlineCssRenames(_TempEpub):
+    def test_css_rewrites_from_both_rename_entry_points(self):
+        for asset, renamed, wrapper, flags in (
+            ("my bg.png", "my_bg.png", ("", ""), RepairFlags(url_spaces=True)),
+            (
+                "pic.unknown",
+                "pic.png",
+                ("/*<![CDATA[*/", "/*]]>*/"),
+                RepairFlags(fix_media_types=True),
+            ),
+        ):
+            with self.subTest(asset=asset):
+                css_comment = f'/* example url("{asset}") */'
+                doc = (
+                    "<html><head><title>Book</title><!-- <style>p{}</style> -->"
+                    f'<style>{wrapper[0]}{css_comment} p{{background:url("{asset}")}}{wrapper[1]}</style>'
+                    f"</head><body><p style=\"background:url('{asset}')\">Prose</p></body></html>"
+                )
+                media_type = (
+                    "application/octet-stream" if flags.fix_media_types else "image/png"
+                )
+                opf = (
+                    '<package version="3.0"><manifest>'
+                    '<item id="ch" href="p.xhtml" media-type="application/xhtml+xml"/>'
+                    f'<item id="img" href="{asset}" media-type="{media_type}"/>'
+                    '</manifest><spine><itemref idref="ch"/></spine></package>'
+                )
+                src = self._build(
+                    "css.epub",
+                    {
+                        "OEBPS/content.opf": opf,
+                        "OEBPS/p.xhtml": doc,
+                        f"OEBPS/{asset}": b"\x89PNG\r\n\x1a\n",
+                    },
+                )
+                out = self._path("fixed.epub")
+                repair_epub(src, out, flags)
+                with zipfile.ZipFile(out) as book:
+                    self.assertIn(f"OEBPS/{renamed}", book.namelist())
+                    repaired = book.read("OEBPS/p.xhtml").decode()
+                self.assertIn(
+                    f'<style>{wrapper[0]}{css_comment} p{{background:url("{renamed}")}}{wrapper[1]}</style>',
+                    repaired,
+                )
+                self.assertIn(
+                    f"""style="background:url('{renamed}')" """.rstrip(), repaired
+                )
+                self.assertIn("<!-- <style>p{}</style> -->", repaired)
+
+
 if __name__ == "__main__":
     unittest.main()

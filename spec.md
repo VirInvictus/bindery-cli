@@ -64,7 +64,9 @@ Applied to content documents: every `.xhtml`, `.html`, and `.htm` outside `META-
    which leaves the trailing `*/` outside the protection map for the segment-applied
    transforms to amputate, truncating the CSS comment (one CSS-008 "Premature end of
    file" per wrapped file).
-2. **drop_duplicate_xmlns**: keep only the first `xmlns="..."` on the root `<html>`.
+2. **drop_duplicate_xmlns**: keep only the first default namespace declaration on
+   the root `<html>`. Either quote style is accepted. Text inside attribute
+   values cannot supply a declaration.
 3. **escape_bare_amp**: replace a `&` that does not start a valid entity or character
    reference with `&amp;`.
 4. **fix_named_entities**: replace any HTML named entity that XML does not predefine
@@ -449,6 +451,8 @@ EPUB 2 declaration).
   `application/octet-stream` with no extension or an `.unknown` extension is renamed when
   its signature identifies JPEG, PNG, or GIF. The manifest declaration and references
   follow the new entry name, including stylesheet URLs, inline CSS, and SVG references.
+  Inline style attributes and style blocks, including CDATA wrappers, follow
+  confirmed renames. CSS comments and XML comments keep their original text.
   Duplicate source entries or manifest declarations, destination collisions, and non-UTF-8
   reference documents refuse the image rename. Files absent from the archive belong to
   `--prune-missing-resources`. The font half's gain sits
@@ -782,7 +786,9 @@ copied byte-for-byte, counted in the report (`non_utf8_docs_skipped`), and left 
 manual repair. The anchor pass (`--strip-broken-anchors`) runs after every other
 content fix. It indexes IDs from prepared content and uses that same text in the
 archive writer. The content census and the writer share one member classification,
-which excludes non-HTML `.xml` sidecars. The census reads the IDs of non-UTF-8 content
+which excludes non-HTML `.xml` sidecars. The census reads actual `id` and `xml:id`
+attributes outside comments and CDATA and decodes XML character references
+before matching them against normalized link fragments. The census reads the IDs of non-UTF-8 content
 from its original bytes using a replacement decode. The writer copies those bytes
 exactly as stored.
 A `RepairReport` records per-transform counts and whether the NCX uid was synced.
