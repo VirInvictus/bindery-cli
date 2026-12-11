@@ -174,6 +174,31 @@ class TestStripAggressive(unittest.TestCase):
 
 
 class TestIdPreservation(unittest.TestCase):
+    def test_inline_page_targets_survive_without_the_number(self):
+        for element in (
+            '<span id="page16">16</span>',
+            "<span xml:id='page16'>16</span>",
+            '<a id="page16">16</a>',
+        ):
+            for delete_layer, split in ((False, " ending,"), (True, " ending.")):
+                with self.subTest(element=element, delete_layer=delete_layer):
+                    next_text = "The next " if delete_layer else "and more "
+                    body = (
+                        f"<p>{LONG}{split}</p><p>{element}</p><p>{next_text}{LONG}.</p>"
+                    )
+                    out, count = strip_pagination_doc(
+                        _doc(body), set(), delete_layer=delete_layer
+                    )
+                    self.assertEqual(count, 1)
+                    self.assertIn("page16", out)
+                    self.assertNotIn(">16<", out)
+
+    def test_inline_data_id_is_not_a_target(self):
+        body = f'<p>{LONG} ending.</p><p><span data-id="page16">16</span></p><p>The next {LONG}.</p>'
+        out, count = strip_pagination_doc(_doc(body), set(), delete_layer=True)
+        self.assertEqual(count, 1)
+        self.assertNotIn("page16", out)
+
     def test_p_id_survives_merge(self):
         # An id on the removed <p> itself (a common page-anchor shape) used to vanish
         # with the block, breaking page-list and internal links; it must be hoisted

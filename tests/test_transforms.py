@@ -1640,6 +1640,11 @@ class TestFixDuplicateIds(unittest.TestCase):
 
 
 class TestProtectedMarkupState(unittest.TestCase):
+    def test_unwrap_does_not_pair_self_closing_span_with_outer_close(self):
+        doc = '<span><span class="icon"/><div>hello</div></span>'
+        self.assertEqual(unwrap_block_in_inline(doc), (doc, 0))
+        ET.fromstring(doc)
+
     def test_ncx_playorder_is_global_and_accepts_prefixes(self):
         comment = '<!-- <navPoint playOrder="7"><content src="ghost"/></navPoint> -->'
         first = '<ncx:navPoint playOrder="9"><ncx:content src="a"/></ncx:navPoint>'

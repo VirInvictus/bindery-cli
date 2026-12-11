@@ -1,5 +1,20 @@
 # bindery-cli Patch Notes
 
+## v1.9.3 (2026-12-11)
+
+### Preserve live navigation and page targets during cleanup
+
+Stub cleanup prunes nested NCX and EPUB 3 TOC entries while keeping live
+children of a dropped parent. The EPUB 3 cleanup is confined to the
+manifest-declared TOC, so chapter list prose and landmark lists survive.
+The inline unwrap keeps self-closing spans intact. Cover metadata reorders
+real attributes with either quote style and counts the swap only if the
+tag survives. Pagination removes the visible number while preserving page
+targets on anchors, spans, and other inline markup. A synthetic EPUB 3
+page-list still resolves after the strip and epubcheck reports zero errors.
+
+Suite: 1274 tests.
+
 ## v1.9.2 (2026-12-11)
 
 ### Keep XML comments and multiline attributes out of repair decisions

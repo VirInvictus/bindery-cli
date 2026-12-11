@@ -555,7 +555,7 @@ def unwrap_block_in_inline(s: str) -> tuple[str, int]:
         # failure, same matches on success. `re` has had possessive
         # quantifiers since 3.11, the same floor as the plugin's minimum
         # Calibre.
-        r"""<span(?:(?:"[^"]*"|'[^']*'|[^>])*+)>\s*"""
+        r"""<span(?=[\s/>])(?:"[^"]*"|'[^']*'|[^>"'])*+(?<!/)>\s*"""
         r"""(<(div|p|blockquote)(?:(?:"[^"]*"|'[^']*'|[^>])*+)>.*?</\2>)\s*</span>""",
         repl,
         s,

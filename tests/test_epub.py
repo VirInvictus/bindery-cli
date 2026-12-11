@@ -3418,6 +3418,9 @@ class TestStripStubDocs(unittest.TestCase):
             f'<item id="c{i}" href="c{i}.xhtml" media-type="application/xhtml+xml"/>'
             for i in range(chapters)
         ]
+        manifest.append(
+            '<item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/>'
+        )
         spine = [f'<itemref idref="c{i}"/>' for i in range(chapters)]
         stub_ids = [f"s{i}" for i in range(stubs)]
         for sid in stub_ids:
@@ -3470,8 +3473,9 @@ class TestStripStubDocs(unittest.TestCase):
         )
         nav_lis = "".join(f'<li><a href="{i}.xhtml">{i}</a></li>' for i in order)
         nav = (
-            '<html xmlns="http://www.w3.org/1999/xhtml"><body>'
-            f'<nav id="toc"><ol>{nav_lis}</ol></nav></body></html>'
+            '<html xmlns="http://www.w3.org/1999/xhtml" '
+            'xmlns:epub="http://www.idpf.org/2007/ops"><body>'
+            f'<nav id="toc" epub:type="toc"><ol>{nav_lis}</ol></nav></body></html>'
         )
         with zipfile.ZipFile(src, "w") as z:
             z.writestr("mimetype", "application/epub+zip")
@@ -3509,6 +3513,68 @@ class TestStripStubDocs(unittest.TestCase):
                     f"<p>{stub_text}</p></body></html>",
                 )
         return src
+
+    def test_prunes_only_the_declared_toc_and_preserves_nested_live_targets(self):
+        prose = '<ul><li>See <a href="s0.xhtml">appendix</a> for details.</li></ul>'
+        live_item = '<li><a href="c0.xhtml">Read</a></li>'
+        stub_item = '<li><a href="s0.xhtml">Stub</a></li>'
+        nested_item = (
+            '<li><a href="s1.xhtml">Stub parent</a><ol>' + live_item + "</ol></li>"
+        )
+        nav = (
+            '<html xmlns:epub="http://www.idpf.org/2007/ops"><body>'
+            f'<nav epub:type="toc"><ol><li/>{nested_item}{stub_item}</ol></nav>'
+            f'<nav epub:type="landmarks"><ol>{stub_item}</ol></nav>{prose}</body></html>'
+        )
+        ncx_live = '<n:navPoint playOrder="2"><n:content src="c0.xhtml"/></n:navPoint>'
+        ncx_stub = '<n:navPoint playOrder="3"><n:content src="s0.xhtml"/></n:navPoint>'
+        ncx = (
+            '<n:navMap xmlns:n="http://www.daisy.org/z3986/2005/ncx/">'
+            '<n:navPoint id="separator"/>'
+            '<n:navPoint playOrder="1"><n:content src="s1.xhtml"/>'
+            + ncx_live
+            + "</n:navPoint>"
+            '<n:navPoint playOrder="4"><n:content src="c1.xhtml"/>'
+            + ncx_stub
+            + "</n:navPoint></n:navMap>"
+        )
+        with tempfile.TemporaryDirectory() as td:
+            src = self._build(td)
+            with zipfile.ZipFile(src) as book:
+                files = {name: book.read(name) for name in book.namelist()}
+            chapter = (
+                files["OEBPS/c0.xhtml"].decode().replace("</body>", prose + "</body>")
+            )
+            files.update(
+                {
+                    "OEBPS/c0.xhtml": chapter,
+                    "OEBPS/nav.xhtml": nav,
+                    "OEBPS/toc.ncx": ncx,
+                    "OEBPS/undeclared.xhtml": nav,
+                }
+            )
+            write_zip(src, files.items())
+            dst = Path(td) / "out.epub"
+            report = repair_epub(src, dst, RepairFlags(strip_stub_docs=True))
+            self.assertEqual(report.fixes.get("stub_nav_items_dropped"), 2)
+            self.assertEqual(report.fixes.get("stub_navpoints_dropped"), 2)
+            with zipfile.ZipFile(dst) as book:
+                self.assertEqual(book.read("OEBPS/c0.xhtml").decode(), chapter)
+                self.assertEqual(book.read("OEBPS/undeclared.xhtml").decode(), nav)
+                patched_nav = book.read("OEBPS/nav.xhtml").decode()
+                self.assertIn(
+                    f'<nav epub:type="toc"><ol><li/>{live_item}</ol></nav>', patched_nav
+                )
+                self.assertIn(
+                    f'<nav epub:type="landmarks"><ol>{stub_item}</ol></nav>',
+                    patched_nav,
+                )
+                patched_ncx = book.read("OEBPS/toc.ncx").decode()
+                self.assertIn('<n:navPoint id="separator"/>', patched_ncx)
+                for target in ("c0.xhtml", "c1.xhtml"):
+                    self.assertIn(target, patched_ncx)
+                for target in ("s0.xhtml", "s1.xhtml"):
+                    self.assertNotIn(target, patched_ncx)
 
     def test_stub_class_dropped_with_full_cascade(self):
         with tempfile.TemporaryDirectory() as td:

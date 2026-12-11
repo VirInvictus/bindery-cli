@@ -49,6 +49,7 @@ import html as _html
 import re
 from collections import Counter
 
+from .transforms import _START_TAG_RE, _mask_protected, walk_attrs
 from .transforms import collapse_fragment_text as _visible
 
 PROSE_MIN = 120  # a neighbour this long counts as a real prose paragraph
@@ -77,19 +78,6 @@ ROMAN_RE = re.compile(
     r"m{0,4}(cm|cd|d?c{0,3})(xc|xl|l?x{0,3})(ix|iv|v?i{0,3})", re.IGNORECASE
 )
 ROMAN_MAX = 100
-# An element carrying an id is a navigation target (page-list, internal link); it must
-# survive even when its visible number is removed, or the nav breaks. That covers both
-# <a id=...> anchors inside a removed block and an id on the removed <p> itself.
-# The anchor is the #30 lookbehind class generalized to xml:id (v1.2.1, issue #34):
-# `\bid=` fires right after a hyphen, so `data-id="page7"` -- arbitrary data no
-# reader can resolve -- over-protected a number block from the strip, while
-# `xml:id` IS a real XML id the oracle resolves fragments against and stays.
-_ID_ANCHOR_RE = re.compile(
-    r"<a\b[^>]*(?:\s)(?:xml:)?id=(?:\"[^\"]*\"|'[^']*')[^>]*>.*?</a>"
-    r"|<a\b[^>]*(?:\s)(?:xml:)?id=(?:\"[^\"]*\"|'[^']*')[^>]*/>",
-    re.IGNORECASE | re.DOTALL,
-)
-_OPEN_ID_RE = re.compile(r"(?:^|\s)(?:xml:)?id=(\"[^\"]*\"|'[^']*')", re.IGNORECASE)
 # strip a trailing hyphen that ends the visible text, even if closing tags follow it
 _TRAIL_HYPHEN_RE = re.compile(r"-(\s*(?:</[a-zA-Z][^>]*>\s*)*)\Z")
 # The all-tag delta net (see _safe): non-self-closing open tags and close tags,
@@ -349,6 +337,28 @@ def _in_prose_flow(html_text: str, blocks: list[_Block], i: int) -> bool:
     )
 
 
+def _id_attributes(tag: str) -> str:
+    return " ".join(
+        tag[start:end]
+        for name, quote, _, start, end, _, _ in walk_attrs(tag, 1)
+        if quote and name in {"id", "xml:id"}
+    )
+
+
+def _inline_target_anchors(text: str) -> list[str]:
+    anchors: list[str] = []
+    for match in _START_TAG_RE.finditer(_mask_protected(text)):
+        tag = text[match.start() : match.end()]
+        attrs = _id_attributes(tag)
+        if not attrs:
+            continue
+        if re.match(r"<(?:a|span)(?=[\s/>])", tag, re.IGNORECASE):
+            anchors.append(tag if tag.endswith("/>") else tag[:-1] + "/>")
+        else:
+            anchors.append(f"<a {attrs}/>")
+    return anchors
+
+
 def strip_pagination_doc(
     html_text: str,
     runheads: set[str],
@@ -456,12 +466,10 @@ def strip_pagination_doc(
         for j in range(first, last + 1):
             if j in members:
                 continue
-            m_id = _OPEN_ID_RE.search(blocks[j].open_tag)
-            if m_id:
-                # A removed <p id=...> cannot keep its shell inside the merged <p>
-                # (p cannot nest p), so its id survives as an empty anchor.
-                anchors.append(f"<a id={m_id.group(1)}/>")
-            anchors += _ID_ANCHOR_RE.findall(blocks[j].inner)
+            attrs = _id_attributes(blocks[j].open_tag)
+            if attrs:
+                anchors.append(f"<a {attrs}/>")
+            anchors.extend(_inline_target_anchors(blocks[j].inner))
         parts = [blocks[members[0]].inner]
         for k in range(1, len(members)):
             left = blocks[members[k - 1]]
@@ -482,8 +490,8 @@ def strip_pagination_doc(
         if j in handled:
             continue
         b = blocks[j]
-        anchors = _ID_ANCHOR_RE.findall(b.inner)
-        if anchors or _OPEN_ID_RE.search(b.open_tag):
+        anchors = _inline_target_anchors(b.inner)
+        if anchors or _id_attributes(b.open_tag):
             # An id anywhere in the block is a navigation target (page-list, internal
             # link): keep an emptied shell so those references still resolve.
             repl = b.open_tag + "".join(anchors) + "</p>"
