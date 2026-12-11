@@ -15,7 +15,7 @@ epubcheck acceptance bars. See spec.md.
 from __future__ import annotations
 
 import re
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Iterator
 from functools import wraps
 from html import unescape
 from html.entities import html5, name2codepoint
@@ -1828,21 +1828,116 @@ def apply_transforms(
     return s, counts
 
 
-# Matches leaked closing tags without angle brackets (e.g. /div&gt;) OR common formatting tags with escaped angle brackets.
-_BROKEN_TAGS_RE = re.compile(
-    r"(?<!<)(?<!&lt;)/[a-zA-Z]+&gt;|&lt;/(?:p|div|span|h[1-6]|i|em|b|strong)&gt;",
-    re.IGNORECASE,
+def _scan_doctype_span(text: str) -> tuple[int, int] | None:
+    """The exact (start, end) span of a DOCTYPE declaration, honouring the
+    bracketed internal subset: a naive `[^>]*` stops at the first `>`, which
+    a subset's conditional sections can carry. None when unterminated -- and
+    a `<` met at bracket depth 0 before the closing `>` IS unterminated (the
+    next tag has begun, so the declaration's true end is unknowable and the
+    span must not swallow it)."""
+    text = _mask_protected(text)
+    m = re.search(r"<!DOCTYPE(?=\s)", text, re.IGNORECASE)
+    if m is None:
+        return None
+    depth = 0
+    i = m.end()
+    while i < len(text):
+        ch = text[i]
+        if ch == "[":
+            depth += 1
+        elif ch == "]":
+            depth -= 1
+        elif ch == ">" and depth <= 0:
+            return m.start(), i + 1
+        elif ch == "<" and depth <= 0:
+            return None
+        i += 1
+    return None
+
+
+# Consume complete markup so text and attribute values cannot be mistaken for
+# element names. The disjoint branches and possessive quantifiers also keep a
+# truncated tag from backtracking across later markup.
+_CONTENT_MARKUP_RE = re.compile(
+    _PROTECTED_RE.pattern
+    + r"|<!--.*\Z|<!\[CDATA\[.*\Z|<\?.*?(?:\?>|\Z)|<!DOCTYPE(?=\s)"
+    + r"""|<(?P<close>/)?(?P<name>[a-zA-Z][\w:.-]*+)(?=[\s/>])"""
+    + r"""(?:"[^"]*+"|'[^']*+'|[^<>"'])*+>""",
+    re.IGNORECASE | re.DOTALL,
 )
+_RAW_TEXT_ELEMENTS = frozenset({"script", "style", "textarea", "title"})
 
 
-@_outside_protected
-def strip_broken_tags(text: str) -> tuple[str, int]:
-    """Strip leaked HTML closing tags that render as raw text in readers.
-    This lossily removes the leaked text fragment and should be gated behind
-    `validate.no_worse`. CDATA sections and comments are never edited: a
-    leaked-looking fragment inside either is literal text, not markup.
+def _iter_content_markup(text: str) -> Iterator[tuple[re.Match[str], int, str]]:
+    """Yield markup, its end offset, and the body of any raw-text element.
+
+    A raw-text opener consumes its whole body and closing tag. Comments,
+    CDATA, processing instructions, and doctypes have no element name.
     """
-    return _BROKEN_TAGS_RE.subn("", text)
+    masked = None
+    end = 0
+    while tag := _CONTENT_MARKUP_RE.search(text, end):
+        end = tag.end()
+        body = ""
+        name = tag["name"]
+        if tag[0].upper() == "<!DOCTYPE":
+            span = _scan_doctype_span(text[tag.start() :])
+            end = tag.start() + span[1] if span else len(text)
+        elif (
+            name
+            and not tag["close"]
+            and not tag[0].endswith("/>")
+            and name.lower().rsplit(":", 1)[-1] in _RAW_TEXT_ELEMENTS
+        ):
+            if masked is None:
+                masked = _mask_protected(text)
+            closer = re.compile(rf"</{re.escape(name)}\s*>", re.IGNORECASE)
+            close = closer.search(masked, end)
+            if close is not None:
+                body = text[end : close.start()]
+                end = close.end()
+            else:
+                end = len(text)
+        yield tag, end, body
+
+
+# A fully escaped closing tag can be intentionally displayed on its own.
+# Require a fragment missing its opening bracket, at a text boundary.
+_BROKEN_TAGS_RE = re.compile(r"(?<!\S)/[a-zA-Z]+&gt;", re.IGNORECASE)
+_LITERAL_TEXT_ELEMENTS = frozenset({"code", "kbd", "pre", "samp", "var"})
+
+
+def strip_broken_tags(text: str) -> tuple[str, int]:
+    """Strip incomplete closing tags in prose, preserving literal examples."""
+    if not _BROKEN_TAGS_RE.search(text):
+        return text, 0
+
+    parts: list[str] = []
+    literal: list[str] = []
+    count = 0
+    end = 0
+
+    def keep_or_strip(prose: str) -> str:
+        nonlocal count
+        if literal or "<" in prose:
+            return prose
+        prose, stripped = _BROKEN_TAGS_RE.subn("", prose)
+        count += stripped
+        return prose
+
+    for tag, next_end, _ in _iter_content_markup(text):
+        parts.append(keep_or_strip(text[end : tag.start()]))
+        parts.append(text[tag.start() : next_end])
+        end = next_end
+        name = (tag["name"] or "").lower()
+        if name.rsplit(":", 1)[-1] in _LITERAL_TEXT_ELEMENTS:
+            if tag["close"]:
+                if literal and name == literal[-1]:
+                    literal.pop()
+            elif not tag[0].endswith("/>"):
+                literal.append(name)
+    parts.append(keep_or_strip(text[end:]))
+    return "".join(parts), count
 
 
 # --strip-presentational-attrs: the 2026-11-04 family census's largest

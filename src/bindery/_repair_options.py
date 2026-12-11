@@ -767,9 +767,11 @@ _REPAIR_SPECS: dict[str, list[RepairSpec]] = {
             "declare scripted/svg/remote-resources on EPUB3 manifest items (OPF-014)",
             "Scan each content document for what epubcheck wants declared (OPF-014, "
             '"The property X should be declared in the OPF"): `scripted` from a '
-            "`<script>` element or a `<form>`, `svg` from an `<svg>` element, and "
-            "`remote-resources` from an absolute-scheme `src`, `link href`, or CSS "
-            "`url()`. The tokens are merged into the owning manifest item's "
+            "classic script, module, script processing directive, or `<form>`, "
+            "`svg` from an `<svg>` element, and `remote-resources` from HTTP(S) "
+            "references in `src`, `link href`, or a CSS `url()` in an inline style "
+            "or style block. Data blocks, comments, and display text do not count. "
+            "The tokens are merged into the owning manifest item's "
             "`properties` attribute, sorted and deduplicated."
             "\n\n"
             "EPUB 3 packages only: on EPUB 2 the attribute is itself a finding, so "
@@ -816,9 +818,10 @@ _REPAIR_SPECS: dict[str, list[RepairSpec]] = {
         ),
         RepairSpec(
             "strip_broken_tags",
-            "LOSSY: leaked close tags rendered as text (</p> without <)",
-            "Remove leaked HTML closing tags that are missing their open brackets "
-            "(`</p>` rendered as raw text in the reader).",
+            "LOSSY: incomplete closing tags rendered as text (/p>)",
+            "Remove leaked HTML closing tags missing their opening bracket "
+            "(`/p>` rendered as raw text at a whitespace or text-node boundary). "
+            "Complete escaped tags, code examples, and script data are preserved.",
             flag_field="strip_brokentags",
             counters=("stripped_broken_tags",),
             acceptance="no_worse",

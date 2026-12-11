@@ -636,13 +636,15 @@ EPUB 2 declaration).
   and the paired `<reference>...</reference>`.
 - **`--fix-item-properties`**: the OPF-014 inverse of the attribute scrub:
   declare what the document contains instead of stripping it. A whole-book
-  census reads each content document (`scripted` from a `<script>` element
-  or a `<form>`; `svg` from an `<svg>`; `mathml` from a `<math>`;
+  census reads actual markup in each content document (`scripted` from a
+  classic or module script, a script processing directive such as an import
+  map, or a `<form>`; `svg` from an `<svg>`; `mathml` from a `<math>`;
   `switch` from an `epub:switch` element, any namespace prefix;
-  `remote-resources` from an absolute-scheme `src`, a remote `<link href>`,
-  or a remote CSS `url()`)
+  `remote-resources` from HTTP(S) in a `src` or `<link href>` attribute or
+  a CSS `url()` in a style attribute or element)
   and merges the tokens into the owning manifest item's `properties`
-  attribute, sorted and deduplicated; the insertion branch appends the
+  attribute, sorted and deduplicated. Data blocks, comments, and displayed
+  examples do not trigger a declaration. The insertion branch appends the
   attribute before a self-closed item's solidus, never after it. EPUB 3
   packages only: on EPUB 2 the `properties` attribute is itself illegal
   (the oracle demands it and forbids it at once), so those carriers refuse
@@ -744,8 +746,11 @@ bodies only by the double-hyphen fix above, and nothing else inside them.
   numeric entities, and single `xmlns` declarations are left exactly as they are.
 
 ### Opt-in, lossy: broken tags strip (`--strip-broken-tags`)
-Strips leaked HTML closing tags missing their open brackets (e.g. `</p>` rendering as raw text).
-Since this removes visible text from the reading experience, it is lossy by design and off by default. It is evaluated via the `no_worse` acceptance gate.
+Strips leaked HTML closing tags missing their opening bracket (for example
+`/p>` rendered as raw text at a whitespace or text-node boundary). Complete
+escaped tags, attributes, comments, CDATA, script and style data, title and
+textarea content, and text in code-example elements are preserved. The strip
+removes visible text, so it is off by default and uses the `no_worse` gate.
 
 ### Opt-in, lossy: watermark strip (`--strip-watermarks`)
 Strips known producer and redistributor watermarks out of EPUBs (e.g. OceanofPDF.com, ABC Amber LIT Converter). The removal is a balanced-element surgery rather than regex slicing: it locates the stamp and deletes the outermost wrapper whose *entire visible text* is the watermark, ensuring prose that merely mentions the URL is preserved. Also drops known zero-byte marker files. When the stamp link sits inline (no clean wrapper), the bare `<a>` element may be
