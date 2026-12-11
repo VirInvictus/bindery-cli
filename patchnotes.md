@@ -1,5 +1,22 @@
 # bindery-cli Patch Notes
 
+## v1.9.7 (2026-12-11)
+
+### Preserve EPUB reading order and alternate renditions
+
+Bindery keeps the first occurrence of a repeated chapter reference within
+each spine. A reference shared by separate spines is left alone. This
+repair does not remove or reorder spines. ([#137](https://github.com/VirInvictus/bindery-cli/pull/137))
+
+Bindery selects the EPUB package by media type even when a PDF rendition
+is listed first. With container repair enabled, renaming the package or
+PDF updates the affected paths without dropping alternate renditions.
+([#136](https://github.com/VirInvictus/bindery-cli/pull/136))
+
+Both fixes were contributed by [@Numxhaux](https://github.com/Numxhaux).
+
+Suite: 1290 tests.
+
 ## v1.9.6 (2026-12-11)
 
 ### Preserve authored EPUB examples and infer manifest properties from markup
