@@ -62,6 +62,12 @@ class TestReserialize(unittest.TestCase):
         self.assertEqual(twice, once)
 
 
+class TestRootDetection(unittest.TestCase):
+    def test_commented_html_does_not_identify_a_broken_xml_sidecar(self):
+        doc = "<!-- example: <html><body> --><sidecar><url></sidecar>"
+        self.assertEqual(reserialize_if_broken(doc), (doc, 0))
+
+
 if __name__ == "__main__":
     unittest.main()
 

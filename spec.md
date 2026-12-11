@@ -84,8 +84,10 @@ a namespace prefix too, since some producers spell every element `<ncx:meta>`; a
 `--only ncx` selector reads the same matchers) and **fix_ncx_playorder** (resequencing
 `playOrder` values so the NCX satisfies epubcheck's playOrder contract: elements whose
 `<content src>` point at the same target share one value, distinct targets carry
-distinct values, and the value set is contiguous 1..K across navPoint, navTarget, and
-pageTarget elements together. The pass is contract-gated: an NCX that already satisfies
+distinct values, and the value set is contiguous across navPoint, navTarget, and
+pageTarget elements, including their namespace-prefixed forms. Comments and CDATA
+are skipped in one scan of the whole NCX. The pass resequences invalid runs from 1.
+An NCX that already satisfies
 the contract is returned untouched, because an unconditional 1..N renumbering rewrites
 valid TOCs into violations, splitting duplicate-target sharing and colliding with
 pageTarget sequences. nav-label text is never touched; a navPoint with no playOrder
@@ -205,10 +207,12 @@ part of the default pipeline:
   demands; bare character data never satisfies it. Adds visible content, hence
   opt-in like `--add-img-alt`.
 - **`--fix-missing-title`**: inject `<title>Unknown</title>` when the head has no usable
-  title. When the document has a `<head>`, the fill is scoped to it; a document
+  title. A comment inside the head leaves a real title intact. A self-closing
+  `<head/>` is expanded to contain the title. When the document has a `<head>`,
+  the fill is scoped to it; a document
   with no `<head>` keeps the document-wide fill but skips every closed SVG span,
   so an SVG `<title>` (visible text: the image's accessibility name) is never
-  filled under either shape (issue #41's headless gap is closed).
+  filled under either shape. An SVG title does not count as the document title.
 - **`--fix-id-colons`**: any `id` value that cannot be an XML NCName and its
   matching internal fragment reference are renamed with the deterministic
   same invalid-name check and `id_`+sanitized scheme as the manifest half (`id_`
@@ -217,7 +221,8 @@ part of the default pipeline:
   digit, as in `<body id="0-25c121ec...">`; an apostrophe). The rename also
   syncs the same document's IDREF attributes (`aria-labelledby`,
   `aria-describedby`, the table `headers` list, and label/output `for`):
-  tokens naming a renamed id follow it, tokens naming anything else survive
+  comments and CDATA do not divide the document's IDREF lookup. Tokens naming
+  a renamed id follow it, tokens naming anything else survive
   verbatim, and a `data-aria-*` spelling is not one of them. Only the bare
   `id` attribute is in scope (`data-id` values are arbitrary data and are never
   touched), the fragment of an external URL names a position in that other
@@ -463,7 +468,9 @@ EPUB 2 declaration).
   single `application/x-dtbncx+xml` item: the `<spine toc="id">` reference tells readers
   which NCX renders as the table of contents. Exactly one NCX item with an id is required;
   two make the wiring ambiguous and zero make it impossible, and either leaves the spine
-  untouched. A spine already carrying `toc` is never touched, even when it points nowhere
+  untouched. A missing spine is skipped, and a self-closing spine stays self-closing.
+  Commented-out markup and attributes such as `data-id` do not count as declarations.
+  A spine already carrying `toc` is never touched, even when it points nowhere
   (that class belongs to the dangling-edge machinery). The wiring is invisible to epubcheck:
   the flag rides `no_worse`.
 - **`--dedupe-opf-entries`**: remove the OPF's duplicate declarations, all but the first in
@@ -597,7 +604,8 @@ EPUB 2 declaration).
   docs are XHTML 1.1, so an XHTML 1.0 doctype, or a bare `<!DOCTYPE html>`,
   is replaced with the XHTML 1.1 declaration. An unknown package version
   licenses nothing. A whitespace-variant of the expected form is a no-op. An ABSENT
-  DOCTYPE is legal in both profiles and is left alone, and it is never
+  DOCTYPE is legal in both profiles and is left alone. Markup in comments and
+  CDATA is ignored. A DOCTYPE is never
   inserted: readers tolerate its absence, so insertion would not converge. A
   DOCTYPE carrying an internal subset is never touched (the subset declares
   entities; swapping it changes what the parser resolves). An unterminated

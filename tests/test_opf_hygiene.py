@@ -251,5 +251,72 @@ class TestEndToEnd(unittest.TestCase):
             self.assertEqual(out.count("<dc:identifier"), 1)
 
 
+class TestProtectedOpfHygiene(unittest.TestCase):
+    def test_spine_toc_requires_real_spine_and_real_ncx_id(self):
+        item = """<item data-id="wrong" id="O'Reilly" media-type="application/x-dtbncx+xml"/>"""
+        opf = f"<package><manifest>{item}</manifest><!-- <spine/> --></package>"
+        self.assertEqual(fix_spine_toc_ref(opf), (opf, 0))
+        opf = opf.replace("</package>", "<spine/></package>")
+        self.assertEqual(
+            fix_spine_toc_ref(opf),
+            (
+                opf.replace(
+                    "<spine/></package>", """<spine toc="O'Reilly"/></package>"""
+                ),
+                1,
+            ),
+        )
+        for fake in (
+            item.replace(' id="O\'Reilly"', ""),
+            f"<!-- {item} -->",
+            item.replace("media-type=", "data-media-type="),
+        ):
+            with self.subTest(fake=fake):
+                bad = f"<package><manifest>{fake}</manifest><spine/></package>"
+                self.assertEqual(fix_spine_toc_ref(bad), (bad, 0))
+
+    def test_dedupe_does_not_count_comment_or_lookalike(self):
+        item = """<item id="a" href="O'Reilly.xhtml"/>"""
+        ref = """<itemref idref="O'Reilly"/>"""
+        opf = (
+            f'<package><manifest><!-- {item} --><item data-href="O\'Reilly.xhtml"/>'
+            f'{item}</manifest><spine><![CDATA[{ref}]]><itemref data-idref="O\'Reilly"/>'
+            f"{ref}</spine></package>"
+        )
+        self.assertEqual(dedupe_opf_entries(opf), (opf, {}))
+
+    def test_spine_mimes_use_real_attributes_and_skip_comments(self):
+        item = """<item data-id="other" id="O'Reilly" data-href="a.svg" href="O'Reilly.xhtml" media-type='text/html'/>"""
+        opf = (
+            f"<package><manifest><!-- {item} -->{item}</manifest>"
+            """<spine><itemref data-idref="wrong" idref="O'Reilly"/></spine></package>"""
+        )
+        expected = opf.replace(
+            "-->" + item, "-->" + item.replace("text/html", "application/xhtml+xml")
+        )
+        self.assertEqual(fix_spine_mimes(opf), (expected, 1))
+
+    def test_empty_identifiers_preserve_wired_and_protected_elements(self):
+        comment = '<!-- <package unique-identifier="other"><dc:identifier/> -->'
+        opf = (
+            comment
+            + """<package data-unique-identifier="other" unique-identifier="O'Reilly">"""
+            """<dc:identifier id="O'Reilly"/><dc:identifier data-id="O'Reilly"/>"""
+            "</package>"
+        )
+        self.assertEqual(
+            strip_empty_identifiers(opf),
+            (opf.replace("""<dc:identifier data-id="O'Reilly"/>""", ""), 1),
+        )
+
+    def test_manifest_renames_and_cover_skip_protected_markup(self):
+        from bindery.epub import fix_manifest_ids
+
+        ghost = '<!-- <item id="1bad"/><meta name="cover" content="missing"/> -->'
+        opf = f'<package>{ghost}<item id="live"/><meta name="cover" content="live"/></package>'
+        self.assertEqual(fix_manifest_ids(opf), (opf, 0))
+        self.assertEqual(fix_cover_meta(opf, ""), (opf, {}))
+
+
 if __name__ == "__main__":
     unittest.main()

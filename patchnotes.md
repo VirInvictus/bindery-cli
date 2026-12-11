@@ -1,5 +1,22 @@
 # bindery-cli Patch Notes
 
+## v1.9.2 (2026-12-11)
+
+### Keep XML comments and multiline attributes out of repair decisions
+
+NCX playOrder and dangling-target pruning work across comments, including
+namespace-prefixed navigation. IDREFs follow renamed targets across comments,
+and a comment inside an XHTML head cannot cause a duplicate title. The EPUB 2
+attribute strip reports each edit once.
+
+OPF repairs read real quoted attributes, including multiline values. The NCX
+reference repair skips a missing spine and keeps a self-closing spine valid.
+The OPF hygiene, DOCTYPE, and HTML reserialization checks ignore markup in
+comments and CDATA. On a synthetic EPUB with a prefixed NCX, epubcheck
+reported four errors before repair and zero afterward.
+
+Suite: 1268 tests.
+
 ## v1.9.1 (2026-12-11)
 
 ### Warn before lossy library writes and handle report errors cleanly

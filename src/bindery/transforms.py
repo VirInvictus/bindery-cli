@@ -105,6 +105,11 @@ def has_image_element(markup: str) -> bool:
     return bool(_IMAGE_TAG_RE.search(markup))
 
 
+def _mask_protected(s: str) -> str:
+    """Hide comments and CDATA for a scan whose offsets index the source."""
+    return _PROTECTED_RE.sub(lambda match: " " * len(match[0]), s) if "<!" in s else s
+
+
 def outside_protected_map(s: str, fn: Transform) -> tuple[str, int]:
     """Run a transform over every span that is not a CDATA section or comment.
 
@@ -387,17 +392,17 @@ def drop_duplicate_xmlns(s: str) -> tuple[str, int]:
 # run (any base; the oracle never demands it start at 1) across navPoint +
 # navTarget + pageTarget elements together.
 _PLAYORDER_EL_RE = re.compile(
-    r"<(?:navPoint|navTarget|pageTarget)\b[^>]*>", re.IGNORECASE
+    r"<(?:[\w.-]+:)?(?:navPoint|navTarget|pageTarget)(?=[\s/>])[^>]*>", re.IGNORECASE
 )
 _PLAYORDER_ATTR_RE = re.compile(
     r"\s+playOrder\s*=\s*(\"[^\"]*\"|'[^']*')", re.IGNORECASE
 )
 _CONTENT_SRC_RE = re.compile(
-    r"<content\b[^>]*?\ssrc\s*=\s*(\"[^\"]*\"|'[^']*')", re.IGNORECASE
+    r"<(?:[\w.-]+:)?content(?=[\s/>])[^>]*?\ssrc\s*=\s*(\"[^\"]*\"|'[^']*')",
+    re.IGNORECASE,
 )
 
 
-@_outside_protected
 def fix_ncx_playorder(s: str, *, force: bool = False) -> tuple[str, int]:
     """Re-sequence `playOrder` values so the NCX satisfies epubcheck's playOrder
     contract, and touch nothing when it already does.
@@ -431,8 +436,9 @@ def fix_ncx_playorder(s: str, *, force: bool = False) -> tuple[str, int]:
     """
     elements: list[dict] = []  # (start, end, raw_value, target, order)
     current: dict | None = None
-    for m in _PLAYORDER_EL_RE.finditer(s):
-        tag = m.group(0)
+    markup = _mask_protected(s)
+    for m in _PLAYORDER_EL_RE.finditer(markup):
+        tag = s[m.start() : m.end()]
         attr = _PLAYORDER_ATTR_RE.search(tag)
         if attr is None:
             continue
@@ -457,7 +463,7 @@ def fix_ncx_playorder(s: str, *, force: bool = False) -> tuple[str, int]:
     # nesting is the documented limit).
     for i, el in enumerate(elements):
         next_start = elements[i + 1]["start"] if i + 1 < len(elements) else len(s)
-        m = _CONTENT_SRC_RE.search(s, el["end"], next_start)
+        m = _CONTENT_SRC_RE.search(markup, el["end"], next_start)
         if m is not None:
             el["target"] = m.group(1).strip("\"'")
 
@@ -576,7 +582,8 @@ def strip_attrs_in_start_tags(s: str, attr_re: re.Pattern[str]) -> tuple[str, in
         return tag
 
     def run(text: str) -> tuple[str, int]:
-        return _START_TAG_RE.sub(scrub_tag, text), count
+        before = count
+        return _START_TAG_RE.sub(scrub_tag, text), count - before
 
     return outside_protected_map(s, run)
 
@@ -764,95 +771,66 @@ def fix_empty_body(s: str) -> tuple[str, int]:
     return s, n
 
 
-@_outside_protected
+_HEAD_OPEN_RE = re.compile(
+    r"""<(head)(?=[\s/>])(?:"[^"]*"|'[^']*'|[^>])*+>""", re.IGNORECASE
+)
+_HEAD_CLOSE_RE = re.compile(r"</head\s*>", re.IGNORECASE)
+_TITLE_OPEN_RE = re.compile(
+    r"""<title(?=[\s/>])(?:"[^"]*"|'[^']*'|[^>])*+>""", re.IGNORECASE
+)
+_EMPTY_TITLE_CLOSE_RE = re.compile(r"\s*</title\s*>", re.IGNORECASE)
+_SVG_ELEMENT_RE = re.compile(
+    r"<svg(?=[\s/>])[^>]*>.*?</svg\s*>", re.IGNORECASE | re.DOTALL
+)
+
+
 def fix_missing_title(s: str) -> tuple[str, int]:
-    """Fill an empty title or inject `<title>Unknown</title>` when a document
-    has no title element at all.
+    """Fill an empty title or inject a title into the actual HTML head.
 
-    Opt-in (--fix-missing-title): it fabricates content the author never wrote,
-    so it is never part of the core pass. An existing non-empty <title> anywhere
-    in the document means no-op.
-
-    The empty-title fill runs FIRST and covers both spellings -- self-closed
-    `<title/>` and the paired-empty `<title></title>` -- so the injection
-    branch never duplicates an existing element (v0.62.0: the old paired-fill
-    branch was unreachable dead code behind the no-op check, so every
-    self-closed shape fell through to injection beside the standing tag; the
-    2026-11-03 dry run measured 70 such rejections, 84 sampled docs all
-    exactly `<title/>`, each drawing RSC-005 'element "title" not allowed
-    here').
+    In headless input the empty-title fill still applies outside SVG. The
+    markup scan can cross comments, and never counts an SVG title as the
+    document title.
     """
-    count = 0
-
-    def repl(m: re.Match) -> str:
-        nonlocal count
-        count += 1
-        return "<title>Unknown</title>"
-
-    # Head-scoped (v0.62.2): an empty <title> inside <svg> is the image's
-    # accessibility name / hover tooltip -- filling it with "Unknown" is a
-    # VISIBLE text change the gate cannot measure, so the fill only runs
-    # inside the head section when one exists. A document with no head at
-    # all keeps the document-wide behavior (nothing scoped to protect).
-    head_m = re.search(r"<head\b[^>]*>.*?</head>", s, re.IGNORECASE | re.DOTALL)
-    if head_m is not None:
-        head = head_m.group(0)
-        filled, n = re.subn(
-            r"<title\b[^>]*/>|<title\b[^>]*>\s*</title>",
-            repl,
-            head,
-            flags=re.IGNORECASE,
-        )
-        if n > 0:
-            return s[: head_m.start()] + filled + s[head_m.end() :], n
-        # nothing empty in the head; fall through to the checks below
+    markup = _mask_protected(s)
+    head = _HEAD_OPEN_RE.search(markup)
+    title = "<title>Unknown</title>"
+    if head and head[0].endswith("/>"):
+        opening = s[head.start() : head.end() - 2].rstrip()
+        return s[: head.start()] + f"{opening}>\n{title}</{head[1]}>" + s[
+            head.end() :
+        ], 1
+    if head:
+        closing_head = _HEAD_CLOSE_RE.search(markup, head.end())
+        start, stop = head.end(), closing_head.start() if closing_head else len(s)
     else:
-        # Issue #41: the headless document keeps the document-wide fill, but
-        # an empty <title> inside <svg> is still the image's accessibility
-        # name; only closed svg spans are skipped, so an unclosed svg is
-        # left to the gate (the fill behaving as before there is the older,
-        # documented shape for a document that is not valid XHTML anyway).
-        svg_spans = [
-            m.span()
-            for m in re.finditer(r"<svg\b[^>]*>.*?</svg>", s, re.IGNORECASE | re.DOTALL)
-        ]
-        pieces: list[str] = []
-        last = 0
-        n = 0
-        for a, b in svg_spans:
-            filled, k = re.subn(
-                r"<title\b[^>]*/>|<title\b[^>]*>\s*</title>",
-                repl,
-                s[last:a],
-                flags=re.IGNORECASE,
+        start, stop = 0, len(s)
+
+    markup = _SVG_ELEMENT_RE.sub(lambda match: " " * len(match[0]), markup)
+    pieces: list[str] = []
+    last = 0
+    for opening in _TITLE_OPEN_RE.finditer(markup, start, stop):
+        closing = _EMPTY_TITLE_CLOSE_RE.match(markup, opening.end(), stop)
+        if opening[0].endswith("/>"):
+            pieces.extend((s[last : opening.start()], title))
+            last = opening.end()
+        elif closing:
+            content = s[opening.end() : closing.end()]
+            if "<![CDATA[" in content:
+                continue
+            pieces.extend(
+                (
+                    s[last : opening.start()],
+                    title
+                    if "<!--" not in content
+                    else s[opening.start() : opening.end()] + "Unknown" + content,
+                )
             )
-            pieces.append(filled)
-            n += k
-            pieces.append(s[a:b])
-            last = b
-        filled, k = re.subn(
-            r"<title\b[^>]*/>|<title\b[^>]*>\s*</title>",
-            repl,
-            s[last:],
-            flags=re.IGNORECASE,
-        )
-        pieces.append(filled)
-        n += k
-        s = "".join(pieces)
-        if n > 0:
-            return s, n
-
-    if re.search(r"<title\b[^>]*>.*?</title>", s, re.IGNORECASE | re.DOTALL):
+            last = closing.end()
+    if pieces:
+        return "".join(pieces) + s[last:], len(pieces) // 2
+    if not head or _TITLE_OPEN_RE.search(markup):
         return s, 0
-
-    # No title tag at all, inject into head
-    def repl_head(m: re.Match) -> str:
-        nonlocal count
-        count += 1
-        return m.group(1) + "\n<title>Unknown</title>"
-
-    s, n = re.subn(r"(<head[^>]*>)", repl_head, s, flags=re.IGNORECASE)
-    return s, n
+    return s[: head.end()] + "\n" + title + s[head.end() :], 1
 
 
 # A reference target that is not a file inside this package: an absolute URI
@@ -973,7 +951,6 @@ def _ncname_rename(old: str) -> str:
 _IDREF_SYNC_ATTRS = frozenset({"aria-labelledby", "aria-describedby", "headers", "for"})
 
 
-@_outside_protected
 def fix_id_colons(s: str) -> tuple[str, int]:
     """Rename content-document `id` values that cannot be XML NCNames, and
     sync the matching internal `#fragment` references.
@@ -1007,9 +984,10 @@ def fix_id_colons(s: str) -> tuple[str, int]:
     count = 0
     edits: list[tuple[int, int, str]] = []
     id_renames: dict[str, str] = {}
+    markup = _mask_protected(s)
 
-    for tag_m in _START_TAG_OR_PI_RE.finditer(s):
-        tag = tag_m.group(0)
+    for tag_m in _START_TAG_OR_PI_RE.finditer(markup):
+        tag = s[tag_m.start() : tag_m.end()]
         base = tag_m.start()
         walk_from = 2 if tag.startswith("<?") else 1
         for name, q, val, _a, _b, vs, ve in walk_attrs(tag, walk_from):
@@ -1059,8 +1037,8 @@ def fix_id_colons(s: str) -> tuple[str, int]:
     # carry several), so tokens are renamed individually and a token with
     # no rename in this document survives verbatim. IDREF is same-document
     # by definition, so the map above is the whole reference graph.
-    for tag_m in _START_TAG_OR_PI_RE.finditer(s):
-        tag = tag_m.group(0)
+    for tag_m in _START_TAG_OR_PI_RE.finditer(markup):
+        tag = s[tag_m.start() : tag_m.end()]
         base = tag_m.start()
         walk_from = 2 if tag.startswith("<?") else 1
         for name, q, val, _a, _b, vs, ve in walk_attrs(tag, walk_from):
@@ -1195,7 +1173,8 @@ _START_TAG_OR_PI_RE = re.compile(
 # for the unquoted one; every loop is possessive per the matcher rules.
 _ATTR_STEP_RE = re.compile(
     r"""(?P<name>[\w:.-]++)\s*+=\s*+"""
-    r"""(?:(?P<q>["'])(?P<qval>(?:(?!(?P=q)).)*+)(?P=q)|(?P<bval>[^\s>]++))"""
+    r"""(?:(?P<q>["'])(?P<qval>(?:(?!(?P=q)).)*+)(?P=q)|(?P<bval>[^\s>]++))""",
+    re.DOTALL,
 )
 
 _ATTR_WS_RE = re.compile(r"\s+")
@@ -1638,7 +1617,8 @@ _OPF_TOKEN_RE = re.compile(
     r"""|<\?(?:(?!\?>).)*+\?>"""
     r"""|<![^>]*+>"""
     r"""|</([A-Za-z_][\w.:-]*)((?:"[^"]*+"|'[^']*+'|[^>"'])*+)>"""
-    r"""|<([A-Za-z_][\w.:-]*)((?:"[^"]*+"|'[^']*+'|[^>"'])*+)>"""
+    r"""|<([A-Za-z_][\w.:-]*)((?:"[^"]*+"|'[^']*+'|[^>"'])*+)>""",
+    re.DOTALL,
 )
 # Any quoted attribute (declarations and uses alike); group 3 is the value
 # exactly as spelled in the document, re-emitted verbatim when binding.
