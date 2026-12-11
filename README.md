@@ -29,6 +29,7 @@ record shapes are the contract. The details are in the
 - [Which flag for which epubcheck error](#which-flag-for-which-epubcheck-error)
 - [Exit codes](#exit-codes)
 - [Troubleshooting](#troubleshooting)
+- [Fast sweeps](#fast-sweeps)
 - [Development](#development)
 - [Related projects](#related-projects)
 - [License](#license)
@@ -143,7 +144,7 @@ after the gate accepts the result.
 
 ## Install
 
-Use Python 3.14+ for the full library stack, or Python 3.12–3.13 for single-EPUB repair only. Install epubcheck on `PATH` for the default gate. Dependencies: `tqdm` for progress
+Use Python 3.14 or later for every command. Python 3.12–3.13 support repair and filesystem-only sweeps. Install epubcheck on `PATH` for the default gate. Dependencies: `tqdm` for progress
 output, plus the VirInvictus libraries `vir-tui` (TUI rendering) and `cquarry`
 (read-only Calibre database access), which install on Python 3.14+ only. `html5lib` is
 an optional extra, needed only for `--reserialize`.
@@ -170,10 +171,15 @@ library is discoverable from the current directory. It looks for epubveri using
 `EPUBVERI_BIN` or `PATH` and reports its version when available. It also shows
 the configured repair oracle. The command always exits 0.
 
-The floor is two-tier. On Python 3.14 everything runs. On 3.12 and 3.13 the install
-carries the repair core only: `bindery repair` on a single EPUB works in full, while
-`bindery audit`, `bindery library`, and `bindery run` print a one-line note that the
-command needs the Python 3.14 stack.
+On Python 3.12–3.13 you can use `repair`, `observe`, `fast-sweep`, `doctor`,
+`config`, and `library` scans of a directory, including `library DIR --sweep`.
+`audit`, `run phase1`, `run phase3`, and the `library` options `--id` and
+`--apply --install-to-calibre` require the full stack.
+
+For the audit console, put `--theme PRESET` before the subcommand
+(for example, `bindery --theme hacker audit all ~/MyLibrary`). Set
+`VIR_TUI_THEME` to choose a preset by default. A non-empty `NO_COLOR` disables
+color. The stack-free install accepts the `default` preset.
 
 ## Choosing a repair oracle
 
@@ -216,6 +222,9 @@ uses: `status`, `applied`, the before and after counts, the fix `summary`, and a
 structured breakdown of every fix that fired. It is written on every outcome,
 including nothing-to-do and rejected. On a probe, `output` is null and `applied` is
 false.
+
+Use `--diff` to print a unified diff of the candidate's changed text entries.
+It works with a probe or with an explicit output path.
 
 ## Sweeping a library
 
@@ -342,6 +351,7 @@ bindery observe ~/MyLibrary --oracle epubveri -o ~/observe/veri.observe --agains
 - Strictly read-only: the only file written is the `.observe` file, and the writer
   refuses to put it inside the scanned folder. The default output is
   `observe-<timestamp>.observe` in the current directory.
+- `--limit N` samples the first N EPUBs in path order for the census and preview.
 - The repair preview (on by default; `--no-preview` skips it) measures what a dry-run
   `library` sweep with the default flags would do to each candidate. It never writes.
 - `--against FILE` reports a trend for runs from the same validator. For different
@@ -365,11 +375,12 @@ documented order, and both speak `--json` for a calling program.
 **`run phase1 DIR`** vets a directory of loose files before import. It runs the audit
 battery (corruption, content, oversized documents) in one pass per book, then the gated
 repair sweep over the same directory. The verb is read-only until `--apply-lossy` is
-passed, and that flag is the recorded consent for the lossy strips; `--backup DIR`
-mirrors originals first (keep backups outside the vetted directory). Consent questions
-never block the run: a read-only run that finds repairable books records an
-`apply_lossy` entry in the JSON's `decisions_needed` instead of prompting, and
-`--non-interactive` declares that contract for callers.
+passed. Keep `--backup DIR` outside the vetted directory to mirror originals
+before replacement. A preview records `apply_lossy` when an accepted repair
+uses a lossy strip or removes dead `@font-face` declarations. A preview records
+`apply` for other accepted repairs. These decisions are in `decisions_needed`
+in the JSON report. The command always completes without prompting, and
+`--non-interactive` makes that contract explicit for callers.
 
 ```sh
 bindery run phase1 ~/Downloads --json phase1-report.json               # read-only
@@ -389,17 +400,12 @@ cd ~/MyLibrary && bindery run phase3 --ids 5071,5072 --json phase3-report.json
 
 ## The Calibre plugin (Bindery Repair)
 
-Each release also ships **BinderyRepair-v\<VERSION\>.zip**, a Calibre plugin that
-repairs EPUBs as they are imported. It is attached to the GitHub release beside the
-PyPI wheel; load it through Calibre's Preferences, Plugins, "Load plugin from file".
+Each release also ships **BinderyRepair-v\<VERSION\>.zip**, attached to the GitHub release.
+Load it through Calibre's Preferences, Plugins, "Load plugin from file".
 
-The plugin runs only the default pass: the five well-formedness fixes, the NCX
-pipeline, and the mimetype fix. epubcheck cannot run inside Calibre, so no opt-in
-repair ever runs there. The structural repairs and the lossy strips stay on the
-command line, where the gate can judge them. The default pass is the
-semantics-preserving set, and it is safe on its own. Minimum Calibre 7.0, Linux.
-Behavior guarantees, the JSON configuration string, and compatibility notes are in
-[docs/plugin.md](docs/plugin.md).
+The plugin runs the default repair pass on import. It supports Linux on
+Calibre 7.0 and later. See the plugin reference for configuration and optional
+epubcheck validation. [Plugin reference](docs/plugin.md)
 
 ## Which flag for which epubcheck error
 
@@ -445,8 +451,9 @@ refusals are in [docs/repairs.md](docs/repairs.md).
 | `library` | clean | usage problem | any book rejected, errored, unreadable, or partial; a no-change book whose sweep measurement found errors or fatals (a finding no repair targets is reported, not passed as clean) | |
 | `audit` | clean | findings | usage or environment error | findings, and the `--json` or `--tag` write failed |
 | `observe` | artifact written | usage problem | the census failed mid-run | |
-| `run phase1` | clean | usage problem | any book flagged, rejected, partial, errored, or unreadable | |
+| `run phase1` | clean | usage problem | any book flagged, rejected, partial, errored, or unreadable, or a no-change book with measured errors or fatals | |
 | `run phase3` | clean | usage problem | as `library`, or the sweep was unscoped | |
+| `fast-sweep` | swept | invocation or output problem | never | |
 | `doctor` | always | | | |
 | `config` | setting shown or saved | config file error | | |
 
@@ -462,6 +469,10 @@ library and run verb: a book that still needs a human is reported, not passed.
 **"epubcheck not found" (exit 1).** Install epubcheck and make sure it is on `PATH`
 ([Install](#install)). `bindery doctor` shows what is missing. `--no-validate` skips
 the gate for a single-file repair; the result is then unverified.
+
+**"epubveri is selected but unavailable" (exit 1).** Put epubveri on `PATH`,
+set `EPUBVERI_BIN` to its executable, or run with `--oracle epubcheck`.
+`bindery doctor` reports the configured validator and installed binaries.
 
 **Exit 1 with a message that Calibre is running.** `audit --tag` and
 `--install-to-calibre` write through `metadata.db`. Close Calibre and re-run.
@@ -479,8 +490,9 @@ book, or it damaged the spine. The summary names the reason, for example
 and entry-heavy books get a larger budget automatically (up to 30 minutes). Run the
 book on its own, without `--workers`, and try again.
 
-**`audit`, `library`, or `run` refuses with exit 2 on Python 3.12 or 3.13.** Those
-commands need the Python 3.14 stack. `bindery repair` on a single file works in full.
+**A command reports that it needs `vir_tui` or `cquarry` (exit 2).** Install
+Bindery on Python 3.14 or later for that command. The installation section
+lists the commands available on Python 3.12–3.13.
 
 **`--reserialize` reports html5lib missing.** Install the extra:
 `uv tool install "bindery-cli[reserialize]"`.
@@ -507,11 +519,14 @@ The epubcheck jar is located from the `epubcheck` launcher or from `EPUBCHECK_JA
 (`--jar` overrides). `java` must be on `PATH`; there is no javac step.
 
 ```sh
-bindery fast-sweep ~/docs/"Calibre Library" --mode audit --out census.csv
-bindery library --sweep --audit census.csv
-bindery fast-sweep testing_facility --mode extract --summary
-bindery fast-sweep testing_facility --mode extract --summary --epubveri --oracle-out epubveri.txt
+bindery fast-sweep ~/MyLibrary --mode audit --out census.csv
+bindery library ~/MyLibrary --audit census.csv --only fatals
+bindery fast-sweep ~/epubs --mode extract --summary
+bindery fast-sweep --from-file epub-paths.txt --mode extract --summary --epubveri --oracle-out epubveri.txt
 ```
+
+Use `--from-file PATH` for a UTF-8 list with one EPUB path per line.
+Use `--from-file -` to read the list from standard input.
 
 ## Development
 

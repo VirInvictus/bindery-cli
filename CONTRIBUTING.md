@@ -22,7 +22,7 @@ for the suite; a few tests also run against the real one when it is installed.
   tool does, and change it in the same commit as the behavior.
 - **[AGENTS.md](AGENTS.md) holds the working rules**, the module map, and the
   recorded decisions. It is written for people and for coding agents.
-- **Every repair is opt-in and epubcheck-gated.** The default pass is exactly
+- **Every repair is opt-in and validator-gated.** The default pass is exactly
   the five well-formedness fixes, the NCX pipeline, and the mimetype fix. A
   new fix gets its own flag and never joins that set. If a repair cannot be
   made deterministic and safe, report it instead of repairing it.

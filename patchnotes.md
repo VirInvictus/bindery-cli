@@ -1,5 +1,21 @@
 # bindery-cli Patch Notes
 
+## v1.9.5 (2026-12-11)
+
+### Document the shipped commands and audit findings
+
+The manual now covers repair diffs, the audit console theme, bounded
+observation, fast-sweep path lists, and the commands available on Python
+3.12 and 3.13. Doctor and help give the same guidance. The audit reference
+explains the evidence and verdicts for each analyzer.
+
+The run phase 1 documentation records the consent decision for dead-font
+cleanup. Plugin documentation describes the optional epubcheck executable.
+The spec, module notes, roadmap, and command examples reflect the shipped
+behavior.
+
+Suite: 1283 tests.
+
 ## v1.9.4 (2026-12-11)
 
 ### Keep references intact when renaming assets and cleaning markup
