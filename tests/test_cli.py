@@ -1000,6 +1000,39 @@ class TestLimitIsLazy(unittest.TestCase):
 
 
 class TestJsonAndManualList(unittest.TestCase):
+    def test_unwritable_report_is_an_invocation_error(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            book = root / "in.epub"
+            build(book)
+            for argv, option in (
+                (["repair", str(book), "--no-validate"], "--json"),
+                (["library", td, "--no-validate"], "--json"),
+                (["library", td, "--no-validate"], "--manual-list"),
+            ):
+                with (
+                    self.subTest(argv=argv, option=option),
+                    redirect_stdout(io.StringIO()),
+                    redirect_stderr(io.StringIO()) as err,
+                ):
+                    self.assertEqual(main([*argv, option, td]), 1)
+                    errors = [
+                        s for s in err.getvalue().splitlines() if s.startswith("error:")
+                    ]
+                    self.assertEqual(len(errors), 1)
+                    self.assertIn(option, errors[0])
+
+    def test_library_all_warns_before_lossy_apply_without_backup(self):
+        with (
+            tempfile.TemporaryDirectory() as td,
+            redirect_stdout(io.StringIO()),
+            redirect_stderr(io.StringIO()) as err,
+        ):
+            self.assertEqual(
+                main(["library", td, "--apply", "--all", "--no-validate"]), 0
+            )
+        self.assertIn("WARNING: the --strip-* modes are lossy", err.getvalue())
+
     def test_json_report_and_manual_list(self):
         with tempfile.TemporaryDirectory() as td:
             root = Path(td) / "lib"
@@ -1796,6 +1829,49 @@ class TestRunPhase1(unittest.TestCase):
     --apply-lossy; the lossy-strip consent is that flag and nothing else;
     consent questions surface as decisions_needed, never as prompts."""
 
+    def test_leading_dash_directory_and_backup_round_trip(self):
+        with tempfile.TemporaryDirectory() as td, contextlib.chdir(td):
+            root = Path("-incoming")
+            root.mkdir()
+            src = root / "broken.epub"
+            _phase1_book(src, broken=True)
+            original = src.read_bytes()
+            with (
+                mock.patch("bindery.cli.epubcheck_available", return_value=True),
+                mock.patch(
+                    "bindery.cli.run_epubcheck",
+                    side_effect=[CheckResult(2, 0, 0), CheckResult(0, 0, 0)],
+                ),
+                redirect_stdout(io.StringIO()),
+                redirect_stderr(io.StringIO()),
+            ):
+                rc = main(
+                    [
+                        "run",
+                        "phase1",
+                        "--apply-lossy",
+                        "--backup=-backup",
+                        "--",
+                        "-incoming",
+                    ]
+                )
+            self.assertEqual(rc, 0)
+            (saved,) = Path("-backup").rglob(src.name)
+            self.assertEqual(saved.read_bytes(), original)
+            self.assertNotEqual(src.read_bytes(), original)
+
+    def test_unwritable_phase1_json(self):
+        with (
+            tempfile.TemporaryDirectory() as td,
+            mock.patch("bindery.cli.epubcheck_available", return_value=True),
+            mock.patch("bindery.cli.run_epubcheck", return_value=CheckResult(0, 0, 0)),
+            redirect_stdout(io.StringIO()),
+            redirect_stderr(io.StringIO()) as err,
+        ):
+            _phase1_book(Path(td) / "clean.epub", broken=False)
+            self.assertEqual(main(["run", "phase1", td, "--json", td]), 1)
+            self.assertIn("error: cannot write --json", err.getvalue())
+
     def test_readonly_run_decides_but_writes_nothing(self):
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
@@ -1985,6 +2061,21 @@ class TestRunPhase3(unittest.TestCase):
 
     def _library(self, root):
         return TestLibraryIdScoping._library(self, root)
+
+    def test_unwritable_phase3_json(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = self._library(Path(td))
+            with (
+                contextlib.chdir(root),
+                mock.patch("bindery.cli.epubcheck_available", return_value=True),
+                mock.patch(
+                    "bindery.cli.run_epubcheck", return_value=CheckResult(0, 0, 0)
+                ),
+                redirect_stdout(io.StringIO()),
+                redirect_stderr(io.StringIO()) as err,
+            ):
+                self.assertEqual(main(["run", "phase3", "--ids", "1", "--json", td]), 1)
+                self.assertIn("error: cannot write --json", err.getvalue())
 
     def test_unscoped_sweep_is_refused_with_exit_2(self):
         err = io.StringIO()

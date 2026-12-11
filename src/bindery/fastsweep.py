@@ -248,7 +248,7 @@ def collect_paths(root: Path | None, from_file: str | None) -> list[str]:
     if from_file:
         if from_file == "-":
             return [p.strip() for p in sys.stdin if p.strip()]
-        text = Path(from_file).read_text()
+        text = Path(from_file).read_text(encoding="utf-8")
         return [p.strip() for p in text.splitlines() if p.strip()]
     if root is None:
         raise FastSweepError("a directory or --from-file is required")

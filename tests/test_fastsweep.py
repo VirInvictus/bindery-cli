@@ -213,6 +213,57 @@ class TestEpubveri(unittest.TestCase):
         self.assertNotIn("PKG-018", report)
 
 
+class TestCliPaths(unittest.TestCase):
+    def test_non_utf8_file_and_launcher_are_invocation_errors(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            binary = root / "binary"
+            binary.write_bytes(b"\xff\xfe")
+            for argv in (
+                ["--from-file", str(binary)],
+                [tmp],
+            ):
+                with (
+                    self.subTest(argv=argv),
+                    patch.dict(os.environ, {"EPUBCHECK_JAR": ""}),
+                    patch("bindery.fastsweep.shutil.which", return_value=str(binary)),
+                    redirect_stderr(io.StringIO()) as err,
+                ):
+                    self.assertEqual(main(["fast-sweep", *argv]), 1)
+                    self.assertRegex(err.getvalue(), r"^error: [^\n]+\n$")
+
+    def test_out_refuses_input_epub_and_path_list(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            book = _fixture_epub(root, "book.epub")
+            listing = root / "paths.txt"
+            listing.write_text(f"{book}\n", encoding="utf-8")
+            alias = root / "alias"
+            alias.symlink_to(book)
+            for target in (book, alias, listing):
+                with (
+                    self.subTest(target=target),
+                    patch(
+                        "bindery.fastsweep.find_jar",
+                        side_effect=AssertionError("unexpected jar lookup"),
+                    ),
+                    redirect_stderr(io.StringIO()) as err,
+                ):
+                    self.assertEqual(
+                        main(
+                            [
+                                "fast-sweep",
+                                "--from-file",
+                                str(listing),
+                                "--out",
+                                str(target),
+                            ]
+                        ),
+                        1,
+                    )
+                    self.assertIn("error: --out must differ from input", err.getvalue())
+
+
 @unittest.skipUnless(_java_toolchain_available(), "java/epubcheck not installed")
 class TestRun(unittest.TestCase):
     def test_advisory_sweep_reads_only_message_ids_and_writes_sorted_sidecar(self):
