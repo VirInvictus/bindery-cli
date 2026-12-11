@@ -490,7 +490,9 @@ EPUB 2 declaration).
   the flag rides `no_worse`.
 - **`--dedupe-opf-entries`**: remove the OPF's duplicate declarations, all but the first in
   document order: a manifest `<item>` whose `href` appears twice, or a spine `<itemref>`
-  whose `idref` does. Only self-closing `<item .../>` elements are removed (the spec's only
+  whose `idref` repeats in the same spine. Different spines are processed independently;
+  the flag does not remove any spine container. Only self-closing `<item .../>` elements
+  are removed (the spec's only
   legal shape), ids and fallbacks and cover metas naming the first copy keep resolving, and
   the gate plus the spine veto guard the edges (a removed duplicate that was some
   reference's only declaration reads as a regression, not a repair). The change is invisible

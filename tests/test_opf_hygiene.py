@@ -101,6 +101,30 @@ class TestDedupeOpfEntries(unittest.TestCase):
         self.assertEqual(counts, {"spine_dupes_removed": 1})
         self.assertEqual(out.count("<itemref"), 1)
 
+    def test_separate_spines_do_not_share_duplicate_state(self):
+        opf = (
+            OPF_HEAD + "</metadata><manifest/>"
+            '<spine toc="ncx"><itemref idref="c1" linear="no"/>'
+            '<itemref idref="c1"/></spine>'
+            '<!-- <spine><itemref idref="c1"/></spine> -->'
+            '<opf:spine xmlns:opf="http://www.idpf.org/2007/opf">'
+            '<opf:itemref idref="c1"/><opf:itemref idref="c1"/></opf:spine>'
+            "</package>"
+        )
+        out, counts = dedupe_opf_entries(opf)
+        self.assertEqual(counts, {"spine_dupes_removed": 2})
+        self.assertIn('<spine toc="ncx"><itemref idref="c1" linear="no"/></spine>', out)
+        self.assertIn('<opf:itemref idref="c1"/></opf:spine>', out)
+        self.assertIn('<!-- <spine><itemref idref="c1"/></spine> -->', out)
+
+    def test_distinct_spines_with_shared_chapter_stay_untouched(self):
+        opf = (
+            OPF_HEAD + "</metadata><manifest/>"
+            '<spine toc="ncx"><itemref idref="c1"/></spine>'
+            '<spine><itemref idref="c1"/></spine></package>'
+        )
+        self.assertEqual(dedupe_opf_entries(opf), (opf, {}))
+
     def test_nonduplicate_items_untouched(self):
         opf = (
             OPF_HEAD + "</metadata><manifest>"
