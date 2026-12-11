@@ -388,15 +388,16 @@ _REPAIR_SPECS: dict[str, list[RepairSpec]] = {
         ),
         RepairSpec(
             "fix_page_map",
-            'drop the OPF page-map attribute; class="pages" on NCX pageLists',
-            'Normalize legacy page-map markup: drop the non-standard `page-map="..."` '
-            'attribute from the OPF `<spine>`, and add `class="pages"` to NCX '
-            "`<pageList>` elements that have none (epubcheck rejects both on older "
-            "HarperCollins and Anna's Archive conversions). A `<pageList>` with no "
-            'plain `id` also gets `id="bindery-pagelist"` (suffixed if that id is '
-            "taken), because epubcheck demands the id once the class is present. The "
-            "checks read the plain attributes only, so a `data-class` or `data-id` "
-            "never suppresses the insertion epubcheck's demand needs.",
+            "drop nonstandard OPF page-map; adapt NCX pageLists for EPUBCheck",
+            "Drop the nonstandard OPF spine page-map attribute. Separately, add "
+            'class="pages" to classless NCX pageList elements as an opt-in '
+            "EPUBCheck compatibility workaround, not an EPUB 2 requirement. If "
+            "the pageList also lacks a plain id, add bindery-pagelist (suffixed "
+            "on collision). Existing classes stay untouched; data-class and "
+            "data-id do not count as the plain attributes. On the pinned "
+            "pagelist-id-no-class fixture, EPUBCheck 5.4.0 accepted the change "
+            "(one error to none); epubveri 0.58.0 was clean both ways and wrote "
+            "no output. See the spec for the fixture and NCX DTD.",
             flag_field="page_map",
         ),
         RepairSpec(

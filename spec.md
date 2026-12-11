@@ -263,15 +263,18 @@ part of the default pipeline:
   tags, so a `data-value` is arbitrary data that survives and a `value=`
   spelled inside another attribute's quoted value is display text (#47's
   phantom-deletion class).
-- **`--fix-page-map`**: normalize legacy page-map markup: drop the non-standard
-  `page-map="..."` attribute from the OPF `<spine>` and add `class="pages"` to
-  classless NCX `<pageList>` elements (epubcheck rejects both; older HarperCollins /
-  Anna's Archive conversions carry them). A `<pageList>` with no plain `id`
-  also receives `id="bindery-pagelist"` (suffixed on collision), because
-  epubcheck demands the id once the class is present. A pageList that already carries a class is
-  untouched, and the satisfaction checks read the plain attributes only: a
-  `data-class` or `data-id` never suppresses the insertion epubcheck's demand
-  needs.
+- **`--fix-page-map`**: drop the nonstandard `page-map` attribute from the
+  OPF spine. Separately, add `class="pages"` to classless NCX `pageList`
+  elements as an opt-in EPUBCheck compatibility workaround. The
+  [NCX 2005-1 DTD](https://www.daisy.org/z3986/2005/ncx-2005-1.dtd) declares
+  both `class` and `id` optional. When adding the class, Bindery also adds
+  `id="bindery-pagelist"` if a plain id is absent, with a suffix on collision,
+  to satisfy EPUBCheck. Existing classes stay untouched; `data-class` and
+  `data-id` do not count as the plain attributes.
+  On the pinned [pagelist-id-no-class fixture](https://github.com/veripublica/epub-test-books/tree/137d068c9190d4b23bed6f85be31e8ec49d90829/books/epub-2.0.1/package/Section2.4.1.2/pagelist-id-no-class),
+  EPUBCheck 5.4.0 improved from one error to none and Bindery wrote the
+  repair. epubveri 0.58.0 found no issues before or after, so Bindery did
+  not write an output. The existing acceptance gate is unchanged.
 - **`--opf-scheme`** (`--fix-opf-scheme`): drop the EPUB 2 `opf:scheme`
   attribute from every `<dc:identifier>` on an EPUB 3 package (RSC-005,
   attribute not allowed here; typically `calibredb embed_metadata`'s

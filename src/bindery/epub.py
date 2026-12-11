@@ -4218,10 +4218,10 @@ def repair_epub(
     tags (<st>, <sentence>, <o>, <w>, <pagebreak>) keeping their inner text — any tag
     name an EPUB stylesheet styles as an element selector is protected for the whole
     book, so styled formatting can never be silently destroyed.
-    With `page_map`, normalize legacy page-map markup: drop the non-standard page-map
-    attribute from the OPF spine and add the required class="pages" to classless
-    <pageList> elements in the NCX (older HarperCollins / Anna's Archive conversions
-    fail epubcheck on both).
+    With `page_map`, drop the nonstandard page-map attribute from the OPF spine.
+    Separately, add class="pages" to classless NCX <pageList> elements for EPUBCheck
+    compatibility, adding a plain id if needed. NCX declares both attributes optional;
+    the validator still decides whether to accept the candidate.
     With `strip_epub3_attrs`, scrub the EPUB3-only attributes epubcheck rejects on an
     EPUB2 package (page-progression-direction, epub:type, aria-label, role,
     aria-hidden; fixed set — issue #11 extended it with the last two, the
