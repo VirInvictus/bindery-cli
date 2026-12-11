@@ -70,6 +70,18 @@ from .validate import (
 )
 
 
+def _write_json_report(destination: str, payload: object) -> bool:
+    path = Path(destination).expanduser()
+    try:
+        write_json(path, payload)
+    except OSError as exc:
+        print(
+            f"error: cannot write --json {path}: {exc.strerror or exc}", file=sys.stderr
+        )
+        return False
+    return True
+
+
 def _epubveri_for_gate(args) -> str | None:
     if getattr(args, "no_validate", False):
         return None
@@ -782,7 +794,8 @@ def run_library(args) -> int:
         args.apply
         and not wants_backup
         and (
-            args.strip_pagination
+            args.all
+            or args.strip_pagination
             or args.strip_broken_tags
             or args.strip_watermarks
             or args.strip_stub_docs
@@ -1074,9 +1087,15 @@ def run_library(args) -> int:
 
     if args.manual_list:
         manual = [o for o in records if o.status in _MANUAL_STATUSES]
-        Path(args.manual_list).expanduser().write_text(
-            "".join(f"{o.epub}\n" for o in manual)
-        )
+        path = Path(args.manual_list).expanduser()
+        try:
+            path.write_text("".join(f"{o.epub}\n" for o in manual), encoding="utf-8")
+        except OSError as exc:
+            print(
+                f"error: cannot write --manual-list {path}: {exc.strerror or exc}",
+                file=sys.stderr,
+            )
+            return 1
         print(
             f"manual list: {len(manual)} book(s) -> {args.manual_list}",
             file=sys.stderr,
@@ -1105,7 +1124,8 @@ def run_library(args) -> int:
         }
         if epubveri_binary is not None:
             payload["oracle"] = "epubveri"
-        write_json(Path(args.json).expanduser(), payload)
+        if not _write_json_report(args.json, payload):
+            return 1
 
     # 2 lets scripts and cron distinguish "ran fine but some books are in trouble"
     # from a clean sweep (0) and a usage error (1).
@@ -1200,11 +1220,11 @@ def run_repair(args) -> int:
 
     epubveri_binary = _epubveri_for_gate(args)
 
-    def emit(record: RepairRecord) -> None:
+    def emit(record: RepairRecord) -> bool:
         if epubveri_binary is not None:
             record["oracle"] = "epubveri"
-        if getattr(args, "json_path", None):
-            write_json(Path(args.json_path).expanduser(), record)
+        destination = getattr(args, "json_path", None)
+        return not destination or _write_json_report(destination, record)
 
     with tempfile.TemporaryDirectory() as td:
         work = Path(td)
@@ -1227,8 +1247,7 @@ def run_repair(args) -> int:
         base_record = repair_record(o, dst)
         if o.status == "nochange":
             print("no applicable fixes; nothing written.")
-            emit(base_record)
-            return 0
+            return 0 if emit(base_record) else 1
         if o.status == "reject":
             print(
                 f"repair REJECTED (regression): {o.before} -> {o.after}; nothing written."
@@ -1257,8 +1276,7 @@ def run_repair(args) -> int:
                 f"{verdict}: {ba}{o.summary}\n"
                 "probe: nothing written (pass an output path to write the repaired file)"
             )
-            emit(base_record)
-            return 0
+            return 0 if emit(base_record) else 1
         if o.status == "equal":
             # Issue #42: the gate measured no gain, so there is nothing to
             # write. The probe and the library sweep already write and apply
@@ -1266,14 +1284,13 @@ def run_repair(args) -> int:
             print(
                 f"equal: {ba}{o.summary}\nnothing written: the gate measured no gain."
             )
-            emit(base_record)
-            return 0
+            return 0 if emit(base_record) else 1
         # Copy the exact bytes the gate accepted. Re-repairing src here would silently
         # drop the opt-in flags (--fix-ids, --reserialize, --strip-bad-attrs) and write
         # a file that differs from the one the gate validated.
         shutil.copyfile(work / "repaired.epub", dst)
         base_record["applied"] = True
-        emit(base_record)
+        report_written = emit(base_record)
         if o.status == "partial":
             # The file is a real improvement and worth writing, but calling it
             # "repaired" would read as fixed; it still will not open.
@@ -1283,7 +1300,7 @@ def run_repair(args) -> int:
             )
         else:
             print(f"repaired: {ba}{o.summary}\nwrote {dst}")
-    return 0
+    return 0 if report_written else 1
 
 
 def _library_argv(argv: list[str]) -> argparse.Namespace:
@@ -1486,13 +1503,16 @@ def run_phase1(args) -> int:
     print(
         "\n== stage 2/2: gated repair sweep (validation, watermarks, repairability) =="
     )
-    argv = ["library", str(root), "--sweep", "--only", "all", "--all"]
+    root_arg = str(root)
+    if root_arg.startswith("-"):
+        root_arg = f"./{root_arg}"
+    argv = ["library", root_arg, "--sweep", "--only", "all", "--all"]
     if getattr(args, "oracle", None):
         argv += ["--oracle", args.oracle]
     if apply:
         argv += ["--apply"]
         if args.backup:
-            argv += ["--backup", args.backup]
+            argv += [f"--backup={args.backup}"]
     repair_payload, repair_rc = _repair_sweep(argv)
 
     rep_by_key = {
@@ -1556,7 +1576,8 @@ def run_phase1(args) -> int:
         }
         if repair_payload.get("oracle") == "epubveri":
             payload["oracle"] = "epubveri"
-        write_json(Path(args.json).expanduser(), payload)
+        if not _write_json_report(args.json, payload):
+            return 1
 
     # Exit codes per the library contract: a flagged or rejected book is
     # trouble (2), a broken invocation is (1), an all-clean run is (0).
@@ -1659,7 +1680,8 @@ def run_phase3(args) -> int:
         }
         if repair_payload.get("oracle") == "epubveri":
             payload["oracle"] = "epubveri"
-        write_json(Path(args.json).expanduser(), payload)
+        if not _write_json_report(args.json, payload):
+            return 1
 
     if repair_rc == 1:
         return 1
@@ -1781,13 +1803,15 @@ def run_fast_sweep(args) -> int:
         # and must not be shadowed by the toolchain probe on a machine
         # without epubcheck (CI's red run on 45a9549 was exactly that)
         paths = fastsweep.collect_paths(args.root, args.from_file)
-        if args.oracle_out:
+        if args.out or args.oracle_out:
             protected = {Path(path).resolve() for path in paths}
-            if args.out:
-                protected.add(args.out.resolve())
             if args.from_file and args.from_file != "-":
                 protected.add(Path(args.from_file).resolve())
-            if args.oracle_out.resolve() in protected:
+            if args.out and args.out.resolve() in protected:
+                raise fastsweep.FastSweepError("--out must differ from input paths")
+            if args.out:
+                protected.add(args.out.resolve())
+            if args.oracle_out and args.oracle_out.resolve() in protected:
                 raise fastsweep.FastSweepError(
                     "--oracle-out must differ from input and --out paths"
                 )
@@ -1824,12 +1848,14 @@ def run_fast_sweep(args) -> int:
                     "\n".join(rows) + ("\n" if rows else ""), encoding="utf-8"
                 )
         if args.out:
-            args.out.write_text("\n".join(lines) + ("\n" if lines else ""))
+            args.out.write_text(
+                "\n".join(lines) + ("\n" if lines else ""), encoding="utf-8"
+            )
     except (
         fastsweep.FastSweepError,
         subprocess.CalledProcessError,
-        FileNotFoundError,
         OSError,
+        UnicodeError,
         json.JSONDecodeError,
     ) as e:
         reason = (

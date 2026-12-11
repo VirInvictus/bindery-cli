@@ -1035,6 +1035,11 @@ exit like any other unrepaired finding (issue #62; a finding no bindery fix
 targets is reported, never reported absent). The standalone `repair` probe keeps
 its unmeasured null-count nochange, and `repair` never exits 2.
 
+`library --apply --all` carries the same lossy-strip backup warning as
+selecting a lossy strip explicitly. Either backup option silences the warning.
+A report write failure returns exit 1 with a stderr diagnostic on `repair`,
+`library`, `run phase1`, and `run phase3`.
+
 ### Native format installation (`--install-to-calibre`)
 
 With `--apply`, bindery-cli can also install the repaired EPUB as the book's format
@@ -1258,9 +1263,10 @@ A book the JVM cannot read produces no row, stays a candidate on the bindery
 side, and the stderr warning names the missing-row count. `--mode extract`
 prints `path ||| CODE,CODE` for every book with findings; `--summary`
 aggregates it per code (occurrences and distinct books). `--out PATH` writes
-the raw lines to a file alongside stdout. Exit codes: 0 swept, 1 invocation
-problem (no root, no java, no epubcheck jar, `--summary` without extract
-mode).
+the raw lines as UTF-8 alongside stdout and refuses paths that resolve to a
+swept EPUB or the `--from-file` list. The sweep exits 0 on completion.
+Invocation problems, including an unreadable input list, failed output write,
+missing toolchain, or `--summary` outside extract mode, exit 1.
 
 `--epubveri` adds an advisory comparison with a user-installed executable
 selected by `EPUBVERI_BIN` or `PATH`. Bindery probes `epubveri --version` before

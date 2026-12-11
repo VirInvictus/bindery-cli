@@ -1,5 +1,17 @@
 # bindery-cli Patch Notes
 
+## v1.9.1 (2026-12-11)
+
+### Warn before lossy library writes and handle report errors cleanly
+
+Library apply warns about lossy strips when `--all` selects them and neither
+backup option is set. Repair reports and manual lists give a clean invocation
+error when the destination cannot be written. Phase 1 accepts directories and
+backup names that begin with a dash. Fast sweep rejects unreadable lists and
+refuses to overwrite a swept EPUB or its path list.
+
+Suite: 1254 tests.
+
 ## v1.9.0 (2026-12-04)
 
 ### Observe uses the selected validator and compares findings between engines
