@@ -629,6 +629,8 @@ class TestDoctor(unittest.TestCase):
         text = out.getvalue()
         self.assertEqual(rc, 0)
         self.assertIn("stack-free core", text)
+        self.assertIn("directory library sweeps are available", text)
+        self.assertIn("library --id", text)
 
 
 class TestConfiguredOracle(unittest.TestCase):
@@ -2008,17 +2010,19 @@ class TestWatermarkRefusalDecision(unittest.TestCase):
         }
 
     def test_lossy_marker_book_reads_apply_lossy(self):
-        book = self._refusal_book()
-        book["repair"] = {
-            "status": "accept",
-            "summary": "stub_docs_dropped:3",
-            "fixes": {"stub_docs_dropped": 3},
-            "ncx_uid_synced": False,
-            "watermark_refusals": 0,
-        }
-        decisions = _phase1_decisions([book], apply=False)
-        (d,) = [d for d in decisions if d["decision"] == "apply_lossy"]
-        self.assertIn("stranded.epub", " ".join(d["books"]))
+        for marker in ("stub_docs_dropped", "dead_font_faces_stripped"):
+            with self.subTest(marker=marker):
+                book = self._refusal_book()
+                book["repair"] = {
+                    "status": "accept",
+                    "summary": f"{marker}:3",
+                    "fixes": {marker: 3},
+                    "ncx_uid_synced": False,
+                    "watermark_refusals": 0,
+                }
+                decisions = _phase1_decisions([book], apply=False)
+                (d,) = [d for d in decisions if d["decision"] == "apply_lossy"]
+                self.assertIn("stranded.epub", " ".join(d["books"]))
 
     def test_polish_only_book_reads_plain_apply(self):
         book = self._refusal_book()

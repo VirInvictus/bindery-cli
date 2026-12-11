@@ -20,8 +20,10 @@ runs `python -m oceanstrip` is dead.
   (shared TUI rendering, `>=2.6.0`) and `cquarry` (read-only Calibre `metadata.db`
   access, `>=1.31.0`). The last two carry `; python_version >= '3.14'` markers because
   every release they publish requires 3.14. The package floor is 3.12: a 3.12/3.13
-  install runs the stack-free repair core, and the audit, library, and run surfaces
-  degrade through `cli.py`'s dispatch guard instead of failing resolution. `html5lib`
+  install supports repair, directory sweeps, observe, fast-sweep, doctor, and
+  config. Audit, phase1, phase3, Calibre ID resolution via `library --id`, and
+  native format installation use the full stack. `cli.py` reports missing stack
+  modules through its dispatch guard. `html5lib`
   is the one approved heavy-parsing exception, imported lazily and used only by
   `--reserialize`. Tests use `unittest`. epubcheck is an external CLI expected on
   `PATH`. `--install-to-calibre` needs no external binary; it goes through cquarry's
@@ -102,7 +104,7 @@ written last, after the final count is known.
 - A plain `uv sync` strips the `reserialize` extra. Use `uv sync --extra
   reserialize`.
 - `uv.lock`'s root version lags a bump until the next `uv run` or `uv lock`.
-- A bare `git checkout -- <file>` in a tool call discards every uncommitted edit to
+- Restoring a path from Git discards every uncommitted edit to
   that file, including your own from earlier in the session. Commit or stash work
   in progress before any command that resets a path.
 
@@ -177,6 +179,11 @@ implement.
 | `src/bindery/upgrade.py` | The 2.0-C readiness ports (the guide-to-landmark map, the root `xml:lang` to `lang` sync); pure functions, no flag consumes them yet |
 | `src/bindery/validate.py` | Validator wrappers, `gate`, `no_worse`, `oracle_timeout_for`, the epubcheck daemon |
 | `src/bindery/_config.py` | The saved per-user repair oracle |
+| `src/bindery/_archive.py` | Archive access and bounded source text caching |
+| `src/bindery/_checks.py` | Validator counts and the shared acceptance comparison |
+| `src/bindery/_oracle_launcher.py` | Resolve the validator launcher and Java paths |
+| `src/bindery/_reports.py` | Repair outcomes and structured records |
+| `src/bindery/_ui.py` | Terminal palette, theme selection, and progress import |
 | `src/bindery/library.py` | The Calibre walk, `atomic_replace`, `make_backup`, `CalibreIdResolver`, `install_format` |
 | `src/bindery/audit.py` | The read-only audit runners, book loading, and the `_LazyUI` console proxy |
 | `src/bindery/_audit_analyzers.py`, `src/bindery/_audit_report.py` | Accessibility and archive checks, verdict formatting, and structured audit reports |

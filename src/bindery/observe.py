@@ -12,8 +12,8 @@ stray files there are a session regression).
 
 The census harness embeds its Java like validate.py's FastDaemon does (JEP
 330 single-file launcher, no javac, compiled in memory at start): the wheel
-ships the package, not scripts/, and scripts/fast_sweep.py is a benchmarking
-tool outside the repair contract. Counting matches the subprocess oracle by construction,
+ships the harness alongside the separate fast-sweep command.
+Counting matches the subprocess oracle by construction,
 never by imitation: the live report getters count message occurrences while
 the JSON document generate() serializes (what epubcheck --json emits and what
 the gate is calibrated on) counts aggregated messages, so the harness scans
@@ -48,9 +48,8 @@ SCHEMA_V1 = "bindery-observe-v1"
 
 # The per-book output line: counts, then the error-code profile, then the
 # canonical path. The sentinel counts (-1,-1,-1) mark a book the JVM could
-# not read: a census must never lose a book the way the scripts/ audit and
-# extract modes' silence would (their omission is why fast_sweep.py prints a
-# missing-rows warning; the observe harness closes that gap instead).
+# not read. The sentinel keeps the book visible in the census artifact.
+# fast-sweep reports the count of missing rows separately.
 OBSERVE_SENTINEL = "-1,-1,-1"
 
 _OBSERVE_JAVA = (
@@ -183,9 +182,6 @@ public class ObserveSweep {
 }
 """
 )
-
-# Same shape fast_sweep.py uses: the epubcheck launcher is a shell script
-# whose java line names the real jar.
 
 
 @dataclass(frozen=True)

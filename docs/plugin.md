@@ -5,12 +5,9 @@ repairs EPUBs as they are imported. It is attached to the GitHub release beside
 the PyPI wheel; install it through Calibre's Preferences, Plugins, "Load plugin
 from file".
 
-The plugin runs the CLI's default pass only: the five well-formedness fixes, the
-NCX pipeline, and the mimetype fix. The structural repairs and the lossy strips
-stay on the command line, because their acceptance is the epubcheck gate and
-epubcheck cannot run inside Calibre. So no opt-in repair ever runs in the
-plugin. The default pass is the semantics-preserving set, and it is safe
-without the gate.
+The plugin applies the CLI's default repairs on import, including the five
+well-formedness fixes, NCX cleanup, and the mimetype fix. Use the CLI for the
+structural repairs and lossy strips.
 
 Compatibility: the plugin declares a minimum Calibre of **7.0**, and
 `supported_platforms` is Linux. Both floors state what is verified. Released
@@ -44,7 +41,7 @@ Configuration is the plugin's customization string, parsed as JSON:
 The log rotates at `max_log_mb` (default 2MB, one `.old` generation kept;
 `0` disables rotation), so years of imports cannot grow it without bound.
 
-`epubcheck_path` opts into the experimental on-PATH validation mode: the
-repaired copy is re-measured with your epubcheck binary and refused unless it
-is no worse than the original. It defaults to off; the default pass is safe
-without a gate, and the mode costs two epubcheck runs per imported book.
+Set `epubcheck_path` to an explicit executable path or a command name on
+`PATH` to enable experimental validation. The plugin runs epubcheck on the
+original and repaired copies and refuses a measured regression. Validation
+defaults to off and adds two epubcheck runs per repaired import.

@@ -40,7 +40,9 @@ metadata and structural validators cannot see. The analyzer inventory:
   shell        a manifest that names mostly files the archive never carried:
                the book is a shell of a series-wide manifest and needs a
                re-source, never a repair (advisory)
-  all          run everything in a SINGLE decompression pass per book
+  imagescan    image-page books and fixed layouts, including scan resolution
+  a11y         advisory accessibility checks in directory and single-book runs
+  all          run the available analyzers in one archive read per book
 
 The body-text analyzers began as standalone scripts (audit_epub_content.py /
 audit_epub_pagenumbers.py / audit_epub_emptytext.py), merged here because they

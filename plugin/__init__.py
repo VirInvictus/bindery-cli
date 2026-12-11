@@ -1,11 +1,9 @@
 """Bindery Repair: repair EPUBs on import with bindery-cli's gate-safe pass.
 
 A Calibre FileTypePlugin running bindery-cli's always-on core pass (the five
-well-formedness transforms plus the NCX pipeline) on *.epub files as they are
-imported. The structural repairs and the lossy strips stay CLI-only: their
-acceptance IS the epubcheck gate, which cannot run inside Calibre (no jar, no
-JVM, and seconds-per-book latency), so their flags are never enabled here and
-nothing runs ungated, ever.
+well-formedness transforms, the NCX pipeline, and the mimetype fix) on EPUB
+files as they are imported. The structural repairs and lossy strips are
+available through the CLI. Plugin validation is optional.
 
 The on_import contract: run(path) returns the path to a repaired copy built
 with the plugin's own temporary_file(), and Calibre imports that instead. The
@@ -24,9 +22,9 @@ Configuration is the plain site_customization string, parsed as JSON::
 log_path defaults to <calibre config dir>/bindery_repair.log. The size cap
 refuses absurd files rather than stalling an import; 150MB is the recorded
 default. The log itself rotates at max_log_mb (default 2, one .old
-generation; 0 disables rotation). epubcheck_path opts into the experimental
-on-PATH validation mode:
-the repaired copy is re-measured with the epubcheck binary and refused unless
+generation; 0 disables rotation). epubcheck_path accepts an executable path
+or a command name on PATH for experimental validation. The repaired copy is
+re-measured with that epubcheck executable and refused unless
 it is no worse than the original (the CLI's no_worse bar). It defaults to
 off, keeping the import fast; the default pass is safe without a gate.
 
@@ -225,7 +223,7 @@ class BinderyRepair(FileTypePlugin):
             return {}
         return cfg if isinstance(cfg, dict) else {}
 
-    # ---- experimental epubcheck-on-PATH validation (default off)
+    # ---- experimental external epubcheck validation (default off)
 
     def _epubcheck_no_worse(self, src: Path, dst: Path, epubcheck: str) -> bool | None:
         """Measure both files with the epubcheck binary; True when the repair
@@ -258,6 +256,6 @@ class BinderyRepair(FileTypePlugin):
             '"max_size_mb": 150, "max_log_mb": 2, "epubcheck_path": null}. '
             "max_log_mb is the log rotation cap in MB (default 2, one .old "
             "generation kept, 0 disables). epubcheck_path enables the "
-            "experimental post-repair validation with the epubcheck binary "
+            "experimental validation with an epubcheck executable path or PATH command "
             "(slow; off by default)."
         )

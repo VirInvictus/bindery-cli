@@ -1387,25 +1387,26 @@ def run_doctor(args) -> int:
     py = sys.version.split()[0]
     print(f"python:      {py} (floor 3.12)  [{sys.executable}]")
 
-    stack = []
-    for mod in ("vir_tui", "cquarry"):
-        if importlib.util.find_spec(mod) is not None:
-            stack.append(mod)
-    if len(stack) == 2:
-        print("stack:       full (vir_tui + cquarry importable; every verb runs)")
+    missing = [
+        module
+        for module in ("vir_tui", "cquarry")
+        if importlib.util.find_spec(module) is None
+    ]
+    if not missing:
+        print("stack:       full (vir_tui + cquarry importable)")
     elif py.startswith(("3.12", "3.13")):
+        print("stack:       stack-free core (vir_tui and cquarry install on 3.14+)")
         print(
-            "stack:       stack-free core (vir_tui/cquarry absent; they install "
-            "on 3.14+ only): repair works in full, audit/library/run print a note "
-            "instead of running"
+            "             repair, observe, fast-sweep, config, and directory library sweeps are available"
+        )
+        print(
+            "             audit, run phase1/phase3, library --id, and native Calibre install need the full stack"
         )
     else:
         problems.append(
-            "vir_tui/cquarry are not importable on this interpreter; audit, "
-            "library, and run cannot work. Install on Python 3.14+ for the "
-            "full stack."
+            f"Missing {', '.join(missing)}. Install Bindery with its full Python 3.14+ dependencies."
         )
-        print("stack:       MISSING (audit/library/run cannot run; see note)")
+        print("stack:       MISSING (see note)")
     print()
 
     if epubcheck_available():
@@ -1461,7 +1462,7 @@ def run_doctor(args) -> int:
 
     root = resolve_library_root()
     if root is not None:
-        print(f"library:     {root} (metadata.db found; audit/library/run work here)")
+        print(f"library:     {root} (metadata.db found)")
     else:
         print(
             "library:     no metadata.db in this directory (run audit/library "
@@ -1474,7 +1475,7 @@ def run_doctor(args) -> int:
             print(f"problem: {p}")
         print(f"\n{len(problems)} problem(s) found; everything else works.")
     else:
-        print("no problems found: the full repair toolchain is usable.")
+        print("no problems found for this installation.")
     return 0
 
 
@@ -1900,10 +1901,9 @@ def build_parser() -> argparse.ArgumentParser:
         "--theme",
         metavar="PRESET",
         choices=list(_ui_available_themes()),
-        help="vir-tui theme preset for the styled surfaces (the audit console, "
-        "progress labels); VIR_TUI_THEME selects the same way when this flag "
-        "is absent. Only 'default' is accepted below Python 3.14, where the "
-        "stack is absent, and pinning it changes nothing there.",
+        help="vir-tui theme preset for the audit console. VIR_TUI_THEME is "
+        "the default when this flag is absent. A non-empty NO_COLOR disables "
+        "color. Python 3.12 and 3.13 accept the 'default' preset.",
     )
     ap.add_argument(
         "--help-json",
@@ -2084,8 +2084,8 @@ def build_parser() -> argparse.ArgumentParser:
         "metadata.db and demands a closed Calibre (refused, exit 1, while "
         "it runs).",
         epilog="examples:\n"
-        "  bindery library ~/docs/Calibre\\ Library --sweep\n"
-        "  bindery library ~/docs/Calibre\\ Library --id 1234 --apply "
+        "  bindery library ~/MyLibrary --sweep\n"
+        "  bindery library ~/MyLibrary --id 1234 --apply "
         "--backup /tmp/bindery-backups --install-to-calibre\n",
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
@@ -2195,8 +2195,8 @@ def build_parser() -> argparse.ArgumentParser:
         "EPUBs, toolchain missing, output inside the scanned root, --against "
         "schema mismatch), 2 the census harness failed mid-run.",
         epilog="examples:\n"
-        "  bindery observe ~/docs/Calibre\\ Library --output ~/observe/base.observe\n"
-        "  bindery observe ~/docs/Calibre\\ Library --output next.observe "
+        "  bindery observe ~/MyLibrary --output base.observe\n"
+        "  bindery observe ~/MyLibrary --output next.observe "
         "--against base.observe\n",
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
@@ -2335,10 +2335,10 @@ def build_parser() -> argparse.ArgumentParser:
         "still exits 0; the books stay candidates), 1 invocation problem "
         "(no root, no java, no epubcheck jar, --summary without extract)",
         epilog="examples:\n"
-        '  bindery fast-sweep "$HOME/docs/Calibre Library" --mode audit '
+        "  bindery fast-sweep ~/MyLibrary --mode audit "
         "--out census.csv\n"
-        "  bindery library --sweep --audit census.csv   # consume it\n"
-        "  bindery fast-sweep testing_facility --mode extract --summary\n"
+        "  bindery library ~/MyLibrary --audit census.csv --only fatals   # consume it\n"
+        "  bindery fast-sweep ~/epubs --mode extract --summary\n"
         "  find . -name '*.epub' | bindery fast-sweep --from-file - "
         "--mode extract\n",
         formatter_class=argparse.RawDescriptionHelpFormatter,
@@ -2410,9 +2410,8 @@ def main(argv: list[str] | None = None) -> int:
     except ModuleNotFoundError as e:
         # The VirInvictus stack (vir-tui, cquarry) is marker-gated to Python
         # 3.14+ since the v0.40.0 floor drop: a 3.12/3.13 install runs the
-        # single-book repair core, and the audit/library surfaces say what
-        # they need instead of dying with a traceback. Anything else missing
-        # is a real bug and still raises.
+        # repair core and filesystem-only sweeps. Commands that use either
+        # missing module report the requirement here.
         if e.name not in ("vir_tui", "cquarry"):
             raise
         print(

@@ -6,6 +6,51 @@ issues, producing reports that feed a repair sweep or a manual re-source. This
 page carries the analyzer detail; the command examples live in the
 [README's Auditing section](../README.md#auditing).
 
+## Language and script (`content`)
+
+The language check samples the spine, including the last document. It reports
+REVIEW for at least 150 detected non-Latin letters over 2% of the sample, a
+foreign Latin-script stop-word signal, or a known injection signature. The
+stop-word test needs at least 400 words, a score over 6%, and a score more
+than 1.3 times the English score. Check the intended edition before replacing
+a wrong-language file. Inspect a matching injection signature in context.
+
+## Printed page numbers (`pagenumbers`)
+
+The scan looks for standalone numbers next to prose and skips nav documents
+and list-heavy contents pages. Five hits spanning at least 10% of the text
+yield REVIEW. The report includes examples and the longest ascending run.
+Check the examples before using `repair --strip-pagination` or replacing the
+conversion.
+
+## Empty, partial, and thin text (`emptytext`)
+
+The scan counts visible spine text. Books at or below `--min-chars` (2,000 by
+default) are EMPTY. Above that floor, a known placeholder signature or the
+same 12–600-character body in at least three documents and 30% of the spine
+yields PARTIAL. Otherwise, below `--thin-chars` (20,000 by default), the book
+is THIN. EMPTY and PARTIAL flag the book. THIN is advisory and can be normal
+for short or image-led books. Check an EMPTY or PARTIAL export for missing
+chapters before seeking a complete copy.
+
+## OCR damage (`ocr`)
+
+The scan looks for mid-sentence paragraph breaks inside an individual spine
+document. REVIEW requires at least 50 paragraphs, at least ten splits, a
+split rate of at least 1%, and at least a quarter of the splits on function
+words. In-word punctuation, doubled opening quotes, and glued proper nouns
+appear as supporting evidence. Use the quoted examples to decide whether the
+book needs OCR cleanup or a better source.
+
+## Oversized documents (`monolithic`)
+
+A single spine document at or above `--max-doc-chars` (300,000 by default)
+yields FLAG. The report names the largest document. Check it on the intended
+reader, then split the document or find an edition with smaller chapters.
+
+These five analyzers can contribute flagged books to `--tag`. Consult the
+tagging section for the supported audit modes.
+
 ## Completeness spot-check
 
 The `completeness` audit answers the pre-import question "does this book reach its end?" It reports, per book: the prose-document count against the spine (docs with 400+ visible characters), the opening and closing text of the first/middle/last prose doc, a trailing-ToC classification of the final spine doc (a link-dense chapter list after the real back matter), and the fraction of unreadable docs. A trailing ToC is reported as an advisory, never a failure: the closing excerpt always comes from the real back matter, so a human can confirm the book ends where the author ended it.
@@ -47,6 +92,20 @@ bindery audit shell ~/MyLibrary
 Like completeness and contamination, `shell` is advisory by contract: SHELL books
 are listed as "reported, not flagged" and never move the exit code.
 
+## Cover wiring and table of contents drift
+
+`cover` reports EPUB 2 cover metadata, the EPUB 3 `cover-image` declaration,
+and whether their paths resolve relative to the package document.
+`tocdrift` compares the NCX and EPUB 3 table of contents at matching targets,
+reporting missing targets and different labels. Both are advisory.
+
+## Accessibility (`a11y`)
+
+`audit all PATH` and `audit all --id ID` include an advisory report on images
+missing alternative text, documents missing a root language, missing
+accessibility metadata, and empty or root-absolute link targets. Decorative
+and hidden images are excluded from the alternative-text count.
+
 ## Machine-readable reports
 
 `--json FILE` writes the run's verdicts in the same shape `library --json` uses: one record per book with a `status` (`clean`/`problem`/`error`) and per-analyzer verdicts (`problem`, `status`, `details`), plus the always-on archive/spine verdicts (OK when they were silent). This is the record shape that consumers of `bindery run phase1` read.
@@ -71,12 +130,12 @@ Every audit fully reads each archive entry (CRC + decompression), so a damaged d
 
 ## Tagging flagged books (opt-in; the write is refused while Calibre runs)
 
-By default an audit writes nothing. With `--tag TAG` (library mode only), every book the audit
+By default an audit writes nothing. With `--tag TAG` (whole-library and `--id` modes), every book the audit
 flags is tagged in `metadata.db` through cquarry's trigger-safe write module, useful for piping
 flagged books back into Calibre views:
 
 ```sh
-cd ~/docs/Calibre\ Library && bindery audit content --tag "Audit Flagged"
+cd ~/MyLibrary && bindery audit content --tag "Audit Flagged"
 ```
 
 The audit itself stays read-only; only the final tagging pass writes, it skips books that already
@@ -98,8 +157,8 @@ declared fixed layout stays advisory (`FIXED-LAYOUT`), with the median
 page-image width parsed from image headers (PNG IHDR, GIF screen descriptor,
 JPEG SOF, WebP VP8X/VP8/VP8L; header-only, bounded reads, no full decodes)
 as the quality line; a median width under 800px flags as a low-resolution
-FIXED-LAYOUT book -- its own class in the library report's imagescan
-section, with a check-the-scan-quality remedy, never the page-scan banner.
+FIXED-LAYOUT book. The library report lists this class separately and asks
+for a scan-quality check.
 Only `IMAGE-PAGE BOOK` books take the audit tag: the low-resolution
 fixed-layout class is a quality signal, the same shape as a THIN emptytext
 advisory. Thresholds live beside the analyzer

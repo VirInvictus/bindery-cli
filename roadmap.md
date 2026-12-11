@@ -35,13 +35,9 @@ The plugin vendors the core and never gates (the epubcheck latency ruling).
 | 1.2 | v1.2.0-v1.2.10 | `--strip-dead-font-faces`; the half-spine veto; the epubcheck 5.4 census fix; the cover analyzer's OPF-relative resolution; the pagination strip's prose-flow and internal-numbering guards; prune cascades that no longer manufacture rejected errors; the docs pass (one generated flag reference); the backup ring's copy-first trim, the equal no-write, the observe harness contract |
 | The issue sweep | v1.2.11-v1.2.14 | the six-issue correctness campaign: audit battery, known-limitation transforms, foreign content, rename composition |
 | 1.3 | v1.3.0 | the intake-pipeline batch: the `imagescan` page-scan analyzer, honest phase1 apply decisions (apply vs apply_lossy), and the `--fix-opf-scheme` EPUB 3 identifier repair |
-| The 2026-12-01 issue sweep | v1.3.1-v1.6.0 | seventeen issues triaged in seven batches: the audit loader's extensionless-spine and extensionless-cache fixes, the rename rewrite's ampersand escaping, the fast-sweep fold (`bindery fast-sweep`), the one-styling-surface `_ui` adapter with `--theme`, the watermark single-scan, the OPF-hygiene four, the media reference graph, the advisory `a11y` analyzer, `--diff`, and the 2.0-C readiness ports (`bindery.upgrade`) |
+| The 2026-12-01 issue sweep | v1.3.1-v1.6.1 | seventeen issues triaged in seven batches: the audit loader's extensionless-spine and extensionless-cache fixes, the rename rewrite's ampersand escaping, the fast-sweep fold (`bindery fast-sweep`), the one-styling-surface `_ui` adapter with `--theme`, the watermark single-scan, the OPF-hygiene four, the media reference graph, the advisory `a11y` analyzer, `--diff`, the 2.0-C readiness ports (`bindery.upgrade`), placeholder-title handling, and image extension repair |
 | Core architecture program | v1.7.1-v1.7.5 | Shared report and fixture builders, plugin validation, the `RepairSpec` registry, CLI and audit module boundaries, bounded source archive caching, and ordered repair stages that reuse the prepared content |
-
-No open defects: the four documented known limitations (#39 to #42) were all
-fixed by the 2026-11-30 issue sweep (v1.2.10 and v1.2.12), and their
-known-limitation wording left the flag reference, spec, and README with the
-fixes.
+| Validator selection and comparison | v1.7.0, v1.8.0–v1.9.0 | Fast-sweep comparison, optional epubveri repair validation, and observe comparisons between validators. Completed 2026-12-04. |
 
 ## Open work
 

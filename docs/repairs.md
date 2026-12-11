@@ -343,7 +343,8 @@ The drop is rendering-neutral: the font never loaded, so the fallback is what
 the file already does. One live `url()` keeps the whole block, and so does
 anything that cannot be read exactly: a scheme, query, fragment, raw-space, or
 `local()`-only reference, or a block with nested braces. Comments are never
-rewritten, XML and plain CSS alike. Runs on `.css` entries.
+rewritten, XML and plain CSS alike. Runs on `.css` entries. A phase 1 preview
+that removes dead font declarations records the `apply_lossy` consent decision.
 
 ### `--prune-dead-spine`
 
@@ -693,7 +694,7 @@ to epubcheck, so repairs it fires alone are accepted under the no-worse bar.
 
 ### `--fix-comment-double-hyphen`
 
-replace -- inside XML comments with an en-dash (RSC-016).
+replace double hyphens inside XML comments with an en dash (RSC-016).
 
 Replace `--` sequences inside XML comments with en-dashes. `--` is illegal
 inside an XML comment (a fatal RSC-016: the book opens in lenient readers but

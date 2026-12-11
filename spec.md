@@ -101,11 +101,21 @@ OPF or content documents references them), so the rename needs no cross-file
 bookkeeping.
 
 The OPF is located via `META-INF/container.xml` (falling back to the first `.opf`
-in the archive). The default pass leaves it untouched, to keep Calibre's embedded
-metadata pristine; the opt-in `--fix-ids`, `--strip-epub3-attrs`, `--fix-page-map`,
-`--prune-missing-resources`, `--declare-missing-items`, and `--encode-url-spaces`
-each edit it when requested, and the human-facing `dc:` metadata is never altered by
-any of them.
+in the archive). The default pass leaves it untouched. These flags can write
+the package document when their repair conditions are met:
+
+- Package and metadata wiring: `--fix-package-version`, `--fix-unbound-prefix`,
+  `--fix-unique-identifier`, `--fix-opf-scheme`, `--strip-empty-identifiers`,
+  `--fix-cover`, and `--fix-comment-double-hyphen`.
+- Manifest and spine: `--fix-ids`, `--fix-page-map`, `--fix-ncx-ref`,
+  `--dedupe-opf-entries`, `--fix-spine-mimes`, `--fix-media-types`,
+  `--fix-item-properties`, `--declare-missing-items`,
+  `--prune-missing-resources`, `--prune-dead-spine`, and `--strip-stub-docs`.
+- Package attributes and cross-references: `--strip-epub3-attrs`,
+  `--prune-invalid-guide-refs`, `--strip-broken-anchors`, `--encode-url-spaces`,
+  `--encode-ref-brackets`, and `--encode-ref-delims`.
+
+These repairs preserve the human-readable Dublin Core values.
 
 ### Opt-in: escape unknown entities (`--escape-unknown-entities`)
 
@@ -189,7 +199,7 @@ are not already well-formed, and only on request. A document without an
 refused. Inline foreign content (SVG, MathML) reserializes with its real
 namespace declarations: the recorded xmlns attributes in the reserved
 namespace are dropped, the standard prefixes are kept readable, and the
-result is verified to parse before the repair is claimed -- a rebuild that
+result must parse before Bindery reports it as a repair. A rebuild that
 fails its own parse is refused, never written. It is deliberately inert on documents that parse but carry
 content-model errors: the only mechanizable repair there changes layout (see
 Out of scope). This is the lone html5lib dependency, imported lazily, so
@@ -663,8 +673,8 @@ EPUB 2 declaration).
   spaces are this flag's class. The fragment and query portions are left
   untouched (brackets there are not path-segment findings), entry names are
   never renamed, unresolvable and external references stay as written, and
-  the walk covers content documents, the OPF, the NCX, and stylesheet `url()`
-  tokens.
+  the walk covers content documents, standalone SVG, the OPF, the NCX,
+  stylesheet `url()` tokens, and bare-string CSS `import` references.
 - **`--encode-ref-delims`**: percent-encode a literal `#` or `?` inside a
   filename reference whose raw delimiter defeats the reference's own
   resolution (in `href="Book_#01.htm"` the reference parses as file
@@ -683,9 +693,10 @@ EPUB 2 declaration).
   e.g. `&#38;` into a malformed `&%2338;`), and a value whose path portion
   is empty (`#intro` is an in-document anchor, never filename damage).
   Entry names stay raw-spelled; a genuinely missing file stays as written.
-  The walk covers content documents, the OPF, the NCX, and stylesheet
-  `url()` tokens, anchored on the same start-tag/PI matcher outside
-  comments and CDATA; the stylesheet decode carries the same non-UTF-8
+  The walk covers content documents, standalone SVG, the OPF, the NCX,
+  stylesheet `url()` tokens, and bare-string CSS `import` references.
+  Markup uses the same start-tag/PI matcher outside comments and CDATA.
+  The stylesheet decode carries the same non-UTF-8
   guard as the markup branches (a non-UTF-8 stylesheet is copied
   byte-for-byte and reported `non_utf8_docs_skipped`; the reference encodes
   alone select that branch too). The flag rides the delimiter bar (see The
@@ -1095,10 +1106,16 @@ Two doors write through `metadata.db` and are lock-class: REFUSED with exit 1 wh
 - `audit --tag`
 - `library --apply --install-to-calibre` (`run phase3` reaches it transitively)
 
+## Terminal styling
+
+`bindery --theme PRESET COMMAND` selects the vir-tui audit console preset.
+`VIR_TUI_THEME` supplies the preset when the flag is absent. Color is disabled
+by a non-empty `NO_COLOR` or a non-terminal standard output. Python 3.12–3.13
+accept the `default` preset.
+
 ## Audit subcommand (read-only)
 
-`bindery audit {content,pagenumbers,emptytext,ocr,monolithic,completeness,cover,tocdrift,contamination,shell,imagescan,a11y,all} [PATH] [--max-doc-chars N]
-[--tag TAG] [--id IDs]` (`audit.py`) inspects
+`bindery audit {content,pagenumbers,emptytext,ocr,monolithic,completeness,cover,tocdrift,contamination,shell,imagescan,all} [PATH] [--min-chars N] [--thin-chars N] [--max-doc-chars N] [--tag TAG] [--id IDs] [--json FILE]` (`audit.py`) inspects
 EPUB body text for flaws epubcheck cannot see: non-English script blocks, baked-in page-number
 layers (sliding-window density heuristics), empty or thin books, systemic OCR damage, and
 single oversized content documents (one spine doc at or above 300k characters: readers refuse
@@ -1111,14 +1128,6 @@ present documents form a consecutive chapter span) or `fragment` (the span itsel
 The archive verdict drives the archive section, the exit code, and `--tag` in
 every mode: a DRM-encrypted book or a book with broken obfuscated fonts fails a
 library audit exactly as a CRC-damaged one does.
-
-The console's ANSI comes from one styling surface (`bindery._ui`, issue #66):
-every escape code bindery emits originates there, `NO_COLOR` (any non-empty
-value) disables it everywhere, and a stdout that is not a TTY never gets codes.
-The `--theme` flag (tool-level) pins vir-tui's theme preset -- `hacker` included,
-`VIR_TUI_THEME` selecting the same way when the flag is absent -- for the styled
-surfaces. Below Python 3.14, where the stack is absent, only `default` is a
-valid choice and pinning it changes nothing.
 
 The archive verdict distinguishes font obfuscation from DRM: entries
 `encryption.xml` declares under a font-obfuscation algorithm (the IDPF `2008/embedding`
@@ -1156,7 +1165,7 @@ recoverable): at 50% or more the book reads SHELL, re-source never repair; a boo
 whose "missing" is all recoverable reads ADVISORY naming `--encode-ref-delims`.
 Advisory by contract.
 
-The `a11y` analyzer is advisory by the same contract (issue #70 item 5, the
+Directory and single-book `audit all` runs include the advisory `a11y` analyzer (issue #70 item 5, the
 Calibre polish check's accessibility slice, narrowed to what a text scan can
 honestly answer): it counts images missing `alt` (decorative roles and
 aria-hidden excluded), names documents whose root carries no `lang`/`xml:lang`,
@@ -1166,32 +1175,22 @@ the OPF, and counts the link-hygiene shapes a string check can name (empty
 an exit code; the numbers are judgment material for a human, not a repair
 queue.
 
-The contamination analyzer is advisory by the same contract:
-fan-bundle cosmetics are the judge-and-import class, so it never flags a book and
-never moves an exit code. Three sweeps run over the archive's content documents
-(the spine plus the non-spine html the loader retains on `Book.extra_docs`,
-archive order, 64 MiB retention cap). The loader counts a document as content
-by its manifest media-type (`application/xhtml+xml` or `text/html`, compared
-case-insensitively) as well as by suffix, so a spine or manifest doc whose
-archive name carries no extension is prose, not an unknown binary; the
-body-text analyzers read it and `emptytext` never calls an extensionless
-prose spine EMPTY: *foreign titles* name a title or series that
-matches none of the package's own metadata (dc:title, creator, publisher, series),
-flagged either by a volume/book marker with named words in front of it or by a
-head `<title>` repeated across the book. The exact normalized `Unknown` head title is a
-Calibre placeholder and is ignored. A part label whose marker leads, "BOOK
-ONE: ...", never flags. The comparison also runs on the volume-marker-stripped
-form so a book's own running headers stay clean. *Ad signatures* (jnovels,
-kokoro connect, zerobooks, a generic light-novel download plug) are searched in
-visible body text, with a signature that matches the book's own metadata
-skipped outright (a legitimate Kokoro Connect volume names its own series on
-every doc); *review paste* (helpful counts, review-helpful prompts,
-"out of 5 stars", verified purchase, with reviewer bylines and star rows as
-corroborating-only weak fingerprints) is scoped to the first five content docs.
-The archive-wide corpus exists because fan-bundle junk is package furniture a
-broken manifest can leave entirely off the spine. On a shell book (no package
-metadata) the analyzer reports nothing: there is no "own" to judge foreignness
-against.
+The contamination analyzer runs three advisory scans over spine and non-spine
+content documents, including extensionless entries declared as XHTML or HTML.
+The loader retains non-spine content in archive order up to 64 MiB.
+
+- **Foreign titles.** A repeated head `<title>` or a volume or book marker
+  with a title in front of it can identify a different work. The matcher
+  compares against the package title, creator, publisher, and series, including
+  a form with the volume marker removed. The Calibre placeholder `Unknown`
+  and part labels beginning with a marker are skipped.
+- **Ad signatures.** Recognized fan-bundle download plugs are matched against
+  visible body text. A signature that agrees with the package metadata is skipped.
+- **Review paste.** The first five content documents are checked for review-site
+  text, such as helpful counts, star ratings, and verified-purchase notices.
+  Bylines and star rows serve as corroboration.
+
+The contamination report is for human review. It never flags a book.
 
 The completeness analyzer is the phase-1 spot-check and is advisory by contract: it never
 flags a book and never moves the exit code. Per book it reports the spine doc count, the
@@ -1280,8 +1279,8 @@ never swept; `--from-file` names the paths directly instead (a file, or `-` for
 stdin). The harness embeds its Java like the census and the FastDaemon do (JEP 330,
 no javac, in-memory compile from a tempdir cleaned in a finally), needs only `java`
 on PATH plus the epubcheck jar (the `epubcheck` launcher, `EPUBCHECK_JAR`, or
-`--jar`), and counts the aggregated checker JSON -- the scale the repair gate
-measures -- never raw occurrences.
+`--jar`). Audit counts come from the aggregated checker JSON used by the repair
+gate.
 
 `--mode audit` (the default) prints the `fatals,errors,warnings,path` CSV
 `bindery library --audit CSV` consumes, header line included, so the census
@@ -1318,21 +1317,22 @@ of the configured repair oracle.
 
 ## Run verbs (acquisition slices)
 
-`bindery run phase1 DIR [--json FILE] [--apply-lossy] [--backup DIR] [--non-interactive]`. The dry run's decisions carry one of two apply labels: `apply_lossy` when a queued repair fires a lossy strip (the consent flag exists for exactly those books), and `apply` when none did, advising `bindery library <library> --sweep --only all --all --apply`, the command that applies exactly what the run previewed (issue #44: a polish-only book never needed the lossy consent, and the previously documented follow-up omitted `--all`, applying fewer fixes than the run previewed).
-composes the shipped read-only audit battery (corruption sweep, content battery,
-monolithic) with the gated repair sweep (validation, watermark detection,
-repairability) over one directory of loose files, in the phase-1 skill's
-documented order. It introduces no new repair classes: every fix, gate, and
-safety net is the shipped one. The verb is read-only until `--apply-lossy` is
-passed, and that flag is the recorded lossy-strip consent; `--backup DIR`
-mirrors originals before any replacement (backups belong outside the vetted
-directory). Consent questions never block the
-verb: they surface as `decisions_needed` entries in the JSON (never prompts),
-and `--non-interactive` declares that contract for callers. Exit codes per the
-library contract: 0 clean, 1 usage, 2 when any book is flagged, rejected,
-unreadable, or failed validation; a consent question alone is not trouble.
+`bindery run phase1 DIR [--json FILE] [--apply-lossy] [--backup DIR] [--oracle ORACLE] [--non-interactive]`
+runs the read-only audit battery and then the gated repair sweep over the same
+directory. `--apply-lossy` allows the sweep to write accepted repairs.
+`--backup DIR` mirrors originals before replacement and belongs outside the
+vetted directory.
 
-`bindery run phase3 --ids IDS [--json FILE] [--non-interactive]` (run from the
+A read-only run records `apply_lossy` in `decisions_needed` if an accepted
+repair fires a lossy strip or `--strip-dead-font-faces`. Other accepted repairs
+record `apply` and recommend `bindery library DIR --sweep --only all --all --apply`.
+The command never prompts. `--non-interactive` declares this contract for callers.
+
+Exit 0 means clean. Exit 1 signals an invocation problem. Exit 2 covers flagged,
+rejected, partial, errored, or unreadable books and no-change books with
+measured fatals or errors. A pending consent decision alone allows exit 0.
+
+`bindery run phase3 --ids IDS [--json FILE] [--oracle ORACLE] [--non-interactive]` (run from the
 library directory) is exactly `library --id IDS --sweep --only all --apply
 --all --install-to-calibre` plus a pre/post validation summary over the swept
 books. It is the post-import apply step by design: the batch was vetted in
@@ -1356,7 +1356,7 @@ shows the configured repair oracle and flags an unavailable selection. It
 imports none of the VirInvictus stack (their absence is the finding, not a
 crash), never raises, and always exits 0: a diagnosis is not a failure.
 
-`bindery repair SRC [DST] [--json FILE]` writes its record in the
+`bindery repair SRC [DST] [--json FILE] [--diff] [--force] [--no-validate] [--oracle ORACLE]` writes its record in the
 `library --json` per-book vocabulary (`status`, `applied`, `before`/`after`,
 the fix `summary`, and the structured fix breakdown: the `fixes` dict plus
 `ncx_uid_synced` and `watermark_refusals`) on every processing outcome,
@@ -1402,13 +1402,8 @@ series whose embedded interpreter the compatibility job covers. The vendored
 modules must stay parseable by every interpreter Calibre ships (7.x and 8.x
 embed Python 3.11), so no syntax newer than that floor enters them.
 
-The active fix set is exactly the CLI's default pass: the five
-well-formedness transforms, the NCX pipeline, and the mimetype fix. All
-structural repairs and the lossy strips (including `--strip-stub-docs`)
-stay CLI-only: their acceptance IS the epubcheck gate,
-which cannot run inside Calibre. Opt-in flags are never enabled by the
-plugin. The default pass itself runs without the gate, by design: it is the
-semantics-preserving set, and it is safe ungated.
+The plugin uses the CLI's default repair pass. See the plugin reference for
+installation and settings. [Plugin reference](docs/plugin.md)
 
 Behavior contract:
 
@@ -1424,18 +1419,13 @@ Behavior contract:
 - One log line per book (fixed / no fixes / refused / errored), appended
   under a lock-free best-effort policy: logging failures never break an
   import.
-- Configuration is the `site_customization` string parsed as JSON: `log`
-  (default true; `false` disables logging), `log_path` (default
-  `<config_dir>/bindery_repair.log`),
-  `max_size_mb` (default 150: refuse absurd files rather than stall an
-  import), and `epubcheck_path` (default null). `epubcheck_path` enables the
-  experimental on-PATH validation mode: the repaired copy is re-measured with
-  the user's epubcheck binary under the `no_worse` bar and refused on a
-  regression; an unanswered measurement never refuses. The mode is off by
-  default (the latency ruling stands; the default pass is safe ungated).
-- `max_log_mb` (default 2): the plugin log's rotation cap in megabytes, one
-  `.old` generation kept. `0` disables rotation only; the log then grows
-  without bound, so `log: false` is the switch that turns logging off.
+- Configuration is a JSON object in `site_customization`. The plugin reference
+  lists the keys and defaults.
+- The optional `epubcheck_path` accepts an explicit executable path or a
+  command resolved on `PATH`. The plugin refuses a measured regression
+  under the `no_worse` comparison. An unavailable measurement allows the
+  default pass to proceed.
+
 
 ## Out of scope (non-goals)
 

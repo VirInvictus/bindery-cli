@@ -141,6 +141,14 @@ class TestHelpTruth(unittest.TestCase):
         )
         self.assertIn("works without --sweep", helps)
 
+    def test_sweep_and_census_examples_use_portable_paths(self):
+        for command in ("library", "observe", "fast-sweep"):
+            with self.subTest(command=command):
+                text = self._sub(self._parser(), command).format_help()
+                self.assertIn(f"bindery {command} ~/MyLibrary", text)
+                self.assertNotIn("Calibre Library", text)
+                self.assertNotIn("testing_facility", text)
+
     def test_run_pages_carry_exit_codes(self):
         run = self._sub(self._parser(), "run")
         run_subs = next(

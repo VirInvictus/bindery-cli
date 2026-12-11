@@ -311,7 +311,8 @@ _REPAIR_SPECS: dict[str, list[RepairSpec]] = {
             "so does anything that cannot be read exactly: a scheme, query, fragment, "
             "raw-space, or `local()`-only reference, or a block with nested braces. "
             "Comments are never rewritten, XML and plain CSS alike. Runs on `.css` "
-            "entries.",
+            "entries. A phase 1 preview that removes dead font declarations records "
+            "the `apply_lossy` consent decision.",
             counters=("dead_font_faces_stripped",),
             lossy=True,
         ),
@@ -688,7 +689,7 @@ _REPAIR_SPECS: dict[str, list[RepairSpec]] = {
         ),
         RepairSpec(
             "fix_comment_double_hyphen",
-            "replace -- inside XML comments with an en-dash (RSC-016)",
+            "replace double hyphens inside XML comments with an en dash (RSC-016)",
             "Replace `--` sequences inside XML comments with en-dashes. `--` is "
             "illegal inside an XML comment (a fatal RSC-016: the book opens in "
             "lenient readers but never passes epubcheck)."
