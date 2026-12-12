@@ -43,6 +43,7 @@ class LibraryBookRecord(RepairMeasurements):
     path: str
     status: str
     applied: bool
+    first_error: NotRequired[str]
 
 
 class RepairRecord(LibraryBookRecord):
@@ -74,12 +75,16 @@ def _measurements(outcome: Outcome) -> RepairMeasurements:
 
 
 def library_record(outcome: Outcome, *, applied: bool) -> LibraryBookRecord:
-    return {
+    record: LibraryBookRecord = {
         "path": str(outcome.epub),
         "status": outcome.status,
         **_measurements(outcome),
         "applied": applied,
     }
+    # Only Phase 1 asks for this optional candidate diagnostic.
+    if outcome.status == "accept" and outcome.after and outcome.after.first_error:
+        record["first_error"] = outcome.after.first_error
+    return record
 
 
 def repair_record(outcome: Outcome, output: Path | None) -> RepairRecord:

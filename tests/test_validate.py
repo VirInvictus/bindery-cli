@@ -145,6 +145,31 @@ def _json_output(fatals: int, errors: int, warnings: int) -> str:
 
 
 class JsonParsing(unittest.TestCase):
+    def test_sample_preserves_message_count_and_uses_first_error_location(self):
+        report = json.loads(_json_output(0, 1, 1))
+        report["messages"] = [
+            {"ID": "OPF-001", "severity": "WARNING"},
+            {
+                "ID": "RSC-005",
+                "severity": "ERROR",
+                "locations": [{}]
+                + [{"path": "OPS/nav.xhtml", "line": n} for n in (10, 27, 360)],
+            },
+        ]
+        self.assertIsNone(_counts_from_json(json.dumps(report)).first_error)
+        result = _counts_from_json(json.dumps(report), diagnostic=True)
+        self.assertEqual(result, CheckResult(0, 1, 1))
+        self.assertEqual(result.first_error, "RSC-005 in 'OPS/nav.xhtml' line 10")
+
+    def test_incomplete_diagnostics_do_not_discard_the_counts(self):
+        report = json.loads(_json_output(0, 3, 0))
+        for messages in (None, [None], [{"severity": "ERROR", "ID": "bad\ncode"}]):
+            with self.subTest(messages=messages):
+                report["messages"] = messages
+                result = _counts_from_json(json.dumps(report), diagnostic=True)
+                self.assertEqual(result, CheckResult(0, 3, 0))
+                self.assertIsNone(result.first_error)
+
     def test_json_counts_are_parsed(self) -> None:
         with mock.patch(
             "bindery.validate.subprocess.run",
@@ -498,7 +523,7 @@ class DaemonMatchesJsonOracle(unittest.TestCase):
 
         d = _EpubcheckDaemon()
         try:
-            daemon = d.check(self.book, timeout=180)
+            daemon = d.check(self.book, timeout=180, diagnostic=True)
             self.assertIsInstance(daemon, CheckResult)
             out = subprocess.run(
                 ["epubcheck", str(self.book), "--json", "-"],
@@ -508,7 +533,7 @@ class DaemonMatchesJsonOracle(unittest.TestCase):
                 env=_english_locale_env(),
                 check=False,
             )
-            oracle = _counts_from_json(out.stdout)
+            oracle = _counts_from_json(out.stdout, diagnostic=True)
             self.assertEqual(
                 (daemon.fatals, daemon.errors, daemon.warnings),
                 (oracle.fatals, oracle.errors, oracle.warnings),
@@ -517,6 +542,8 @@ class DaemonMatchesJsonOracle(unittest.TestCase):
             # error are 4 occurrences but 2 aggregated messages, and the
             # daemon reports the aggregated count, not the occurrences
             self.assertEqual(daemon.errors, 2)
+            self.assertIsNotNone(daemon.first_error)
+            self.assertEqual(daemon.first_error, oracle.first_error)
         finally:
             d.stop()
 

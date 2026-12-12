@@ -27,6 +27,7 @@ from pathlib import Path
 
 from ._checks import CheckResult as CheckResult
 from ._checks import counts_from_json as _counts_from_json
+from ._checks import first_error
 from ._checks import no_worse as no_worse
 from ._oracle_launcher import JAVA_COUNT_FIELD, jar_from_launcher
 
@@ -205,11 +206,41 @@ public class FastDaemon {
 """
     + JAVA_COUNT_FIELD
     + """
+    // Use the same bundled Jackson reader as ObserveSweep. A diagnostic
+    // must never replace a good measurement or send the book's text.
+    static class Diagnostics {
+        static final com.fasterxml.jackson.databind.ObjectMapper mapper =
+                new com.fasterxml.jackson.databind.ObjectMapper();
+    }
+
+    static String firstError(String json) {
+        try {
+            var mapper = Diagnostics.mapper;
+            for (var msg : mapper.readTree(json).path("messages")) {
+                if (!"ERROR".equals(msg.path("severity").asText())) continue;
+                String code = msg.path("ID").asText();
+                if (!code.matches("[A-Z]{3}-[0-9]{3}")) continue;
+                var sample = mapper.createObjectNode();
+                sample.put("severity", "ERROR").put("ID", code);
+                for (var loc : msg.path("locations")) {
+                    if (!loc.path("path").isTextual() || loc.path("path").asText().isEmpty()) continue;
+                    var place = sample.putArray("locations").addObject();
+                    place.set("path", loc.path("path"));
+                    place.set("line", loc.get("line"));
+                    break;
+                }
+                return "\\t" + sample;
+            }
+        } catch (Exception ignored) {}
+        return "";
+    }
 
     public static void main(String[] args) throws Exception {
         Scanner scanner = new Scanner(System.in);
         while (scanner.hasNextLine()) {
             String path = scanner.nextLine();
+            boolean diagnostic = path.startsWith("\\t");
+            if (diagnostic) path = path.substring(1);
             if (path.trim().isEmpty()) continue;
             File epub = new File(path);
             if (!epub.exists()) {
@@ -223,13 +254,15 @@ public class FastDaemon {
                 report.initialize();
                 new EpubCheck(epub, report).doValidate();
                 report.generate();
-                int f = field(json.toString(), "nFatal");
-                int e = field(json.toString(), "nError");
-                int w = field(json.toString(), "nWarning");
+                String document = json.toString();
+                int f = field(document, "nFatal");
+                int e = field(document, "nError");
+                int w = field(document, "nWarning");
                 if (f < 0 || e < 0 || w < 0) {
                     System.out.println("-1,-1,-1");
                 } else {
-                    System.out.println(f + "," + e + "," + w);
+                    System.out.println(f + "," + e + "," + w
+                            + (diagnostic && e > 0 ? firstError(document) : ""));
                 }
             } catch (Exception e) {
                 System.out.println("-1,-1,-1");
@@ -328,7 +361,9 @@ class _EpubcheckDaemon:
     def alive(self) -> bool:
         return self._proc is not None and self._proc.poll() is None
 
-    def check(self, path: Path, timeout: int = 300) -> CheckResult | None:
+    def check(
+        self, path: Path, timeout: int = 300, *, diagnostic: bool = False
+    ) -> CheckResult | None:
         if self._failed:
             return None
         with self._lock:
@@ -336,7 +371,10 @@ class _EpubcheckDaemon:
                 self._failed = True
                 return None
             try:
-                self._proc.stdin.write(str(path.resolve()).encode() + b"\n")
+                # An absolute path never starts with a tab. Plain requests
+                # keep the count-only protocol and skip diagnostic parsing.
+                prefix = b"\t" if diagnostic else b""
+                self._proc.stdin.write(prefix + str(path.resolve()).encode() + b"\n")
                 self._proc.stdin.flush()
                 res = _readline_timeout(self._proc.stdout, timeout)
                 if not res:
@@ -351,9 +389,16 @@ class _EpubcheckDaemon:
                     # The daemon's per-book error sentinel: counts unparseable
                     # for this book only; the daemon itself is fine.
                     return None
-                f, e, w = map(int, res.split(","))
+                counts, _, sample = res.partition("\t")
+                f, e, w = map(int, counts.split(","))
+                detail = None
+                if e and sample:
+                    try:
+                        detail = first_error([json.loads(sample)])
+                    except json.JSONDecodeError:
+                        pass
                 self.succeeded = True
-                return CheckResult(f, e, w)
+                return CheckResult(f, e, w, detail)
             except TimeoutError:
                 # One slow BOOK wedged the roundtrip: tear this JVM down
                 # (its pipe state is unknown) and say so, but the toolchain
@@ -445,7 +490,9 @@ class _DaemonPool:
     # cost three budgets on one stuck book).
     timed_out = False
 
-    def check(self, path: Path, timeout: int = 300) -> CheckResult | None:
+    def check(
+        self, path: Path, timeout: int = 300, *, diagnostic: bool = False
+    ) -> CheckResult | None:
         self.timed_out = False
         if self._exhausted:
             return None
@@ -453,7 +500,7 @@ class _DaemonPool:
         if daemon is None:
             return None
         try:
-            return daemon.check(path, timeout)
+            return daemon.check(path, timeout, diagnostic=diagnostic)
         finally:
             self.timed_out = bool(getattr(daemon, "timed_out", False))
             if daemon.alive():
@@ -514,6 +561,8 @@ def run_epubcheck(
     path: Path,
     timeout: int | None = None,
     entry_count: int | None = None,
+    *,
+    diagnostic: bool = False,
 ) -> CheckResult | None:
     """Run epubcheck and return parsed counts, or None if it could not be parsed.
 
@@ -534,7 +583,7 @@ def run_epubcheck(
     """
     if timeout is None:
         timeout = oracle_timeout_for(path, entry_count=entry_count)
-    res = _daemon_pool.check(path, timeout)
+    res = _daemon_pool.check(path, timeout, diagnostic=diagnostic)
     if res is not None:
         return res
     # A daemon timeout has already spent one full budget on this book, so it
@@ -560,7 +609,7 @@ def run_epubcheck(
             timed_out = True
             continue
         timed_out = False
-        result = _counts_from_json(out.stdout)
+        result = _counts_from_json(out.stdout, diagnostic=diagnostic)
         if result is not None:
             return result
         m = _SUMMARY_RE.search(out.stdout + out.stderr)

@@ -11,6 +11,13 @@ _PHASE1_REPAIR_TROUBLE = frozenset({"reject", "partial"})
 _PHASE1_REPAIR_ERROR = frozenset({"error", "unreadable"})
 
 
+def _accepted_errors(rec: dict) -> int:
+    """An accepted candidate can still have errors, even after a fatal clears."""
+    if rec.get("status") != "accept":
+        return 0
+    return (rec.get("after") or {}).get("errors", 0)
+
+
 def _measured_residual(rec: dict) -> bool:
     """A no-change book whose sweep measurement found errors or fatals
     (issue #62): the oracle flagged it, no bindery fix applied, and the
@@ -31,7 +38,9 @@ def _phase1_status(audit_rec: dict | None, repair_rec: dict | None) -> str:
     if repair_rec is not None and repair_rec["status"] in _PHASE1_REPAIR_ERROR:
         return "error"
     if repair_rec is not None and (
-        repair_rec["status"] in _PHASE1_REPAIR_TROUBLE or _measured_residual(repair_rec)
+        repair_rec["status"] in _PHASE1_REPAIR_TROUBLE
+        or _measured_residual(repair_rec)
+        or _accepted_errors(repair_rec)
     ):
         return "problem"
     if audit_rec is not None and audit_rec.get("status") == "problem":
@@ -45,6 +54,19 @@ def _phase1_decisions(books: list[dict], apply: bool) -> list[dict]:
     true off a TTY."""
     decisions: list[dict] = []
     manual_wm: list[str] = []
+    residuals: dict[str, str] = {}
+    for book in books:
+        repair = book["repair"]
+        if not repair or (apply and not repair.get("applied")):
+            continue
+        if errors := _accepted_errors(repair):
+            label = "error" if errors == 1 else "errors"
+            sample = repair.get("first_error")
+            residuals[book["path"]] = (
+                f"{book['path']!r} still has {errors} validation {label}"
+                + (f" (including {sample})" if sample else "")
+                + "."
+            )
     if not apply:
         pending: list[str] = []
         plain_pending: list[str] = []
@@ -97,7 +119,26 @@ def _phase1_decisions(books: list[dict], apply: bool) -> list[dict]:
                     "books": sorted(set(plain_pending)),
                 }
             )
+        for decision in decisions:
+            issues = [residuals[p] for p in decision["books"] if p in residuals]
+            if issues:
+                decision["detail"] = (
+                    "The repair gate accepted these changes, but validation errors "
+                    "remain in the preview. "
+                    + " ".join(issues)
+                    + " "
+                    + decision["detail"]
+                )
     else:
+        if residuals:
+            decisions.append(
+                {
+                    "decision": "manual_repair",
+                    "detail": "Review the applied repairs. "
+                    + " ".join(residuals.values()),
+                    "books": sorted(residuals),
+                }
+            )
         for b in books:
             r = b["repair"]
             if r is not None and r.get("watermark_refusals"):

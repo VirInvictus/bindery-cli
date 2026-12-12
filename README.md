@@ -383,6 +383,12 @@ uses a lossy strip or removes dead `@font-face` declarations. A preview records
 in the JSON report. The command always completes without prompting, and
 `--non-interactive` makes that contract explicit for callers.
 
+An accepted repair can leave validation errors. For example, a cover fix
+can pass the gate while navigation errors remain. Phase 1 marks the book
+as a problem and lists the remaining error count with the preview. When
+available, it also shows an EPUBCheck code and location. After applying
+the repair, check `manual_repair` for books that still need attention.
+
 ```sh
 bindery run phase1 ~/Downloads --json phase1-report.json               # read-only
 bindery run phase1 ~/Downloads --apply-lossy --backup /tmp/phase1-backups
@@ -452,7 +458,7 @@ refusals are in [docs/repairs.md](docs/repairs.md).
 | `library` | clean | usage problem | any book rejected, errored, unreadable, or partial; a no-change book whose sweep measurement found errors or fatals (a finding no repair targets is reported, not passed as clean) | |
 | `audit` | clean | findings | usage or environment error | findings, and the `--json` or `--tag` write failed |
 | `observe` | artifact written | usage problem | the census failed mid-run | |
-| `run phase1` | clean | usage problem | any book flagged, rejected, partial, errored, or unreadable, or a no-change book with measured errors or fatals | |
+| `run phase1` | clean | usage problem | any book flagged, rejected, partial, errored, or unreadable, an accepted repair with remaining errors, or a no-change book with measured errors or fatals | |
 | `run phase3` | clean | usage problem | as `library`, or the sweep was unscoped | |
 | `fast-sweep` | swept | invocation or output problem | never | |
 | `doctor` | always | | | |
