@@ -319,14 +319,18 @@ def _load_audit(path: Path) -> dict[str, tuple[int, int, int]]:
     return out
 
 
-def _select(epubs, only: str, audit: dict | None, audit_hits: list | None = None):
+def _select(
+    epubs, only: str, audit: dict | None, checks: dict[Path, CheckResult] | None = None
+):
     """Filter the candidate list by --only and an optional audit CSV."""
     for epub in epubs:
         counts = None
         if audit is not None:
             counts = audit.get(str(epub.resolve()))
-            if counts is not None and audit_hits is not None:
-                audit_hits.append(epub)
+            if counts is not None and checks is not None:
+                # Match the CSV by resolved path, but cache under the path the
+                # scan passes to process_book, just as a live sweep does.
+                checks[epub] = CheckResult(*counts)
         if only == "fatals":
             if audit is not None and (counts is None or counts[0] == 0):
                 continue
@@ -816,17 +820,7 @@ def run_library(args) -> int:
         all_epubs = scoped
     else:
         all_epubs = list(iter_epubs(root))
-    audit_hits: list[Path] = []
     checks: dict[Path, CheckResult] = {}
-    if audit:
-        # The CSV's counts are the before measurements on this door, exactly
-        # as --sweep caches its own (issue #62's second half, found in the
-        # bar-change dry run: the audit rows filtered candidates but never
-        # reached process_book, so every candidate re-measured its before
-        # live and a no-change book carried nothing to report). The same
-        # resolved-path key _select matches on.
-        for p, (f, e, w) in audit.items():
-            checks[Path(p)] = CheckResult(f, e, w)
 
     workers = getattr(args, "workers", 1)
     if workers is None:
@@ -870,7 +864,7 @@ def run_library(args) -> int:
                 epubveri_binary=epubveri_binary,
             )
     else:
-        selected = _select(all_epubs, args.only, audit, audit_hits)
+        selected = _select(all_epubs, args.only, audit, checks)
     if args.limit is not None:
         if args.limit < 1:
             print(f"error: --limit must be >= 1 (got {args.limit})", file=sys.stderr)
@@ -1052,7 +1046,7 @@ def run_library(args) -> int:
                 accepted += 1
             tqdm.write(f"  {tag}  {rel}\n            {ba}{o.summary}")
 
-    if audit is not None and not audit_hits:
+    if audit is not None and not checks:
         print(
             "\nWARNING: no scanned book matched any path in the audit CSV. The CSV "
             "was probably generated against a different path (absolute vs. relative, "
