@@ -1831,6 +1831,48 @@ class TestRunPhase1(unittest.TestCase):
     --apply-lossy; the lossy-strip consent is that flag and nothing else;
     consent questions surface as decisions_needed, never as prompts."""
 
+    def test_accepted_cover_fix_still_reports_validation_errors(self):
+        # A cover repair may pass the no-worse gate with unchanged error counts.
+        def repair(src, dst, **kwargs):
+            _phase1_book(dst, broken=False)
+            return RepairReport(fixes={"cover_nook_reordered": 1})
+
+        with tempfile.TemporaryDirectory() as td:
+            src = Path(td) / "book.epub"
+            _phase1_book(src, broken=False, real_fix=True)
+            original = src.read_bytes()
+            report = Path(td) / "phase1.json"
+            with (
+                mock.patch("bindery.cli.epubcheck_available", return_value=True),
+                mock.patch(
+                    "bindery.cli.run_epubcheck",
+                    side_effect=[
+                        CheckResult(0, 3, 0, "OPF-001"),
+                        CheckResult(0, 3, 0, "RSC-005 in 'OPS/nav.xhtml' line 10"),
+                    ],
+                ),
+                mock.patch("bindery.cli.repair_epub", side_effect=repair),
+                redirect_stdout(io.StringIO()) as out,
+                redirect_stderr(io.StringIO()),
+            ):
+                rc = main(["run", "phase1", td, "--json", str(report)])
+            self.assertEqual(rc, 2)
+            self.assertEqual(src.read_bytes(), original)
+            data = json.loads(report.read_text())
+        (book,) = data["books"]
+        self.assertEqual(book["status"], "problem")
+        self.assertEqual(book["repair"]["status"], "accept")
+        self.assertFalse(book["repair"]["applied"])
+        (decision,) = data["decisions_needed"]
+        self.assertEqual(decision["decision"], "apply")
+        self.assertIn("3 validation errors", decision["detail"])
+        self.assertIn("3 validation errors", out.getvalue())
+        self.assertIn("RSC-005 in 'OPS/nav.xhtml' line 10", decision["detail"])
+        self.assertEqual(
+            book["repair"]["first_error"], "RSC-005 in 'OPS/nav.xhtml' line 10"
+        )
+        self.assertNotIn("OPF-001", decision["detail"])
+
     def test_leading_dash_directory_and_backup_round_trip(self):
         with tempfile.TemporaryDirectory() as td, contextlib.chdir(td):
             root = Path("-incoming")
@@ -1989,6 +2031,54 @@ class TestRunPhase1(unittest.TestCase):
             ["run", "phase3", "--ids", "1", "--non-interactive"]
         )
         self.assertTrue(p3.non_interactive)
+
+
+class TestPhase1AcceptedResiduals(unittest.TestCase):
+    @staticmethod
+    def _book(folder, errors, *, lossy=False, applied=False):
+        fix = "stub_docs_dropped" if lossy else "cover_nook_reordered"
+        return {
+            "path": f"{folder}/book.epub",
+            "repair": {
+                "status": "accept",
+                "applied": applied,
+                "fixes": {fix: 1},
+                "before": {"fatals": 0, "errors": 7, "warnings": 0},
+                "after": {"fatals": 0, "errors": errors, "warnings": 1},
+            },
+        }
+
+    def test_clean_audit_uses_the_candidate_error_count(self):
+        audit = {"status": "clean"}
+        self.assertEqual(_phase1_status(audit, self._book("a", 3)["repair"]), "problem")
+        self.assertEqual(_phase1_status(audit, self._book("b", 0)["repair"]), "clean")
+
+    def test_preview_keeps_each_residual_with_its_own_decision(self):
+        plain = self._book("plain", 3)
+        lossy = self._book("lossy", 1, lossy=True)
+        clean = self._book("clean", 0)
+        decisions = _phase1_decisions([plain, lossy, clean], apply=False)
+        by_kind = {d["decision"]: d for d in decisions}
+        self.assertCountEqual(by_kind, ["apply", "apply_lossy"])
+        self.assertCountEqual(by_kind["apply"]["books"], [plain["path"], clean["path"]])
+        self.assertEqual(by_kind["apply_lossy"]["books"], [lossy["path"]])
+        for kind, book, other, count in (
+            ("apply", plain, lossy, 3),
+            ("apply_lossy", lossy, plain, 1),
+        ):
+            detail = by_kind[kind]["detail"]
+            self.assertIn(book["path"], detail)
+            self.assertIn(f"{count} validation error", detail)
+            self.assertNotIn(other["path"], detail)
+            self.assertNotIn(clean["path"], detail)
+
+    def test_applied_residual_needs_manual_repair_without_another_apply(self):
+        book = self._book("plain", 3, applied=True)
+        clean = self._book("clean", 0, applied=True)
+        (decision,) = _phase1_decisions([book, clean], apply=True)
+        self.assertEqual(decision["decision"], "manual_repair")
+        self.assertEqual(decision["books"], [book["path"]])
+        self.assertIn("3 validation errors", decision["detail"])
 
 
 class TestWatermarkRefusalDecision(unittest.TestCase):

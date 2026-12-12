@@ -116,6 +116,7 @@ def process_book(
     before: CheckResult | None = None,
     *,
     epubveri_binary: str | None = None,
+    diagnostic: bool = False,
 ) -> Outcome:
     """Repair `epub` into a temp file and decide whether the result is acceptable.
 
@@ -162,7 +163,10 @@ def process_book(
             timed_out = True
     after = None
     try:
-        after = _measure(repaired, epubveri_binary, entry_count=report.out_entry_count)
+        options = {"diagnostic": True} if diagnostic and not epubveri_binary else {}
+        after = _measure(
+            repaired, epubveri_binary, entry_count=report.out_entry_count, **options
+        )
     except OracleTimeout:
         timed_out = True
     if before is None or after is None:
@@ -558,7 +562,8 @@ class _HelpJsonAction(argparse.Action):
                     "unreadable/partial; a measured no-change residual); "
                     "1 invocation problem",
                     "run phase1": "0 clean; 2 trouble (audit-flagged, "
-                    "rejected, partial, measured no-change residual, error, "
+                    "rejected, partial, measured no-change residual, "
+                    "accepted repair with remaining errors, error, "
                     "unreadable); 1 invocation",
                     "observe": "0 artifact written; 1 invocation problem "
                     "(no EPUBs, toolchain missing, output inside the scanned "
@@ -685,7 +690,7 @@ class _HelpJsonAction(argparse.Action):
         raise SystemExit(0)
 
 
-def run_library(args) -> int:
+def run_library(args, *, phase1: bool = False) -> int:
     root = Path(args.path).expanduser()
     if args.apply and args.install_to_calibre:
         rc = _require_closed_calibre("--apply --install-to-calibre")
@@ -922,6 +927,7 @@ def run_library(args) -> int:
                     flags=_flags_from_args(args),
                     before=checks.get(epub),
                     epubveri_binary=epubveri_binary,
+                    diagnostic=phase1,
                 )
             except (zipfile.BadZipFile, OSError, RuntimeError) as e:
                 # One corrupt (non-zip, truncated, encrypted) book must not abort a
@@ -1328,11 +1334,11 @@ def _run_phase1_audit(root: Path) -> tuple[list[dict], int]:
     return records, rc
 
 
-def _repair_sweep(argv: list[str]) -> tuple[dict, int]:
+def _repair_sweep(argv: list[str], *, phase1: bool = False) -> tuple[dict, int]:
     """Drive the shipped library runner and capture its --json payload."""
     with tempfile.TemporaryDirectory() as td:
         out = Path(td) / "repair.json"
-        rc = run_library(_library_argv(argv + ["--json", str(out)]))
+        rc = run_library(_library_argv(argv + ["--json", str(out)]), phase1=phase1)
         payload = _load_json_file(out) if out.exists() else {}
     return payload, rc
 
@@ -1514,7 +1520,7 @@ def run_phase1(args) -> int:
         argv += ["--apply"]
         if args.backup:
             argv += [f"--backup={args.backup}"]
-    repair_payload, repair_rc = _repair_sweep(argv)
+    repair_payload, repair_rc = _repair_sweep(argv, phase1=True)
 
     rep_by_key = {
         str(Path(r["path"]).resolve()): r for r in repair_payload.get("books", [])
@@ -2252,8 +2258,9 @@ def build_parser() -> argparse.ArgumentParser:
         help="the EPUB pre-import vetting slice over a directory of loose "
         "files: corruption sweep, validation, content battery, monolithic, "
         "watermark detection, repairability. Read-only without --apply-lossy. "
-        "Exit codes: 0 clean, 2 trouble (reject/partial/error/unreadable "
-        "books; decisions_needed in --json), 1 invocation problem",
+        "Exit codes: 0 clean, 2 trouble (including accepted repairs with "
+        "remaining errors, flagged, rejected, partial or unreadable books "
+        "and processing errors), 1 invocation problem",
     )
     p1.add_argument("path")
     p1.add_argument(
