@@ -1078,6 +1078,10 @@ Backups are opt-in and are taken before any replacement:
   before any rotation move, so a failed copy leaves every existing backup in
   place. Without `--backup-keep` the rotation grows unbounded.
 
+`library --audit CSV` matches books by resolved path. A relative or symlinked
+library root reuses the same CSV counts for selection and the before measurement
+as an absolute path to the same directory.
+
 `--json FILE` writes a machine-readable report of the run (per-book `status`,
 `applied`, before/after counts, the fix breakdown, summary totals), and
 `--manual-list FILE` writes the paths of every book that was not auto-repaired

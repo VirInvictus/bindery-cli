@@ -959,6 +959,45 @@ class TestNoChangeMeasuredResiduals(unittest.TestCase):
             self.assertFalse(rec["applied"])
             self.assertEqual(book.read_bytes(), original)
 
+    def test_audit_counts_follow_relative_and_symlinked_library_roots(self):
+        with tempfile.TemporaryDirectory() as td, contextlib.chdir(td):
+            root = Path("lib")
+            root.mkdir()
+            unchanged = root / "unchanged.epub"
+            changed = root / "changed.epub"
+            self._noedit_book(unchanged)
+            build(changed)
+            Path("audit.csv").write_text(
+                f"0,3,0,{unchanged.resolve()}\n1,2,0,{changed.resolve()}\n"
+            )
+            alias = Path(td) / "alias"
+            alias.symlink_to(root.resolve(), target_is_directory=True)
+            for scan in (root, alias):
+                with (
+                    self.subTest(scan=scan),
+                    mock.patch("bindery.cli.epubcheck_available", return_value=True),
+                    mock.patch(
+                        "bindery.cli.run_epubcheck", return_value=CheckResult(0, 0, 0)
+                    ) as check,
+                    redirect_stdout(io.StringIO()),
+                    redirect_stderr(io.StringIO()),
+                ):
+                    args = ["library", str(scan), "--audit", "audit.csv"]
+                    rc = main([*args, "--json", "r.json"])
+                    self.assertEqual(rc, 2)
+                    records = json.loads(Path("r.json").read_text())["books"]
+                    books = {Path(r["path"]).name: r for r in records}
+                    rec = books[unchanged.name]
+                    self.assertEqual(rec["status"], "nochange")
+                    self.assertEqual(
+                        rec["before"], {"fatals": 0, "errors": 3, "warnings": 0}
+                    )
+                    self.assertEqual(rec["after"], rec["before"])
+                    self.assertEqual(books[changed.name]["before"]["fatals"], 1)
+                    check.assert_called_once()
+                    sources = {changed.resolve(), unchanged.resolve()}
+                    self.assertNotIn(check.call_args.args[0].resolve(), sources)
+
     def test_clean_sweep_still_exits_zero(self):
         with tempfile.TemporaryDirectory() as td:
             book = Path(td) / "book.epub"
