@@ -1,5 +1,24 @@
 # bindery-cli Patch Notes
 
+## v1.9.8 (2026-12-12)
+
+### Preserve audit counts and report remaining validation errors
+
+Library runs now reuse the counts from an audit CSV when the library path
+is relative or goes through a symlink. Unchanged books with recorded
+validation errors are reported as problems instead of clean results
+([#151](https://github.com/VirInvictus/bindery-cli/pull/151)).
+
+Phase 1 now reports validation errors that remain after the repair gate
+accepts a candidate. It returns exit status 2 for those books and shows an
+EPUBCheck error code and location when available. The repair gate and
+navigation markup are unchanged
+([#152](https://github.com/VirInvictus/bindery-cli/pull/152)).
+
+Thanks to @baoxiaohanly-cmd for both fixes.
+
+Suite: 1297 tests.
+
 ## v1.9.7 (2026-12-11)
 
 ### Preserve EPUB reading order and alternate renditions
