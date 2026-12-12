@@ -1,6 +1,8 @@
 # bindery-cli Patch Notes
 
-## v1.9.8 (2026-12-12): Preserve audit counts and report remaining validation errors
+## v1.9.8 (2026-12-12)
+
+### Preserve audit counts and report remaining validation errors
 
 Library runs now reuse the counts from an audit CSV when the library path
 is relative or goes through a symlink. Unchanged books with recorded
