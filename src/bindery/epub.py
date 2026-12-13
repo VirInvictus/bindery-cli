@@ -26,6 +26,7 @@ from html import unescape
 from pathlib import Path
 from typing import BinaryIO, NamedTuple
 from urllib.parse import unquote
+from xml.etree import ElementTree as ET
 from xml.sax.saxutils import escape as _xml_escape
 from xml.sax.saxutils import unescape as _xml_unescape
 
@@ -394,6 +395,8 @@ class RepairFlags:
     unterminated_attr: bool = False
     unbound_prefix: bool = False
     unique_identifier: bool = False
+    rewire_package_uid: bool = False
+    prune_package_self_refs: bool = False
     package_version: bool = False
     doctype: bool = False
     prune_guide_refs: bool = False
@@ -3192,6 +3195,144 @@ def fix_unique_identifier_wiring(opf_text: str) -> tuple[str, int]:
     return opf_text[:pos] + f' id="{uid}"' + opf_text[pos:], 1
 
 
+_OPF_XML = "{http://www.idpf.org/2007/opf}"
+_DC_XML = "{http://purl.org/dc/elements/1.1/}"
+_XML_BASE = "{http://www.w3.org/XML/1998/namespace}base"
+_XML_ID = "{http://www.w3.org/XML/1998/namespace}id"
+
+
+def _structural_package(text: str) -> ET.Element | None:
+    """Parse a readable OPF for proof before modifying original source spans."""
+    if re.search(r"<!\s*(?:DOCTYPE|ENTITY)\b", text, re.IGNORECASE):
+        return None
+    try:
+        root = ET.fromstring(text)
+    except (ET.ParseError, ValueError):
+        return None
+    return root if root.tag == _OPF_XML + "package" else None
+
+
+def _package_ids(root: ET.Element) -> Counter[str]:
+    return Counter(
+        value
+        for element in root.iter()
+        for key in ("id", _XML_ID)
+        if (value := element.get(key))
+    )
+
+
+def rewire_package_uid(text: str) -> tuple[str, int]:
+    """Point a missing or dangling UID at a single existing DC identifier."""
+    root = _structural_package(text)
+    if root is None:
+        return text, 0
+    counts = _package_ids(root)
+    current = root.get("unique-identifier", "")
+    if current in counts or any(count > 1 for count in counts.values()):
+        return text, 0
+    identifiers = [
+        element
+        for element in root.findall(f"./{_OPF_XML}metadata/{_DC_XML}identifier")
+        if "".join(element.itertext()).strip()
+    ]
+    if len(identifiers) != 1:
+        return text, 0
+    identifier = identifiers[0]
+    target = identifier.get("id", "")
+    if len(identifier) or _is_invalid_ncname(target):
+        return text, 0
+    opening = _root_markup(text, "package")
+    if opening is None:
+        return text, 0
+    token = next(
+        (
+            (start, end)
+            for key, _, _, _, _, start, end in walk_attrs(
+                opening[0], opening.end("name") - opening.start()
+            )
+            if key == "unique-identifier"
+        ),
+        None,
+    )
+    if token is None:
+        start = opening.end("name")
+        candidate = text[:start] + f' unique-identifier="{target}"' + text[start:]
+    else:
+        start, end = (opening.start() + offset for offset in token)
+        candidate = text[:start] + target + text[end:]
+    value = opf_unique_id(candidate)
+    # Preserve the comparison spelling later read by the default NCX sync.
+    # A literal quote cannot safely be inserted into both NCX quote styles.
+    if value is None or any(char in value for char in ('"', "'")):
+        return text, 0
+    return candidate, 1
+
+
+def prune_package_self_refs(text: str, package: str) -> tuple[str, int]:
+    """Remove unreferenced manifest rows that point back to their own OPF."""
+    root = _structural_package(text)
+    if root is None or any(_XML_BASE in element.attrib for element in root.iter()):
+        return text, 0
+    manifests = root.findall(f"./{_OPF_XML}manifest")
+    if len(manifests) != 1:
+        return text, 0
+    directory = posixpath.dirname(package)
+    path = _norm_path(package)
+    references = {
+        token
+        for element in root.iter()
+        for key, value in element.attrib.items()
+        if key not in ("id", _XML_ID)
+        for token in re.findall(r"[\w.:-]+", unquote(value))
+    }
+    counts = _package_ids(root)
+    ids = set()
+    for item in manifests[0].findall(f"./{_OPF_XML}item"):
+        id_ = item.get("id", "")
+        href = item.get("href")
+        if (
+            not id_
+            or counts[id_] != 1
+            or id_ in references
+            or href is None
+            or len(item)
+            or (item.text or "").strip()
+            or item.attrib.keys() - {"id", "href", "media-type"}
+        ):
+            continue
+        target = href.partition("#")[0]
+        # ElementTree already decoded XML entities. Do not decode them again.
+        if not target or (
+            not _URL_SCHEME_RE.match(target)
+            and _norm_path(posixpath.join(directory, target)) == path
+        ):
+            ids.add(id_)
+    if not ids:
+        return text, 0
+    patches = []
+    masked = _mask_protected(text)
+    for item in _ITEM_TAG_RE.finditer(masked):
+        if _quoted_attrs(item[0]).get("id") not in ids:
+            continue
+        end = item.end()
+        if not item[0].endswith("/>"):
+            name = re.match(r"<([\w:.-]+)", item[0])[1]
+            closing = re.compile(rf"\s*</{re.escape(name)}\s*>").match(masked, end)
+            if closing is None:
+                continue
+            end = closing.end()
+        if re.search(r"<!--|<!\[CDATA\[", text[item.start() : end]):
+            continue
+        patches.append((item.start(), end))
+    pieces = []
+    cursor = 0
+    for start, end in patches:
+        pieces.append(text[cursor:start])
+        cursor = end
+    pieces.append(text[cursor:])
+    return "".join(pieces), len(patches)
+
+
 def sync_ncx_uid(ncx_text: str, uid: str) -> tuple[str, bool]:
     """Set the NCX dtb:uid meta to `uid`. Returns (text, changed)."""
     cur = _DTB_UID_RE.search(ncx_text) or _DTB_UID_RE_REV.search(ncx_text)
@@ -3555,8 +3696,17 @@ def _read_repair_profile(zin: EpubArchive, flags: RepairFlags) -> _RepairProfile
     # when uid is "" (the non-strict-UTF-8 OPF case: never drive a
     # mojibake uid into the NCX).
     wired_uid = None
-    if flags.unique_identifier and uid is None and opf_text is not None:
-        wired_uid = opf_unique_id(fix_unique_identifier_wiring(opf_text)[0])
+    if flags.rewire_package_uid and any(
+        name.casefold() == "meta-inf/encryption.xml" for name in zin.namelist()
+    ):
+        flags = replace(flags, rewire_package_uid=False)
+    if uid is None and opf_text is not None:
+        if flags.rewire_package_uid:
+            proposed, fixed = rewire_package_uid(opf_text)
+            if fixed:
+                wired_uid = opf_unique_id(proposed)
+        if wired_uid is None and flags.unique_identifier:
+            wired_uid = opf_unique_id(fix_unique_identifier_wiring(opf_text)[0])
     return _RepairProfile(opf, opf_text, uid, pkg_major, wired_uid, flags)
 
 
@@ -4022,6 +4172,16 @@ def _rewrite_opf(
 ) -> str | None:
     """Repair package structure, reconcile source edges, then encode output edges."""
     opf_changed = False
+    if census.flags.rewire_package_uid and profile.wired_uid is not None:
+        text, n = rewire_package_uid(text)
+        if n:
+            report.add({"package_uid_rewired": n})
+            opf_changed = True
+    if census.flags.prune_package_self_refs:
+        text, n = prune_package_self_refs(text, name)
+        if n:
+            report.add({"package_self_refs_pruned": n})
+            opf_changed = True
     # The OPF-hygiene block runs FIRST: the dedupe drops
     # doomed duplicates before the id renames can spend edits
     # on them, and the toc= wiring reads the deduped
@@ -4732,6 +4892,8 @@ def repair_epub(
                 or flags.strip_anchors
                 or flags.unbound_prefix
                 or flags.unique_identifier
+                or flags.rewire_package_uid
+                or flags.prune_package_self_refs
                 or flags.package_version
                 or flags.prune_guide_refs
                 or flags.dedupe_guides

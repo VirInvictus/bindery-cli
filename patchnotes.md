@@ -1,5 +1,20 @@
 # bindery-cli Patch Notes
 
+## v1.12.0 (2026-12-13)
+
+### Repair package identifiers and remove unused package self-references
+
+`--rewire-package-uid` points a missing or dangling package UID to its
+one unambiguous Dublin Core identifier. It preserves identifier values
+and synchronizes the NCX UID. Duplicate IDs and encryption metadata
+keep the package out of this repair.
+
+`--prune-package-self-refs` removes an unused manifest row when its
+href is empty, fragment-only, or points back to its own package.
+Referenced rows are kept, along with the actual package and rootfile.
+
+Suite: 1354 tests.
+
 ## v1.11.0 (2026-12-13)
 
 ### Repair package and container metadata without dropping renditions

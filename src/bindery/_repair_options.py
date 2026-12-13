@@ -736,6 +736,21 @@ _REPAIR_SPECS: dict[str, list[RepairSpec]] = {
             flag_field="unbound_prefix",
         ),
         RepairSpec(
+            "rewire_package_uid",
+            "point a dangling or missing package UID at one existing identifier",
+            "Wire the package's `unique-identifier` to the ID of its sole nonempty "
+            "Dublin Core identifier. Preserve valid wiring and identifier text. "
+            "Duplicate IDs, ambiguous metadata, and archives with encryption metadata "
+            "are left untouched.",
+        ),
+        RepairSpec(
+            "prune_package_self_refs",
+            "remove unused manifest items that point to the EPUB package",
+            "Remove a manifest row whose href is empty, fragment-only, or points "
+            "back to the package document. The row must carry no OPF references or "
+            "additional role attributes. The actual package and its rootfile stay intact.",
+        ),
+        RepairSpec(
             "fix_package_version",
             "normalize known EPUB package version tokens (OPF-001)",
             "Rewrite only the actual package version. The supported spellings "

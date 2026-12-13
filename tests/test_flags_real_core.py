@@ -112,6 +112,27 @@ def _fixtures() -> dict:
     }
     guide = '<guide><reference type="text" href="c1.xhtml"/></guide>'
     return {
+        "--rewire-package-uid": (
+            {
+                "OEBPS/content.opf": _opf(
+                    [c1],
+                    [r1],
+                    meta='<dc:identifier id="actual">urn:test</dc:identifier>',
+                ),
+                "OEBPS/c1.xhtml": plain,
+            },
+            "package_uid_rewired",
+        ),
+        "--prune-package-self-refs": (
+            {
+                "OEBPS/content.opf": _opf(
+                    [c1, _item("self", "content.opf", "application/oebps-package+xml")],
+                    [r1],
+                ),
+                "OEBPS/c1.xhtml": plain,
+            },
+            "package_self_refs_pruned",
+        ),
         "--fix-container-version": (
             {
                 "META-INF/container.xml": CONTAINER.replace(
@@ -683,6 +704,16 @@ class FlagEndToEndTests(unittest.TestCase):
                 for rows in _REPAIR_FLAG_TABLE.values()
                 for dest, _, _ in rows
             },
+        )
+
+    def test_rewire_package_uid(self):
+        self.assertEqual(
+            self._fixes_for("--rewire-package-uid")["package_uid_rewired"], 1
+        )
+
+    def test_prune_package_self_refs(self):
+        self.assertEqual(
+            self._fixes_for("--prune-package-self-refs")["package_self_refs_pruned"], 1
         )
 
     def test_fix_container_version(self):

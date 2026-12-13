@@ -19,7 +19,7 @@ it does not attempt to fix arbitrary schema (RSC-005) violations, which are usua
 harmless to readers and not safely mechanizable.
 
 The deliberate exceptions to "semantics-preserving" come in opt-in groups. The
-forty-two **structural repairs** (`--fix-opf-scheme`, `--fix-empty-body`, `--fix-missing-title`,
+forty-four **structural repairs** (`--fix-opf-scheme`, `--fix-empty-body`, `--fix-missing-title`,
 `--fix-id-colons`, `--fix-page-map`, `--strip-epub3-attrs`, `--downgrade-epub3-tags`,
 `--unwrap-block-in-inline`, `--strip-invalid-value`, `--unwrap-illegal-tags`,
 `--prune-missing-resources`, `--declare-missing-items`, `--strip-broken-anchors`,
@@ -31,6 +31,7 @@ forty-two **structural repairs** (`--fix-opf-scheme`, `--fix-empty-body`, `--fix
 `--fix-ncx-ref`, `--dedupe-opf-entries`, `--strip-empty-identifiers`,
 `--fix-spine-mimes`,
 `--prune-invalid-guide-refs`, `--fix-item-properties`, `--fix-container-version`, `--dedupe-guides`,
+`--rewire-package-uid`, `--prune-package-self-refs`,
 `--strip-presentational-attrs`, `--encode-ref-brackets`, `--encode-ref-delims`,
 `--strip-dead-font-faces`, `--prune-dead-spine`) alter markup structure or fabricate
 minimal content; the four **lossy modes** (`--strip-pagination`,
@@ -211,7 +212,7 @@ applies.
 
 ### Opt-in: structural repairs
 
-Forty-two repairs go past well-formedness and therefore require their own flag; none is ever
+Forty-four repairs go past well-formedness and therefore require their own flag; none is ever
 part of the default pipeline:
 
 - **`--fix-empty-body`**: `<p>&#160;</p>` inside a strictly empty `<body></body>` ("body
@@ -625,6 +626,13 @@ EPUB 2 declaration).
   All rootfile paths, types, and ordering are preserved.
 - **`--dedupe-guides`** keeps the first direct EPUB 2 guide block when every
   such block is byte-for-byte identical. Conflicting guides are left alone.
+- **`--rewire-package-uid`** points a missing or dangling package UID at its sole
+  nonempty Dublin Core identifier when the identifier already has a valid ID.
+  Duplicate IDs, ambiguous identifiers, and encryption metadata block the edit.
+  The NCX UID sync reads the same repaired identifier.
+- **`--prune-package-self-refs`** removes manifest items whose empty, fragment-only,
+  or explicit href leads back to the OPF. The item must carry no references or
+  role attributes. The actual package entry and container rootfile remain intact.
 - **`--fix-doctype`**: replace a content document's DOCTYPE when it differs
   from the form its package profile expects. EPUB 3 expects `<!DOCTYPE html>`
   (an XHTML 1.x public doctype is a spec violation); EPUB 2's OPS content
