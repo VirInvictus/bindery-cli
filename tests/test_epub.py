@@ -2685,6 +2685,11 @@ class TestActualOpfAndAnchorAttributes(unittest.TestCase):
         self.assertEqual(opf_unique_id(after), "Real ID")
         self.assertEqual(fix_unique_identifier_wiring(after), (after, 0))
 
+    def test_uid_insertion_preserves_the_identifier_tag_spelling(self):
+        opf = '<package unique-identifier="uid"><DC:Identifier>id</DC:Identifier></package>'
+        expected = opf.replace("<DC:Identifier>", '<DC:Identifier id="uid">')
+        self.assertEqual(fix_unique_identifier_wiring(opf), (expected, 1))
+
     def test_dangling_edges_match_real_attrs_and_preserve_apostrophes(self):
         from bindery.epub import prune_dangling_edges
 

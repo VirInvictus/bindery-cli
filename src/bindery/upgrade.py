@@ -117,12 +117,10 @@ def sync_lang_attributes(html_text: str) -> tuple[str, int]:
     xml_lang: str | None = None
     quote = '"'
     for name, q, val, _a, _b, _vs, _ve in walk_attrs(m.group(0), 1):
-        if not q:
-            continue
         local = name.lower()
         if local == "lang":
             saw_lang = True
-        elif local == "xml:lang":
+        elif local == "xml:lang" and q:
             xml_lang = val
             quote = q
     if saw_lang or xml_lang is None:

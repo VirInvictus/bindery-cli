@@ -225,10 +225,11 @@ class RenameEndToEndTests(_TempEpub):
             ("OEBPS/the_book.opf", "PDF/the book.pdf"),
             ("OEBPS/the book.opf", "PDF/the book.pdf"),
         ):
-            with self.subTest(opf=opf, pdf=pdf):
-                self._check_renamed_rootfiles(opf, pdf)
+            for fix_container in (False, True):
+                with self.subTest(opf=opf, pdf=pdf, fix_container=fix_container):
+                    self._check_renamed_rootfiles(opf, pdf, fix_container)
 
-    def _check_renamed_rootfiles(self, opf, pdf):
+    def _check_renamed_rootfiles(self, opf, pdf, fix_container):
         doc = (
             '<?xml version="1.0" encoding="utf-8"?>'
             '<html xmlns="http://www.w3.org/1999/xhtml"><head><title>p</title>'
@@ -263,11 +264,13 @@ class RenameEndToEndTests(_TempEpub):
             },
         )
         dst = self._path("out.epub")
-        report = repair_epub(src, dst, RepairFlags(url_spaces=True, fix_container=True))
+        report = repair_epub(
+            src, dst, RepairFlags(url_spaces=True, fix_container=fix_container)
+        )
         self.assertEqual(
             report.fixes.get("entries_renamed"), int(" " in opf) + int(" " in pdf)
         )
-        self.assertEqual(report.fixes.get("container_generated"), 1)
+        self.assertEqual(report.fixes.get("container_generated", 0), int(fix_container))
         renamed_opf = opf.replace(" ", "_")
         renamed_pdf = pdf.replace(" ", "_")
         with zipfile.ZipFile(dst) as z:
@@ -279,6 +282,63 @@ class RenameEndToEndTests(_TempEpub):
                     f"full-path='{pdf}'", f"full-path='{renamed_pdf}'"
                 ).replace(f'full-path="{opf}"', f'full-path="{renamed_opf}"'),
             )
+
+
+class TestRenameWithSidecarsAndGuides(_TempEpub):
+    def test_non_html_xml_sidecar_does_not_veto_a_space_rename(self):
+        src = self._build(
+            "input.epub",
+            {
+                "book page.xhtml": "<html><body>Page.</body></html>",
+                "META-INF/vendor.xml": b"<vendor>caf\xe9</vendor>",
+                "vendor.xml": b"<vendor>caf\xe9</vendor>",
+            },
+        )
+        out = self._path("out.epub")
+        repair_epub(src, out, RepairFlags(url_spaces=True))
+        with zipfile.ZipFile(out) as archive:
+            self.assertIn("book_page.xhtml", archive.namelist())
+            for sidecar in ("META-INF/vendor.xml", "vendor.xml"):
+                self.assertEqual(archive.read(sidecar), b"<vendor>caf\xe9</vendor>")
+
+    def test_guide_fragment_is_checked_in_the_renamed_package_directory(self):
+        src = self._build(
+            "input.epub",
+            {
+                "My Book/content.opf": (
+                    '<package><manifest><item id="a" href="chapter.xhtml" '
+                    'media-type="application/xhtml+xml"/></manifest>'
+                    '<spine><itemref idref="a"/></spine><guide>'
+                    '<reference type="text" href="chapter.xhtml#missing"/></guide></package>'
+                ),
+                "My Book/chapter.xhtml": "<html><body><p>Text.</p></body></html>",
+            },
+        )
+        out = self._path("out.epub")
+        report = repair_epub(src, out, RepairFlags(url_spaces=True, strip_anchors=True))
+        self.assertEqual(report.fixes.get("guide_fragments_stripped"), 1)
+        with zipfile.ZipFile(out) as archive:
+            self.assertIn(b'href="chapter.xhtml"', archive.read("My_Book/content.opf"))
+
+    def test_a_stylesheet_is_counted_once_for_combined_repairs_and_for_renames(self):
+        for css, asset, flags in (
+            (
+                'p { background: url("pic here.png"); }',
+                "pic here.png",
+                RepairFlags(url_spaces=True),
+            ),
+            (
+                "@font-face { src: url(gone.woff); } p { background: url(pic[1].png); }",
+                "pic[1].png",
+                RepairFlags(strip_dead_font_faces=True, encode_ref_brackets=True),
+            ),
+        ):
+            with self.subTest(asset=asset):
+                src = self._build("input.epub", {"main.css": css, asset: b"image"})
+                report = repair_epub(src, self._path("out.epub"), flags)
+                self.assertEqual(
+                    report.files_changed, 1 + report.fixes.get("entries_renamed", 0)
+                )
 
 
 class TestInlineCssRenames(_TempEpub):

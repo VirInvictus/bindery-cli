@@ -3567,7 +3567,7 @@ class _ReferenceLayout:
 
 
 def _plan_reference_layout(
-    zin: EpubArchive, profile: _RepairProfile
+    zin: EpubArchive, profile: _RepairProfile, content_entries: set[zipfile.ZipInfo]
 ) -> _ReferenceLayout:
     """Plan both archive spellings before reference checks or candidate writes."""
     flags = profile.flags
@@ -3592,8 +3592,13 @@ def _plan_reference_layout(
             space_renames.update(image_renames)
     if space_renames:
         for i in zin.infolist():
-            if i.filename.lower().endswith(
-                (".ncx", ".opf", ".css", ".xpgt", ".svg") + CONTENT_SUFFIXES
+            if (
+                i in content_entries
+                or i.filename == profile.name
+                or i.filename == "META-INF/container.xml"
+                or i.filename.lower().endswith(
+                    (".ncx", ".opf", ".css", ".xpgt", ".svg")
+                )
             ):
                 try:
                     zin.read_text(i)
@@ -4176,7 +4181,9 @@ def _rewrite_opf(
         # to a renamed doc carries the renamed (ids-keyed)
         # spelling, like the content and NCX anchor halves (which
         # run post-rewrite with out_dir).
-        text, n = strip_broken_guide_fragments(text, profile.directory, ids_by_doc)
+        text, n = strip_broken_guide_fragments(
+            text, posixpath.dirname(out_name), ids_by_doc
+        )
         if n:
             report.add({"guide_fragments_stripped": n})
             opf_changed = True
@@ -4390,7 +4397,7 @@ def repair_epub(
                     *css_texts, tags=tuple(EPUB3_DOWNGRADE_TAGS)
                 )
 
-        layout = _plan_reference_layout(zin, profile)
+        layout = _plan_reference_layout(zin, profile, content_entries)
 
         census = _collect_package_census(zin, profile, layout)
         flags = census.flags
@@ -4493,7 +4500,8 @@ def repair_epub(
         # gateway repair: epubcheck stays fatal while the OPF is unfindable,
         # so no other shipped repair can ever be gate-accepted on the book.
         container_bytes: bytes | None = None
-        if flags.fix_container and profile.name:
+        rootfile_renames = 0
+        if profile.name and (flags.fix_container or layout.renames):
             names = set(zin.namelist())
             container = (
                 zin.read_text("META-INF/container.xml", errors="replace")
@@ -4501,13 +4509,16 @@ def repair_epub(
                 else ""
             )
             rootfiles = list(_container_rootfiles(container, names))
-            if _package_rootfile(rootfiles) is None:
+            if _package_rootfile(rootfiles) is None and flags.fix_container:
                 container_bytes = generate_container(
                     layout.renames.get(profile.name, profile.name)
                 ).encode("utf-8")
             else:
                 container_bytes = _rewrite_rootfile_paths(
                     container, rootfiles, layout.renames
+                )
+                rootfile_renames = sum(
+                    rootfile.path in layout.renames for rootfile in rootfiles
                 )
         if container_bytes is not None and "META-INF/container.xml" not in (
             zin.namelist()
@@ -4546,7 +4557,10 @@ def repair_epub(
                 zout.writestr(
                     copy.copy(item), container_bytes, compress_type=item.compress_type
                 )
-                report.add({"container_generated": 1})
+                if flags.fix_container:
+                    report.add({"container_generated": 1})
+                else:
+                    report.add({"renamed_refs_rewritten": rootfile_renames})
                 report.files_changed += 1
                 continue
             # The rename half: a space-bearing entry is written under its
@@ -4766,6 +4780,7 @@ def repair_epub(
                     report.add({"non_utf8_docs_skipped": 1})
                     zout.writestr(out_item, data, compress_type=item.compress_type)
                     continue
+                original_text = text
                 if flags.strip_dead_font_faces and low.endswith(".css"):
                     # First in the branch: the references it judges are still
                     # in the SOURCE spelling, so the existence set is
@@ -4779,7 +4794,6 @@ def repair_epub(
                     )
                     if n:
                         report.add({"dead_font_faces_stripped": n})
-                        report.files_changed += 1
                 if layout.renames:
                     text, n = rewrite_space_renames_css(
                         text,
@@ -4798,15 +4812,15 @@ def repair_epub(
                     )
                     if n:
                         report.add({"bracket_refs_encoded": n})
-                        report.files_changed += 1
                 if flags.encode_ref_delims:
                     text, n = encode_delim_refs_css(
                         text, posixpath.dirname(out_item.filename), layout.output
                     )
                     if n:
                         report.add({"refs_delim_encoded": n})
-                        report.files_changed += 1
-                data = text.encode("utf-8")
+                if text != original_text:
+                    report.files_changed += 1
+                    data = text.encode("utf-8")
 
             zout.writestr(out_item, data, compress_type=item.compress_type)
 

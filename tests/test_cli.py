@@ -207,6 +207,11 @@ class TestLibrarySurvivesUnexpectedCrash(unittest.TestCase):
 
 
 class TestRepairPartialLabel(unittest.TestCase):
+    def setUp(self):
+        checker = mock.patch("bindery.cli.epubcheck_available", return_value=True)
+        checker.start()
+        self.addCleanup(checker.stop)
+
     def test_partial_output_is_labeled_not_repaired(self):
         # The file is worth writing (fewer fatals), but the old "repaired:" line read
         # as fixed when the book still had fatals.
@@ -225,6 +230,55 @@ class TestRepairPartialLabel(unittest.TestCase):
             self.assertTrue(dst.exists())
         self.assertIn("PARTIAL", out.getvalue())
         self.assertNotIn("repaired:", out.getvalue())
+
+
+class TestRepairSetupAndOutput(unittest.TestCase):
+    def test_clean_book_still_requires_the_selected_validator(self):
+        with (
+            tempfile.TemporaryDirectory() as td,
+            mock.patch("bindery.cli.epubcheck_available", return_value=False),
+            redirect_stderr(io.StringIO()) as errors,
+        ):
+            src = Path(td) / "clean.epub"
+            _phase1_book(src, broken=False)
+            self.assertEqual(main(["repair", str(src), "--oracle", "epubcheck"]), 1)
+        self.assertIn("epubcheck not found", errors.getvalue())
+
+    def test_bad_output_path_is_a_clean_failure(self):
+        with tempfile.TemporaryDirectory() as td:
+            src = Path(td) / "in.epub"
+            build(src)
+            for dst in (Path(td), Path(td) / "missing" / "out.epub"):
+                with self.subTest(dst=dst), redirect_stderr(io.StringIO()) as errors:
+                    self.assertEqual(
+                        main(
+                            ["repair", str(src), str(dst), "--force", "--no-validate"]
+                        ),
+                        1,
+                    )
+                    self.assertIn("cannot write", errors.getvalue())
+
+    def test_failed_before_measurement_skips_the_candidate_measurement(self):
+        for failure in (None, OracleTimeout("slow")):
+            with tempfile.TemporaryDirectory() as td:
+                src = Path(td) / "in.epub"
+                build(src)
+                with mock.patch(
+                    "bindery.cli.run_epubcheck", side_effect=[failure]
+                ) as oracle:
+                    outcome = process_book(src, Path(td), validate=True)
+                self.assertEqual(outcome.status, "error")
+                oracle.assert_called_once()
+
+    def test_empty_audit_and_phase3_id_lists_are_usage_errors(self):
+        for argv in (
+            ["audit", "all", "--id", ""],
+            ["audit", "all", ".", "--id", "1"],
+            ["run", "phase3", "--ids", " , , "],
+        ):
+            with self.subTest(argv=argv), redirect_stderr(io.StringIO()) as errors:
+                self.assertEqual(main(argv), 2)
+                self.assertIn("--id", errors.getvalue())
 
 
 class TestRepairRefusesOverwrite(unittest.TestCase):
@@ -249,6 +303,11 @@ class TestRepairProbeForm(unittest.TestCase):
     the record carries the projection, and nothing is written anywhere; the
     old implicit "(repaired).epub" sibling was import litter in a vetted
     tree."""
+
+    def setUp(self):
+        checker = mock.patch("bindery.cli.epubcheck_available", return_value=True)
+        checker.start()
+        self.addCleanup(checker.stop)
 
     def test_accept_probe_writes_nothing(self):
         with tempfile.TemporaryDirectory() as td:
@@ -364,6 +423,11 @@ class TestRepairJson(unittest.TestCase):
     before/after, summary, the structured fixes/ncx_uid_synced/
     watermark_refusals fields) and lands on every processing outcome,
     including the refusals."""
+
+    def setUp(self):
+        checker = mock.patch("bindery.cli.epubcheck_available", return_value=True)
+        checker.start()
+        self.addCleanup(checker.stop)
 
     def test_accepted_repair_writes_a_record(self):
         with tempfile.TemporaryDirectory() as td:
@@ -652,6 +716,7 @@ class TestConfiguredOracle(unittest.TestCase):
                     "bindery.cli.run_epubcheck",
                     side_effect=[CheckResult(0, 1, 0), CheckResult(0, 0, 0)],
                 ) as default,
+                mock.patch("bindery.cli.epubcheck_available", return_value=True),
                 redirect_stdout(io.StringIO()),
             ):
                 self.assertEqual(main(["config", "--oracle", "epubveri"]), 0)
@@ -1173,6 +1238,11 @@ class TestOptInFlagWiring(unittest.TestCase):
         "encode_url_spaces",
         "fix_comment_double_hyphen",
     )
+
+    def setUp(self):
+        checker = mock.patch("bindery.cli.epubcheck_available", return_value=True)
+        checker.start()
+        self.addCleanup(checker.stop)
 
     def test_flags_default_off_on_both_subcommands(self):
         parser = build_parser()

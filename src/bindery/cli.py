@@ -162,13 +162,14 @@ def process_book(
         except OracleTimeout:
             timed_out = True
     after = None
-    try:
-        options = {"diagnostic": True} if diagnostic and not epubveri_binary else {}
-        after = _measure(
-            repaired, epubveri_binary, entry_count=report.out_entry_count, **options
-        )
-    except OracleTimeout:
-        timed_out = True
+    if before is not None:
+        try:
+            options = {"diagnostic": True} if diagnostic and not epubveri_binary else {}
+            after = _measure(
+                repaired, epubveri_binary, entry_count=report.out_entry_count, **options
+            )
+        except OracleTimeout:
+            timed_out = True
     if before is None or after is None:
         # Validation was requested but the oracle failed (crash, timeout, unparsable
         # output). This is "error", not "unvalidated": the gate did not accept the
@@ -1220,6 +1221,12 @@ def run_repair(args) -> int:
             return 1
 
     epubveri_binary = _epubveri_for_gate(args)
+    if not args.no_validate and epubveri_binary is None and not epubcheck_available():
+        print(
+            "error: epubcheck not found. install it or pass --no-validate.",
+            file=sys.stderr,
+        )
+        return 1
 
     def emit(record: RepairRecord) -> bool:
         if epubveri_binary is not None:
@@ -1289,7 +1296,14 @@ def run_repair(args) -> int:
         # Copy the exact bytes the gate accepted. Re-repairing src here would silently
         # drop the opt-in flags (--fix-ids, --reserialize, --strip-bad-attrs) and write
         # a file that differs from the one the gate validated.
-        shutil.copyfile(work / "repaired.epub", dst)
+        try:
+            shutil.copyfile(work / "repaired.epub", dst)
+        except OSError as exc:
+            print(f"error: cannot write {dst}: {exc}", file=sys.stderr)
+            base_record["status"] = "error"
+            base_record["error"] = f"{type(exc).__name__}: {exc}"
+            emit(base_record)
+            return 1
         base_record["applied"] = True
         report_written = emit(base_record)
         if o.status == "partial":
@@ -1592,7 +1606,7 @@ def run_phase1(args) -> int:
 
 def run_phase3(args) -> int:
     ids_csv = (getattr(args, "ids", "") or "").strip()
-    if not ids_csv or set(ids_csv) <= {","}:
+    if not _has_id_tokens(ids_csv):
         # The phase-3 skill's step-10 scope warning, mechanized: a library-wide
         # sweep is a dedicated hours-long task, never a verb call. Exit 2, not
         # a prose warning an agent can skip.
@@ -1739,9 +1753,15 @@ def run_audit_cmd(args: argparse.Namespace) -> int:
         return 2
     if args.id is not None:
         if args.path:
-            print("ERROR: --id audits a library book; drop the directory argument.")
+            print(
+                "ERROR: --id audits a library book; drop the directory argument.",
+                file=sys.stderr,
+            )
             return 2
         id_list = [s.strip() for s in str(args.id).split(",") if s.strip()]
+        if not id_list:
+            print("ERROR: --id requires at least one book id.", file=sys.stderr)
+            return 2
         if args.json and len(id_list) != 1:
             # Each run_single writes the file wholesale; two ids would leave
             # only the second book's report behind with no warning.

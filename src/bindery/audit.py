@@ -686,22 +686,14 @@ def load_book(path: Path) -> Book:
         for name in names:
             if name.endswith("/"):
                 continue
-            _read(name)
-
-        # The fixed-layout analyzer's resolution signal (issue #43): a
-        # bounded header read per image entry, parsed for dimensions and
-        # nothing else. The bytes are not retained.
-        for name in names:
-            if not name.lower().endswith(_IMAGE_SUFFIXES):
-                continue
-            try:
-                with z.open(name) as f:
-                    head = f.read(65536)
-            except Exception:
-                continue
-            dims = _image_dimensions(head)
-            if dims is not None:
-                image_dims[name] = dims
+            blob = _read(name)
+            # The fixed-layout analyzer needs only an image header. The
+            # full read above already had to decompress the image for CRC.
+            if blob is not None and name.lower().endswith(_IMAGE_SUFFIXES):
+                dims = _image_dimensions(blob[:65536])
+                if dims is not None:
+                    image_dims[name] = dims
+            del blob
 
         docs: dict[str, str] = {}
         for doc in spine:
