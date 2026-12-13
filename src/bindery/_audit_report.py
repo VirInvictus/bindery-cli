@@ -12,7 +12,7 @@ def _shell_dir(r: dict) -> tuple[bool, str, list[str]]:
         f"({r['missing_frac'] * 100:.0f}%)"
     ]
     status = "OK"
-    if r["spine_docs"] and r["genuine_frac"] >= 0.5:
+    if r["manifest_total"] and r["genuine_frac"] >= 0.5:
         status = (
             "SHELL: the manifest names files the archive never carried; "
             "re-source, never repair"

@@ -97,11 +97,15 @@ are listed as "reported, not flagged" and never move the exit code.
 `cover` reports EPUB 2 cover metadata, the EPUB 3 `cover-image` declaration,
 and whether their paths resolve relative to the package document.
 `tocdrift` compares the NCX and EPUB 3 table of contents at matching targets,
-reporting missing targets and different labels. Both are advisory.
+reporting missing targets and different labels. The comparison includes nested
+NCX chapters and reads only the EPUB 3 navigation marked as the table of contents.
+Both checks are advisory.
 
 ## Accessibility (`a11y`)
 
-`audit all PATH` and `audit all --id ID` include an advisory report on images
+Run `bindery audit a11y` for accessibility checks alone. `bindery audit all`
+includes the same report in directory, library, and single-book modes. The
+advisory report lists images
 missing alternative text, documents missing a root language, missing
 accessibility metadata, and empty or root-absolute link targets. Decorative
 and hidden images are excluded from the alternative-text count.

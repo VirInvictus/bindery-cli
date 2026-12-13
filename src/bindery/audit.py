@@ -41,7 +41,7 @@ metadata and structural validators cannot see. The analyzer inventory:
                the book is a shell of a series-wide manifest and needs a
                re-source, never a repair (advisory)
   imagescan    image-page books and fixed layouts, including scan resolution
-  a11y         advisory accessibility checks in directory and single-book runs
+  a11y         advisory checks for alt text, language, metadata, and link targets
   all          run the available analyzers in one archive read per book
 
 The body-text analyzers began as standalone scripts (audit_epub_content.py /
@@ -76,10 +76,8 @@ Exit codes:
     0 = clean (THIN empty-text hits are advisory and do not fail the run)
     1 = a real problem found (foreign content, baked page numbers, empty book,
         OCR-damaged prose) or a scan error
-    2 = setup error (missing DB / library, or no .epub files in directory)
-    3 = a flagged run whose --tag apply ALSO failed (1 from findings, 2 from
-        the tagging write; documented here because it surfaced unexplained
-        on a tagging failure)
+    2 = setup error or failed report or tag write
+    3 = findings or a scan error together with a failed report or tag write
 """
 
 import html
@@ -92,8 +90,13 @@ from urllib.parse import unquote as _pct_decode
 from xml.etree import ElementTree as ET
 
 from bindery.pagination import ROMAN_MAX, ROMAN_RE, roman_value
+from bindery.transforms import (
+    _scan_doctype_span,
+    fix_named_entities,
+    has_image_element,
+    without_script_or_style,
+)
 from bindery.transforms import body_visible_text as _body_visible_text
-from bindery.transforms import has_image_element, without_script_or_style
 from bindery.transforms import visible_text as _visible_text
 
 from ._audit_analyzers import analyze_a11y as analyze_a11y
@@ -1967,32 +1970,45 @@ def _cover_sections(advisory) -> int:
 # ----------------------------------------------------------------------------
 
 
+def _parse_navigation_xml(markup: str) -> ET.Element | None:
+    # Older NCX and XHTML documents can declare a DTD. Drop that declaration
+    # before parsing so audit can read ordinary files without expanding entities.
+    span = _scan_doctype_span(markup)
+    if span is not None:
+        markup = markup[: span[0]] + markup[span[1] :]
+    markup, _ = fix_named_entities(markup)
+    return _safe_xml_parse(markup.encode("utf-8"))
+
+
 def _toc_labels_from_nav(nav_html: str) -> list[tuple[str, str]]:
-    """(label, target) pairs from an EPUB3 nav toc document, in order."""
-    pairs: list[tuple[str, str]] = []
-    for m in re.finditer(
-        r"<a\s[^>]*href\s*=\s*[\"']([^\"']+)[\"'][^>]*>(.*?)</a>",
-        nav_html,
-        re.IGNORECASE | re.DOTALL,
-    ):
-        label = _visible_text(m.group(2))
-        pairs.append((label, m.group(1).strip()))
-    return pairs
+    """(label, target) pairs from EPUB 3 toc navigation only, in order."""
+    root = _parse_navigation_xml(nav_html)
+    if root is None:
+        return []
+    xhtml = "{http://www.w3.org/1999/xhtml}" if root.tag.startswith("{") else ""
+    epub_type = "{http://www.idpf.org/2007/ops}type"
+    return [
+        (" ".join(" ".join(anchor.itertext()).split()), href)
+        for nav in root.iter(f"{xhtml}nav")
+        if "toc" in nav.get(epub_type, "").split()
+        for anchor in nav.iter(f"{xhtml}a")
+        if (href := anchor.get("href", "").strip())
+    ]
 
 
 def _toc_points_from_ncx(ncx: str) -> list[tuple[str, str]]:
-    """(label, target) pairs from an NCX navMap, in document order."""
-    pairs: list[tuple[str, str]] = []
-    for np in re.finditer(r"<navPoint\b.*?</navPoint>", ncx, re.IGNORECASE | re.DOTALL):
-        body = np.group(0)
-        lm = re.search(r"<text[^>]*>(.*?)</text>", body, re.IGNORECASE | re.DOTALL)
-        cm = re.search(
-            r"<content[^>]+src\s*=\s*[\"']([^\"']+)[\"']",
-            body,
-            re.IGNORECASE,
-        )
-        label = _visible_text(lm.group(1)) if lm else ""
-        pairs.append((label, cm.group(1).strip() if cm else ""))
+    """(label, target) pairs from an NCX navMap, including nested points."""
+    root = _parse_navigation_xml(ncx)
+    if root is None:
+        return []
+    ns = "{http://www.daisy.org/z3986/2005/ncx/}" if root.tag.startswith("{") else ""
+    pairs = []
+    for navmap in root.findall(f"./{ns}navMap"):
+        for point in navmap.iter(f"{ns}navPoint"):
+            label = point.findtext(f"./{ns}navLabel/{ns}text", default="")
+            content = point.find(f"./{ns}content")
+            src = content.get("src", "").strip() if content is not None else ""
+            pairs.append((" ".join(label.split()), src))
     return pairs
 
 
@@ -2946,6 +2962,17 @@ def _imagescan_sections(hits, fxl_hits) -> int:
     return rc
 
 
+def _a11y_sections(advisory) -> None:
+    if not advisory:
+        print(f"{GREEN}{BOLD}a11y CLEAN{RESET}: no accessibility advisories.")
+        return
+    print(f"{YELLOW}{BOLD}ACCESSIBILITY ADVISORIES ({len(advisory)}){RESET}")
+    for book_id, title, tag, lines in sorted(advisory):
+        print(f"  {YELLOW}#{book_id}{RESET} [{tag}] {title}")
+        for line in lines:
+            print(f"    {line}")
+
+
 def _shell_sections(advisory) -> int:
     """Print the shell advisories; the analyzer never fails a run."""
     if advisory:
@@ -3128,6 +3155,7 @@ def run_library(
     cover_advisory: list[tuple] = []
     tocdrift_advisory: list[tuple] = []
     contamination_advisory: list[tuple] = []
+    a11y_advisory: list[tuple] = []
     corrupt_hits: list[tuple] = []
     obfuscated_hits: list[tuple] = []
     spine_hits: list[tuple] = []
@@ -3182,10 +3210,9 @@ def run_library(
             r = analyze_content(book)
             langs = declared.get(book_id, set())
             decl = ",".join(sorted(langs)) if langs else "?"
-            expected = any(lang != "eng" for lang in langs) or any(
-                t.startswith("NonFic.Language.") for t in tags
-            )
-            for category, detail in findings(r):
+            expected = _expected_foreign(langs, tags)
+            hits = findings(r)
+            for category, detail in hits:
                 if category == "NON-LATIN SCRIPT":
                     nonlatin_hits.append(
                         (book_id, title, tag, expected, f"{detail}; declared={decl}")
@@ -3196,7 +3223,7 @@ def run_library(
                     )
                 else:
                     signature_hits.append((book_id, title, tag, expected, detail))
-            _record_verdict(record, "content", _content_dir(r))
+            _record_verdict(record, "content", _content_verdict(hits, expected))
 
         if "pagenumbers" in selected:
             r = analyze_pagenumbers(book)
@@ -3283,6 +3310,12 @@ def run_library(
             # never a failure
             _record_verdict(record, "contamination", (False, status, lines))
 
+        if "a11y" in selected:
+            verdict = _a11y_dir(analyze_a11y(book))
+            _record_verdict(record, "a11y", verdict)
+            if verdict[2]:
+                a11y_advisory.append((book_id, title, tag, verdict[2]))
+
     print(f"Scanned {scanned} EPUBs in {library_root}\n")
     rc = 0
     multi = len(selected) > 1
@@ -3311,8 +3344,12 @@ def run_library(
             rc |= _tocdrift_sections(tocdrift_advisory)
         elif key == "contamination":
             rc |= _contamination_sections(contamination_advisory)
-        else:
+        elif key == "a11y":
+            _a11y_sections(a11y_advisory)
+        elif key == "ocr":
             rc |= _ocr_sections(ocr_found)
+        else:
+            raise AssertionError(f"Unwired audit analyzer: {key}")
         if multi:
             print()
 
@@ -3345,7 +3382,7 @@ def run_library(
             scanned=scanned,
             error_count=len(errors),
         ):
-            rc |= 1
+            rc |= 2
 
     if audit_tag:
         rc |= _apply_audit_tag(
@@ -3404,11 +3441,28 @@ def _apply_audit_tag(
     return 0
 
 
-def _content_dir(r: dict) -> tuple[bool, str, list[str]]:
-    hits = findings(r)
+def _expected_foreign(langs, tags) -> bool:
+    return any(lang != "eng" for lang in langs) or any(
+        tag.startswith("NonFic.Language.") for tag in tags
+    )
+
+
+def _content_verdict(
+    hits: list[tuple[str, str]], expected: bool = False
+) -> tuple[bool, str, list[str]]:
     if not hits:
         return False, "OK", []
-    return True, "REVIEW", [f"{cat}: {detail}" for cat, detail in hits]
+    problem = not expected or any(cat == "INJECTION SIGNATURE" for cat, _ in hits)
+    details = [
+        f"{cat}: {detail}"
+        + (" (expected-foreign)" if expected and cat != "INJECTION SIGNATURE" else "")
+        for cat, detail in hits
+    ]
+    return problem, "REVIEW" if problem else "ADVISORY", details
+
+
+def _content_dir(r: dict) -> tuple[bool, str, list[str]]:
+    return _content_verdict(findings(r))
 
 
 def _pagenum_dir(r: dict) -> tuple[bool, str, list[str]]:
@@ -3541,11 +3595,12 @@ def run_directory(
                 for ln in lines:
                     ui.tqdm.write(f"          {ln}")
         else:
-            _key, problem, status, lines = verdicts[0]
-            color = RED if problem else (YELLOW if status != "OK" else GREEN)
-            ui.tqdm.write(f"  {color}{status:<6}{RESET} {path.name}")
-            for ln in lines:
-                ui.tqdm.write(f"      {ln}")
+            visible = [verdict for verdict in verdicts if verdict[2] != "OK"]
+            for _key, problem, status, lines in visible or verdicts[:1]:
+                color = RED if problem else (YELLOW if status != "OK" else GREEN)
+                ui.tqdm.write(f"  {color}{status:<6}{RESET} {path.name}")
+                for ln in lines:
+                    ui.tqdm.write(f"      {ln}")
     print()
 
     json_ok = True
@@ -3562,7 +3617,7 @@ def run_directory(
             error_count=errors,
         )
 
-    rc = 0 if json_ok else 1
+    rc = 0 if json_ok else 2
     if problems == 0 and errors == 0:
         print(f"{GREEN}{BOLD}CLEAN{RESET}: no problems in {len(epubs)} file(s).")
         return rc
@@ -3611,6 +3666,7 @@ def run_single(
             return 2
         title = rec["title"]
         tags = rec["tags"]
+        expected = _expected_foreign(rec.get("languages", ()), tags)
         try:
             path = Path(db.get_format_path(book_id, "EPUB", verify=True))
         except (ValueError, FileNotFoundError) as e:
@@ -3624,28 +3680,28 @@ def run_single(
         spine_r = spine_integrity(book)
     except Exception as e:
         print(f"ERROR reading {path.name}: {type(e).__name__}: {e}")
-        if json_path is not None:
-            write_audit_json(
-                json_path,
-                [
-                    {
-                        "id": book_id,
-                        "title": title,
-                        "path": str(path),
-                        "status": "error",
-                        "error": f"{type(e).__name__}: {e}",
-                        "verdicts": {},
-                    }
-                ],
-                root=library_root,
-                selected=selected,
-                min_chars=min_chars,
-                thin_chars=thin_chars,
-                max_doc_chars=max_doc_chars,
-                scanned=0,
-                error_count=1,
-            )
-        return 1  # the error record is best-effort; the run already failed
+        if json_path is not None and not write_audit_json(
+            json_path,
+            [
+                {
+                    "id": book_id,
+                    "title": title,
+                    "path": str(path),
+                    "status": "error",
+                    "error": f"{type(e).__name__}: {e}",
+                    "verdicts": {},
+                }
+            ],
+            root=library_root,
+            selected=selected,
+            min_chars=min_chars,
+            thin_chars=thin_chars,
+            max_doc_chars=max_doc_chars,
+            scanned=0,
+            error_count=1,
+        ):
+            return 3
+        return 1
 
     tag_display = tags[0] if tags else "?"
     print(f"Auditing #{book_id} [{tag_display}] {title}\n  {path}\n")
@@ -3661,7 +3717,12 @@ def run_single(
             # Corruption or DRM owns the body-text story for this book;
             # reporting EMPTY here would be the wrong disease.
             continue
-        problem, status, lines = dispatch[key](book)
+        if key == "content" and expected:
+            problem, status, lines = _content_verdict(
+                findings(analyze_content(book)), expected
+            )
+        else:
+            problem, status, lines = dispatch[key](book)
         if problem:
             problems += 1
         verdicts.append((key, problem, status, lines))
@@ -3711,9 +3772,9 @@ def run_single(
         for ln in lines:
             print(f"{prefix}    {ln}")
 
-    rc = 0 if json_ok else 1
+    rc = 0 if json_ok else 2
     if problems:
-        rc = 1
+        rc |= 1
         print(f"\n{RED}{BOLD}FOUND{RESET}: {problems} problem(s) need review.")
     else:
         print(f"\n{GREEN}{BOLD}CLEAN{RESET}: book #{book_id} passed the audit.")
@@ -3721,6 +3782,10 @@ def run_single(
         rc |= _apply_audit_tag(
             library_root,
             tag,
-            {key: [book_id] for key, problem, _s, _l in verdicts if problem},
+            {
+                key: [book_id]
+                for key, problem, status, _lines in verdicts
+                if problem and status != "FIXED-LAYOUT"
+            },
         )
     return rc

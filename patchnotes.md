@@ -1,5 +1,23 @@
 # bindery-cli Patch Notes
 
+## v1.9.10 (2026-12-13)
+
+### Report accessibility findings and preserve audit exit codes
+
+Run `bindery audit a11y` by itself or as part of `audit all` in every audit
+mode. The library report and JSON include its advisory findings.
+
+Single-analyzer directory scans show damaged archives and missing spine
+content. The table of contents comparison includes nested NCX chapters
+and uses only the EPUB 3 table of contents. Books with every declared
+spine document missing receive the shell advisory.
+
+A failed audit report write returns exit 2, or 3 when the audit also
+found a problem. Declared foreign-language content remains advisory
+in JSON. Single-book tagging skips low-resolution fixed layouts.
+
+Suite: 1311 tests.
+
 ## v1.9.9 (2026-12-13)
 
 ### Strengthen compatibility checks and refresh the Calibre lock

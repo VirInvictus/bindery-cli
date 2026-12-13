@@ -1167,10 +1167,10 @@ specification, so the analyzer resolves them against the OPF's own directory (th
 spine-resolution basis), not the archive root: a subdirectory-OPF package reads its
 cover correctly, and a root-level image cannot satisfy a nested package's cover
 reference. `tocdrift` diffs the two tables of contents
-an EPUB 3 book may carry (the NCX navMap against the nav document), reporting
-entries each side is missing and labels that disagree; it feeds decisions, never a
-rewrite (ToC synthesis is out of the repair charter permanently). Both never flag a
-book and never move the exit code.
+an EPUB 3 book may carry. It compares all NCX navMap levels with the EPUB 3 nav
+marked as the table of contents and reports missing targets and differing labels.
+The comparison can read navigation documents with a DOCTYPE by removing the
+declaration before parsing. Both checks produce advisories and leave the exit code alone.
 
 `shell` is the shell-book detector: what fraction of the manifest's content hrefs
 name files the archive does not contain, on the denominator of resolved plus
@@ -1183,7 +1183,7 @@ recoverable): at 50% or more the book reads SHELL, re-source never repair; a boo
 whose "missing" is all recoverable reads ADVISORY naming `--encode-ref-delims`.
 Advisory by contract.
 
-Directory and single-book `audit all` runs include the advisory `a11y` analyzer (issue #70 item 5, the
+Every audit mode supports the advisory `a11y` analyzer, individually and in `audit all` (the
 Calibre polish check's accessibility slice, narrowed to what a text scan can
 honestly answer): it counts images missing `alt` (decorative roles and
 aria-hidden excluded), names documents whose root carries no `lang`/`xml:lang`,
@@ -1226,9 +1226,9 @@ In library mode, EPUB files are resolved through `cquarry.db.CalibreDB.get_forma
 storage-layout logic is not duplicated here. The scan itself still writes nothing. The opt-in
 `--tag TAG` pass applies `TAG` to flagged books via `cquarry.write.WritableCalibreDB`, the
 separate trigger-safe write module (it registers Calibre's `title_sort`/`uuid4` SQL functions,
-bumps `books.last_modified`, and cleans link tables before tag deletion). THIN emptytext
-advisories stay untagged; already-tagged books are skipped; a missing file is a scan error, not a
-silent skip. The tag write is lock-class: REFUSED with exit 1 while Calibre is running.
+bumps `books.last_modified`, and cleans link tables before tag deletion). THIN emptytext,
+low-resolution fixed layouts, and catalogued foreign-language content stay untagged.
+An injection signature flags the book regardless of its declared language. The tag write is lock-class: REFUSED with exit 1 while Calibre is running.
 `--id` scopes the run to comma-separated Calibre book ids through cquarry's single-entity
 `get_book()` fetch (no library-wide cache; incompatible with the directory argument).
 
@@ -1242,12 +1242,9 @@ and a scan error becomes its own record (`status: "error"`, an `error` message, 
 All three modes write it (directory, library, and single-book); `--json` with `--id` accepts
 exactly one book id, since each single-book run writes the file wholesale.
 
-Exit codes: the audit verb runs its own contract, the inverse of the repair verbs'
-shape (0 clean, 1 usage, 2 trouble): 0 clean, 1 when any book was flagged (a flag is
-the audit's trouble, so it takes the trouble slot), 2 for its own usage errors (a
-path that is not a directory, a directory with no EPUBs, an unknown book id) and
-for tagging-setup failure, and 3 when findings coexist with a failed `--json` or
-`--tag` write. Argparse-level misuse exits 2 everywhere, before any validation runs.
+Audit exits 0 on a clean run, 1 for findings or scan errors, 2 for usage or setup
+errors or a failed `--json` or `--tag` write, and 3 when findings or scan errors
+coexist with a failed write. Argparse-level misuse exits 2 before validation.
 
 ## Observe subcommand (read-only census)
 

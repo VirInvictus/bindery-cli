@@ -196,6 +196,31 @@ class TocDriftTests(unittest.TestCase):
         self.assertEqual(r["nav_entries"], 2)
         self.assertEqual(audit._tocdrift_dir(r)[1], "OK")
 
+    def test_nested_ncx_and_toc_nav_agree_after_entity_decoding(self):
+        files = self._files(
+            [("One &amp; Two", "text.xhtml?a=1&amp;b=2"), ("Child", "text.xhtml#two")]
+        )
+        files["toc.ncx"] = (
+            '<!DOCTYPE ncx SYSTEM "ncx-2005-1.dtd">'
+            '<ncx xmlns="http://www.daisy.org/z3986/2005/ncx/"><navMap>'
+            "<navPoint><navLabel><text>One &amp; Two</text></navLabel>"
+            '<content src="text.xhtml?a=1&amp;b=2"/>'
+            "<navPoint><navLabel><text>Child</text></navLabel>"
+            '<content src="text.xhtml#two"/></navPoint></navPoint>'
+            "</navMap></ncx>"
+        )
+        files["nav.xhtml"] = files["nav.xhtml"].replace(
+            "</body>",
+            '<nav epub:type="landmarks"><a href="extra.xhtml">Landmark</a></nav>'
+            '<nav epub:type="page-list"><a href="text.xhtml#page">Page 1</a></nav></body>',
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            result = analyze_tocdrift(
+                load_book(_epub(tmp, self._opf_with_nav(), files))
+            )
+        self.assertEqual((result["ncx_points"], result["nav_entries"]), (2, 2))
+        self.assertEqual(audit._tocdrift_dir(result)[1], "OK")
+
     def test_missing_nav_entry_is_drift(self):
         with tempfile.TemporaryDirectory() as tmp:
             book = load_book(
