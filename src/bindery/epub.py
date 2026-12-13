@@ -417,6 +417,7 @@ class RepairReport:
     # otherwise reopen each file once per side just to count names (#66).
     entry_count: int = 0
     out_entry_count: int = 0
+    renamed_entries: dict[str, str] = field(default_factory=dict)
 
     def add(self, counts: dict[str, int]) -> None:
         for k, v in counts.items():
@@ -4585,6 +4586,7 @@ def repair_epub(
                 out_item.external_attr = item.external_attr
                 out_item.compress_type = item.compress_type
                 report.add({"entries_renamed": 1})
+                report.renamed_entries[name] = out_item.filename
                 report.files_changed += 1
             else:
                 out_item = copy.copy(item)

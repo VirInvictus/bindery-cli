@@ -190,6 +190,14 @@ class JsonParsing(unittest.TestCase):
         ):
             self.assertEqual(run_epubcheck(_BOOK), CheckResult(0, 0, 0))
 
+    def test_relative_book_is_passed_as_an_absolute_path(self):
+        with mock.patch(
+            "bindery.validate.subprocess.run",
+            return_value=_completed(stdout=_json_output(0, 0, 0)),
+        ) as run:
+            run_epubcheck(Path("fiction.epub"), timeout=1)
+        self.assertEqual(run.call_args.args[0][1], str(Path("fiction.epub").absolute()))
+
     def test_invocation_asks_for_json_and_pins_the_jvm_locale(self) -> None:
         with mock.patch(
             "bindery.validate.subprocess.run",

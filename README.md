@@ -225,8 +225,9 @@ structured breakdown of every fix that fired. It is written on every outcome,
 including nothing-to-do and rejected. On a probe, `output` is null and `applied` is
 false.
 
-Use `--diff` to print a unified diff of the candidate's changed text entries.
-It works with a probe or with an explicit output path.
+Use `--diff` to preview added, deleted, renamed, and edited text entries.
+Binary additions, deletions, and renames appear by name. The preview works
+with or without an explicit output path.
 
 ## Sweeping a library
 

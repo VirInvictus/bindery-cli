@@ -7,15 +7,18 @@ import csv
 import difflib
 import importlib.util
 import json
+import posixpath
 import shutil
 import subprocess
 import sys
 import tempfile
 import zipfile
+from contextlib import closing
 from itertools import islice
 from pathlib import Path
 
 from . import __version__, fastsweep
+from ._archive import norm_path
 from ._config import ORACLES, ConfigError, config_path, configured_oracle, save_oracle
 from ._phase_reports import (
     _phase1_decisions,
@@ -49,7 +52,14 @@ from .audit import (
 from .audit import (
     run_library as run_audit_library,
 )
-from .epub import RepairFlags, ncx_uid_mismatch, repair_epub, spine_resolution
+from .epub import (
+    RepairFlags,
+    _locate_opf,
+    _manifest_media_type_map,
+    ncx_uid_mismatch,
+    repair_epub,
+    spine_resolution,
+)
 from .library import (
     CalibreIdResolver,
     atomic_replace,
@@ -60,6 +70,7 @@ from .library import (
 from .observe import run_observe
 from .validate import (
     CheckResult,
+    OracleFailure,
     OracleTimeout,
     epubcheck_available,
     gate,
@@ -102,8 +113,12 @@ def _epubveri_for_gate(args) -> str | None:
     return binary
 
 
-def _measure(path: Path, epubveri_binary: str | None, **options) -> CheckResult | None:
+def _measure(
+    path: Path, epubveri_binary: str | None, *, report_failure: bool = False, **options
+) -> CheckResult | None:
     if epubveri_binary is not None:
+        if report_failure:
+            options["report_failure"] = True
         return run_epubveri(path, binary=epubveri_binary, **options)
     return run_epubcheck(path, **options)
 
@@ -152,24 +167,39 @@ def process_book(
             fixes=report.fixes,
             ncx_uid_synced=report.ncx_uid_synced,
             watermark_refusals=report.watermark_refusals,
+            renamed_entries=report.renamed_entries,
         )
 
     timed_out = False
+    oracle_error = None
 
     if before is None:
         try:
-            before = _measure(epub, epubveri_binary, entry_count=report.entry_count)
+            before = _measure(
+                epub,
+                epubveri_binary,
+                entry_count=report.entry_count,
+                report_failure=True,
+            )
         except OracleTimeout:
             timed_out = True
+        except OracleFailure as exc:
+            oracle_error = str(exc)
     after = None
     if before is not None:
         try:
             options = {"diagnostic": True} if diagnostic and not epubveri_binary else {}
             after = _measure(
-                repaired, epubveri_binary, entry_count=report.out_entry_count, **options
+                repaired,
+                epubveri_binary,
+                entry_count=report.out_entry_count,
+                report_failure=True,
+                **options,
             )
         except OracleTimeout:
             timed_out = True
+        except OracleFailure as exc:
+            oracle_error = str(exc)
     if before is None or after is None:
         # Validation was requested but the oracle failed (crash, timeout, unparsable
         # output). This is "error", not "unvalidated": the gate did not accept the
@@ -177,7 +207,7 @@ def process_book(
         # A timeout after the scaled budget and the retry says so by name (issue
         # #15): the flake must not read as a crash.
         engine = "epubveri" if epubveri_binary else "epubcheck"
-        reason = f"{engine} {'timeout' if timed_out else 'failed'}"
+        reason = oracle_error or f"{engine} {'timeout' if timed_out else 'failed'}"
         return Outcome(
             epub,
             "error",
@@ -185,8 +215,10 @@ def process_book(
             after,
             summary + f" ({reason})",
             fixes=report.fixes,
+            oracle_error=oracle_error,
             ncx_uid_synced=report.ncx_uid_synced,
             watermark_refusals=report.watermark_refusals,
+            renamed_entries=report.renamed_entries,
         )
     verdict = gate(before, after)
     if verdict == "noop" and before.fatals > 0:
@@ -305,6 +337,7 @@ def process_book(
         fixes=report.fixes,
         ncx_uid_synced=report.ncx_uid_synced,
         watermark_refusals=report.watermark_refusals,
+        renamed_entries=report.renamed_entries,
     )
 
 
@@ -348,6 +381,13 @@ def _select(
         yield epub
 
 
+def _sweep_display_path(path: Path, root: Path) -> Path:
+    try:
+        return path.relative_to(root)
+    except ValueError:
+        return path
+
+
 def _sweep_select(
     epubs,
     only: str,
@@ -365,7 +405,7 @@ def _sweep_select(
     classify it as an error."""
     for epub in epubs:
         if not quiet:
-            tqdm.write(f"[sweep] {epub.relative_to(root)}", file=sys.stderr)
+            tqdm.write(f"[sweep] {_sweep_display_path(epub, root)}", file=sys.stderr)
         try:
             counts = _measure(epub, epubveri_binary)
         except OracleTimeout:
@@ -417,24 +457,29 @@ def _sweep_select_parallel(
         progress = (
             None if quiet else tqdm(total=len(todo), desc="Sweeping", unit="book")
         )
-        for start in range(0, len(todo), workers):
-            window = todo[start : start + workers]
-            futures = [ex.submit(_oracle, epub) for epub in window]
-            for epub, fut in zip(window, futures, strict=True):
-                c = fut.result()
-                if not quiet:
-                    tqdm.write(f"[sweep] {epub.relative_to(root)}", file=sys.stderr)
-                    progress.update(1)
-                if c is not None:
-                    checks[epub] = c
-                if only == "fatals":
-                    keep = c is None or c.fatals > 0
-                else:  # only == "all": skip clean books
-                    keep = c != CheckResult(0, 0, 0)
-                if keep:
-                    yield epub
-        if progress is not None:
-            progress.close()
+        try:
+            for start in range(0, len(todo), workers):
+                window = todo[start : start + workers]
+                futures = [ex.submit(_oracle, epub) for epub in window]
+                for epub, fut in zip(window, futures, strict=True):
+                    c = fut.result()
+                    if not quiet:
+                        tqdm.write(
+                            f"[sweep] {_sweep_display_path(epub, root)}",
+                            file=sys.stderr,
+                        )
+                        progress.update(1)
+                    if c is not None:
+                        checks[epub] = c
+                    if only == "fatals":
+                        keep = c is None or c.fatals > 0
+                    else:  # only == "all": skip clean books
+                        keep = c != CheckResult(0, 0, 0)
+                    if keep:
+                        yield epub
+        finally:
+            if progress is not None:
+                progress.close()
 
 
 # Everything a run did not (or could not) auto-repair; the --manual-list export.
@@ -696,6 +741,19 @@ class _HelpJsonAction(argparse.Action):
         raise SystemExit(0)
 
 
+def _repair_prerequisites(args, root: Path) -> tuple[Path | None, str | None]:
+    backup_dir = Path(args.backup).expanduser() if args.backup else None
+    if backup_dir is not None and backup_dir.resolve().is_relative_to(root.resolve()):
+        raise ConfigError(
+            "--backup directory is inside the library root; its copies would be "
+            "swept as candidates on the next run. Use a directory outside the library."
+        )
+    epubveri_binary = _epubveri_for_gate(args)
+    if not args.no_validate and epubveri_binary is None and not epubcheck_available():
+        raise ConfigError("epubcheck not found. install it or pass --no-validate.")
+    return backup_dir, epubveri_binary
+
+
 def run_library(args, *, phase1: bool = False) -> int:
     root = Path(args.path).expanduser()
     if args.apply and args.install_to_calibre:
@@ -745,33 +803,11 @@ def run_library(args, *, phase1: bool = False) -> int:
         )
         return 1
 
-    backup_dir = Path(args.backup).expanduser() if args.backup else None
-    if backup_dir is not None:
-        # A backup directory inside the library root would have its .epub-named
-        # copies swept as candidates on the next run (and replaced in place):
-        # backups must live outside the tree being swept (2026-09-08).
-        # Validated before the epubcheck check: argument errors are argument
-        # errors, whatever the environment looks like.
-        try:
-            backup_dir.resolve().relative_to(root.resolve())
-        except ValueError:
-            pass
-        else:
-            print(
-                "error: --backup directory is inside the library root; its "
-                "copies would be swept as candidates on the next run. Use a "
-                "directory outside the library.",
-                file=sys.stderr,
-            )
-            return 1
-
     validate = not args.no_validate
-    epubveri_binary = _epubveri_for_gate(args)
-    if validate and epubveri_binary is None and not epubcheck_available():
-        print(
-            "error: epubcheck not found. install it or pass --no-validate.",
-            file=sys.stderr,
-        )
+    try:
+        backup_dir, epubveri_binary = _repair_prerequisites(args, root)
+    except ConfigError as exc:
+        print(f"error: {exc}", file=sys.stderr)
         return 1
 
     keep = getattr(args, "backup_keep", None)
@@ -881,7 +917,8 @@ def run_library(args, *, phase1: bool = False) -> int:
         # probing every book in the tree. Draining it here (rather than iterating it in
         # the loop) is what lets the progress line show the real denominator: a tree
         # with 3 candidates under --limit 20 used to count "[1/20]".
-        candidates = list(islice(selected, args.limit))
+        with closing(selected):
+            candidates = list(islice(selected, args.limit))
         header = f"limit={args.limit}"
     else:
         candidates = list(selected)
@@ -1153,26 +1190,11 @@ def run_library(args, *, phase1: bool = False) -> int:
     )
 
 
-def _print_repair_diff(src: Path, repaired: Path, cap: int = 3000) -> None:
-    """The --diff preview (issue #70 item 6): a unified diff of every text
-    entry the candidate changed, from the source archive to the repaired
-    one. Display material only -- the gate never sees it, and a missing
-    or unreadable candidate prints nothing (the report above already says
-    why). Per-entry output caps at `cap` lines so a reserialized
-    monolithic document cannot flood the terminal."""
-
-    def entries(path: Path):
-        with zipfile.ZipFile(path) as z:
-            return {n: z.read(n) for n in z.namelist() if not n.endswith("/")}
-
-    if not repaired.exists():
-        return
-    try:
-        before = entries(src)
-        after = entries(repaired)
-    except (zipfile.BadZipFile, OSError):
-        return
-    text_suffixes = (
+def _print_repair_diff(
+    src: Path, repaired: Path, cap: int = 3000, *, renames: dict[str, str] | None = None
+) -> None:
+    """Preview candidate entry changes without decompressing binary assets."""
+    suffixes = (
         ".xhtml",
         ".html",
         ".htm",
@@ -1183,20 +1205,80 @@ def _print_repair_diff(src: Path, repaired: Path, cap: int = 3000) -> None:
         ".ncx",
         ".svg",
         ".txt",
+        ".smil",
     )
-    for name in before:
-        if name not in after or not name.lower().endswith(text_suffixes):
-            continue
-        a = before[name].decode("utf-8", "replace").splitlines()
-        b = after[name].decode("utf-8", "replace").splitlines()
-        if a == b:
-            continue
-        diff = list(
-            difflib.unified_diff(a, b, fromfile=f"a/{name}", tofile=f"b/{name}")
+
+    def entries(archive: zipfile.ZipFile) -> tuple[set[str], set[str]]:
+        files = {name for name in archive.namelist() if not name.endswith("/")}
+        text = {
+            name
+            for name in files
+            if name == "mimetype" or name.lower().endswith(suffixes)
+        }
+        opf = _locate_opf(archive)
+        if opf:
+            text.add(opf)
+            types = _manifest_media_type_map(
+                archive.read(opf).decode("utf-8", "replace"), posixpath.dirname(opf)
+            )
+            content = {
+                norm_path(name)
+                for name, media in types.items()
+                if media.lower() in ("application/xhtml+xml", "text/html")
+            }
+            text.update(name for name in files if norm_path(name) in content)
+        return files, text
+
+    def lines(archive: zipfile.ZipFile, name: str | None) -> list[str]:
+        return (
+            archive.read(name).decode("utf-8", "replace").splitlines() if name else []
         )
-        if len(diff) > cap:
-            diff = diff[:cap] + [f"... (diff truncated at {cap} lines)"]
-        print("\n".join(diff))
+
+    try:
+        with zipfile.ZipFile(src) as before, zipfile.ZipFile(repaired) as after:
+            old, old_text = entries(before)
+            new, new_text = entries(after)
+            removed, added = old - new, new - old
+            pairs: list[tuple[str | None, str | None]] = [
+                (name, name) for name in sorted((old & new) & (old_text | new_text))
+            ]
+            for previous, current in sorted((renames or {}).items()):
+                if previous in removed and current in added:
+                    pairs.append((previous, current))
+                    removed.remove(previous)
+                    added.remove(current)
+            pairs.extend((name, None) for name in sorted(removed))
+            pairs.extend((None, name) for name in sorted(added))
+            for previous, current in pairs:
+                if previous and current and previous != current:
+                    print(f"Renamed {previous} -> {current}")
+                elif previous is None and current not in new_text:
+                    print(f"Added {current}")
+                elif current is None and previous not in old_text:
+                    print(f"Deleted {previous}")
+                if previous not in old_text and current not in new_text:
+                    continue
+                a = lines(before, previous if previous in old_text else None)
+                b = lines(after, current if current in new_text else None)
+                if not a and not b and previous != current:
+                    if previous is None:
+                        print(f"Added {current}")
+                    elif current is None:
+                        print(f"Deleted {previous}")
+                diff = difflib.unified_diff(
+                    a,
+                    b,
+                    fromfile=f"a/{previous}" if previous else "/dev/null",
+                    tofile=f"b/{current}" if current else "/dev/null",
+                    lineterm="",
+                )
+                head = list(islice(diff, cap + 1))
+                if len(head) > cap:
+                    head = head[:cap] + [f"... (diff truncated at {cap} lines)"]
+                if head:
+                    print("\n".join(head))
+    except (zipfile.BadZipFile, OSError, RuntimeError, NotImplementedError):
+        return
 
 
 def run_repair(args) -> int:
@@ -1251,7 +1333,7 @@ def run_repair(args) -> int:
             emit(record)
             return 1
         if getattr(args, "diff", None) and o.status != "error":
-            _print_repair_diff(src, work / "repaired.epub")
+            _print_repair_diff(src, work / "repaired.epub", renames=o.renamed_entries)
         base_record = repair_record(o, dst)
         if o.status == "nochange":
             print("no applicable fixes; nothing written.")
@@ -1265,9 +1347,12 @@ def run_repair(args) -> int:
         if o.status == "error":
             engine = "epubveri" if epubveri_binary else "epubcheck"
             print(
-                f"{engine} failed; nothing written (pass --no-validate to skip the gate).",
+                f"{o.oracle_error or engine + ' failed'}; nothing written "
+                "(pass --no-validate to skip the gate).",
                 file=sys.stderr,
             )
+            if o.oracle_error:
+                base_record["error"] = o.oracle_error
             emit(base_record)
             return 1
         ba = f"{o.before} -> {o.after}  " if o.before else ""
@@ -1363,6 +1448,8 @@ def _probe_version(cmd: list[str]) -> str | None:
         )
     except (OSError, subprocess.TimeoutExpired):
         return None
+    if r.returncode:
+        return None
     line = (r.stdout or r.stderr).strip().splitlines()
     return line[0].strip() if line else None
 
@@ -1426,8 +1513,10 @@ def run_doctor(args) -> int:
 
     if epubcheck_available():
         path = shutil.which("epubcheck") or ""
-        ver = _probe_version(["epubcheck", "--version"]) or "(version probe failed)"
-        print(f"epubcheck:   {ver}  [{path}]")
+        ver = _probe_version(["epubcheck", "--version"])
+        print(f"epubcheck:   {ver or '(version probe failed)'}  [{path}]")
+        if ver is None:
+            problems.append("epubcheck is on PATH but its version probe failed.")
     elif selected == "epubcheck":
         problems.append(
             "epubcheck is the selected repair oracle and was not found on PATH. "
@@ -1458,8 +1547,10 @@ def run_doctor(args) -> int:
     print()
 
     if shutil.which("java"):
-        ver = _probe_version(["java", "-version"]) or "(version probe failed)"
-        print(f"java:        {ver} (the epubcheck daemon can run)")
+        ver = _probe_version(["java", "-version"])
+        print(f"java:        {ver or '(version probe failed)'}")
+        if ver is None:
+            problems.append("java is on PATH but its version probe failed.")
     else:
         print(
             "java:        not found (optional: runs fall back to the per-book "
@@ -1508,6 +1599,22 @@ def run_phase1(args) -> int:
             "note: dry run -- --backup does nothing without --apply-lossy",
             file=sys.stderr,
         )
+    root_arg = str(root)
+    if root_arg.startswith("-"):
+        root_arg = f"./{root_arg}"
+    argv = ["library", root_arg, "--sweep", "--only", "all", "--all"]
+    if getattr(args, "oracle", None):
+        argv += ["--oracle", args.oracle]
+    if apply:
+        argv += ["--apply"]
+        if args.backup:
+            argv += [f"--backup={args.backup}"]
+    try:
+        _repair_prerequisites(_library_argv(argv), root)
+    except ConfigError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
+
     mode = "APPLY-LOSSY" if apply else "READ-ONLY"
     print(f"Bindery run phase1 ({mode}): {root}\n")
 
@@ -1519,17 +1626,9 @@ def run_phase1(args) -> int:
     print(
         "\n== stage 2/2: gated repair sweep (validation, watermarks, repairability) =="
     )
-    root_arg = str(root)
-    if root_arg.startswith("-"):
-        root_arg = f"./{root_arg}"
-    argv = ["library", root_arg, "--sweep", "--only", "all", "--all"]
-    if getattr(args, "oracle", None):
-        argv += ["--oracle", args.oracle]
-    if apply:
-        argv += ["--apply"]
-        if args.backup:
-            argv += [f"--backup={args.backup}"]
     repair_payload, repair_rc = _repair_sweep(argv, phase1=True)
+    if repair_rc == 1 and not repair_payload:
+        return 1
 
     rep_by_key = {
         str(Path(r["path"]).resolve()): r for r in repair_payload.get("books", [])
@@ -1649,6 +1748,8 @@ def run_phase3(args) -> int:
     if getattr(args, "oracle", None):
         argv += ["--oracle", args.oracle]
     repair_payload, repair_rc = _repair_sweep(argv)
+    if repair_rc == 1 and not repair_payload:
+        return 1
     books = repair_payload.get("books", [])
     before, after, projected = _pre_post_summary(books)
     decisions = _phase3_decisions(books)
@@ -1776,6 +1877,10 @@ def run_audit_cmd(args: argparse.Namespace) -> int:
                 bid = int(raw)
             except ValueError:
                 print(f"ERROR: --id {raw!r} is not a book id.", file=sys.stderr)
+                rc |= 2
+                continue
+            if not -(2**63) <= bid < 2**63:
+                print(f"ERROR: --id {raw!r} is out of range.", file=sys.stderr)
                 rc |= 2
                 continue
             rc |= run_single(
@@ -1983,8 +2088,8 @@ def build_parser() -> argparse.ArgumentParser:
     r.add_argument(
         "--diff",
         action="store_true",
-        help="print a unified diff of every text entry the candidate "
-        "changed (probe or written run alike; the diff is display "
+        help="show added, deleted, renamed, or changed entries (unified diff "
+        "for text, names only for binary changes; the diff is display "
         "material and never part of the gate)",
     )
     _add_repair_flags(r)

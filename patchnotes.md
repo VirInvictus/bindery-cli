@@ -1,5 +1,26 @@
 # bindery-cli Patch Notes
 
+## v1.10.0 (2026-12-13)
+
+### Improve repair previews and command diagnostics
+
+The repair diff shows added, removed, and renamed entries, including
+extensionless content. It lists binary additions, removals, and renames
+without reading their content.
+
+Phase 1 checks repair prerequisites before it audits the books. Both
+phases omit the results summary when the sweep fails at setup. JSON
+reports are replaced atomically. An unusable EPUBVeri report gives the
+reason for the validation failure.
+
+Doctor reports failed validator version probes. Scoped sweeps handle
+relative paths and close progress displays when a limit stops the scan.
+Audit rejects out-of-range Calibre IDs and reads accessibility attributes
+from actual elements. The config command leaves a malformed settings
+file intact and tells the user how to recover it.
+
+Suite: 1344 tests.
+
 ## v1.9.12 (2026-12-13)
 
 ### Keep EPUB reference repairs and plugin imports consistent

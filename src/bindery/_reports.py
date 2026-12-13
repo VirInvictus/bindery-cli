@@ -3,6 +3,9 @@
 from __future__ import annotations
 
 import json
+import os
+import stat
+import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal, NotRequired, TypedDict
@@ -22,6 +25,8 @@ class Outcome:
     fixes: dict[str, int] = field(default_factory=dict)
     ncx_uid_synced: bool = False
     watermark_refusals: int = 0
+    renamed_entries: dict[str, str] = field(default_factory=dict)
+    oracle_error: str | None = None
 
 
 class CheckCounts(TypedDict):
@@ -99,4 +104,25 @@ def repair_record(outcome: Outcome, output: Path | None) -> RepairRecord:
 
 
 def write_json(path: Path, payload: object) -> None:
-    path.write_text(json.dumps(payload, indent=2) + "\n")
+    try:
+        target = path.resolve()
+    except RuntimeError as exc:
+        raise OSError(str(exc)) from exc
+    try:
+        mode = stat.S_IMODE(target.stat().st_mode)
+    except FileNotFoundError:
+        mode = None
+    temporary = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="w", encoding="utf-8", dir=target.parent, delete=False
+        ) as file:
+            temporary = Path(file.name)
+            json.dump(payload, file, indent=2)
+            file.write("\n")
+            if mode is not None:
+                temporary.chmod(mode)
+        os.replace(temporary, target)
+    finally:
+        if temporary is not None:
+            temporary.unlink(missing_ok=True)
