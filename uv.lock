@@ -8,7 +8,7 @@ resolution-markers = [
 
 [[package]]
 name = "bindery-cli"
-version = "1.9.8"
+version = "1.9.9"
 source = { editable = "." }
 dependencies = [
     { name = "cquarry", marker = "python_full_version >= '3.14'" },
@@ -41,11 +41,11 @@ wheels = [
 
 [[package]]
 name = "cquarry"
-version = "1.31.0"
+version = "2.1.0"
 source = { registry = "https://pypi.org/simple" }
-sdist = { url = "https://files.pythonhosted.org/packages/b0/88/a6f608ea9ee8ce535c42b3484d375653b71aa2cdd68413386a5ec7421c01/cquarry-1.31.0.tar.gz", hash = "sha256:0995dbda23e1563c0df8945126b910ad73fab6e4915848813b12cf7d9948d356", size = 457394, upload-time = "2026-12-01T18:52:48.077Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/8e/5b/257d95497fc99031d77ac89269f284d6810bd6d58ee5c15a9106e21ac207/cquarry-2.1.0.tar.gz", hash = "sha256:a94ac19d838570e219bdf97ff6f2af9dd875d114019e6481f9b9cfd29da99cd1", size = 483424, upload-time = "2026-12-12T20:47:26.107Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/b8/5c/d162c7124d08712926223c70886ff3e08f03623fac147120abad282ebd4d/cquarry-1.31.0-py3-none-any.whl", hash = "sha256:0c4551bc51752c973188562aa6906cbde36b17103e160ccd0d3e90a9b354aa8e", size = 164397, upload-time = "2026-12-01T18:52:46.875Z" },
+    { url = "https://files.pythonhosted.org/packages/a1/2a/8655d93c46c4230eb4efb70781d4442a08a24405fe9a17460ae972ded8e6/cquarry-2.1.0-py3-none-any.whl", hash = "sha256:ad16018e983e9a9d236d6a06516362119da49b0e20a1d3eb8def6497456f24e5", size = 191149, upload-time = "2026-12-12T20:47:24.548Z" },
 ]
 
 [[package]]

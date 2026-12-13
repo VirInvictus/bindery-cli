@@ -557,6 +557,7 @@ class _HelpJsonAction(argparse.Action):
                 "130": "interrupted",
                 "per_verb": {
                     "config": "0 displayed or saved; 1 configuration error",
+                    "doctor": "0 always; the output reports diagnostics",
                     "repair": "0 clean/probed/written (a probe writes "
                     "nothing, not even the sibling; partial writes, exit 0); "
                     "1 trouble or invocation problem; never 2",

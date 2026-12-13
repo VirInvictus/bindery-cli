@@ -1,5 +1,23 @@
 # bindery-cli Patch Notes
 
+## v1.9.9 (2026-12-13)
+
+### Strengthen compatibility checks and refresh the Calibre lock
+
+The Python 3.12 and 3.13 CI jobs now exercise seven more modules without
+the Calibre stack. Plugin behavior tests load the built zip in isolation,
+and a local grammar check covers every module shipped in it on Python
+3.11. Direct test-file runs now reach all their test cases.
+
+Added command-line coverage for presentational-attribute stripping and
+fixture coverage for SVG references, media pruning, and watermark
+refusals. The help and repair reference describe the shipped options.
+
+The development lock resolves cquarry 2.1.0 on Python 3.14 and above.
+Bindery keeps its existing supported cquarry range.
+
+Suite: 1304 tests.
+
 ## v1.9.8 (2026-12-12)
 
 ### Preserve audit counts and report remaining validation errors

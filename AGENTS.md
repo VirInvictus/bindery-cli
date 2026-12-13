@@ -37,7 +37,7 @@ runs `python -m oceanstrip` is dead.
   core is exactly five well-formedness fixes (prolog junk, duplicate `xmlns`, bare
   `&`, named entities, void self-closing), the NCX pipeline, and the mimetype fix.
   Every core fix must render identically to the author's intent: never add, remove,
-  or reorder visible content. Everything else is opt-in (36 structural repairs, four
+  or reorder visible content. Everything else is opt-in (40 structural repairs, four
   lossy strips, five safe opt-ins, plus `--reserialize`; the inventory is `_REPAIR_FLAG_TABLE`
   and spec.md). A new fix never touches content without its own flag. If a candidate
   repair cannot be made deterministically safe, it does not belong here: report it
@@ -46,9 +46,9 @@ runs `python -m oceanstrip` is dead.
   of the gate. Apply a validated repair only when that gate accepts it. Respect
   the two-mode logic in `validate.gate` (fatal-fixing tolerates
   error unmasking; error-cleanup does not). The lossy strips, `--fix-cover`,
-  `--encode-url-spaces`, and `--fix-media-types` are accepted by `validate.no_worse`
-  or its promotion, because their gain is invisible to epubcheck, so it only forbids
-  a regression. `--encode-ref-delims` rides its own keyed bar. Changing any bar, or
+  `--encode-url-spaces`, `--fix-media-types`, and the four OPF hygiene repairs
+  use `validate.no_worse` or its promotion. Their gains lie outside the fatal
+  and error counts. `--encode-ref-delims` rides its own keyed bar. Changing any bar, or
   the veto, means re-running the library dry run.
 - **Library writes are sacred.** Replacement stays atomic (a temp file in the same
   directory, then `os.replace`), touches only the `.epub`, preserves mode, and is

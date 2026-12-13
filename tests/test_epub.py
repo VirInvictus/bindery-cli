@@ -2709,10 +2709,6 @@ class TestActualOpfAndAnchorAttributes(unittest.TestCase):
         )
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class TestFixContainer(unittest.TestCase):
     """Phase 16 B1: generate META-INF/container.xml at the located OPF. The
     gateway repair: a missing or stale container is an epubcheck fatal that
@@ -6048,6 +6044,11 @@ class TestMediaRefGraph(unittest.TestCase):
                 "<body>"
                 '<video src="gone.mp4">Fallback text stays.</video>'
                 '<audio src="also-gone.mp3"></audio>'
+                '<video poster="gone-poster.png"><source src="gone-source.mp4"/></video>'
+                '<object data="gone-object.bin">Object fallback.</object>'
+                '<svg xmlns="http://www.w3.org/2000/svg" '
+                'xmlns:xlink="http://www.w3.org/1999/xlink">'
+                '<image xlink:href="gone-image.png"/></svg>'
                 '<img src="here.png" alt="ok"/>'
                 "</body></html>"
             ),
@@ -6063,14 +6064,64 @@ class TestMediaRefGraph(unittest.TestCase):
             src = self._book(td, entries)
             dst = Path(td) / "out.epub"
             report = repair_epub(src, dst, RepairFlags(prune_missing=True))
-            self.assertEqual(report.fixes.get("missing_media_refs_stripped"), 2)
+            self.assertEqual(report.fixes.get("missing_media_refs_stripped"), 6)
             with zipfile.ZipFile(dst) as z:
                 c1 = z.read("OEBPS/c1.xhtml").decode()
             self.assertIn("Fallback text stays.", c1)
             self.assertIn("<video>Fallback text stays.</video>", c1)
             self.assertNotIn("gone.mp4", c1)
             self.assertNotIn("also-gone.mp3", c1)
+            self.assertIn("<video><source/></video>", c1)
+            self.assertIn("<object>Object fallback.</object>", c1)
+            self.assertIn("<image/>", c1)
+            for name in (
+                "gone-poster.png",
+                "gone-source.mp4",
+                "gone-object.bin",
+                "gone-image.png",
+            ):
+                self.assertNotIn(name, c1)
             self.assertIn('src="here.png"', c1)
+
+    def test_standalone_svg_reference_repairs(self):
+        svg = (
+            '<svg xmlns="http://www.w3.org/2000/svg" '
+            'xmlns:xlink="http://www.w3.org/1999/xlink">'
+            '<image xlink:href="fig[1].png"/><image xlink:href="fig#2.png"/>'
+            '<image xlink:href="missing.png"/><image xlink:href="keep.png"/></svg>'
+        )
+        with tempfile.TemporaryDirectory() as td:
+            src = Path(td) / "in.epub"
+            dst = Path(td) / "out.epub"
+            write_zip(
+                src,
+                [
+                    ("mimetype", "application/epub+zip"),
+                    ("art.svg", svg),
+                    ("fig[1].png", b"bracketed"),
+                    ("fig#2.png", b"delimited"),
+                    ("keep.png", b"kept"),
+                ],
+            )
+            report = repair_epub(
+                src,
+                dst,
+                RepairFlags(
+                    encode_ref_brackets=True,
+                    encode_ref_delims=True,
+                    prune_missing=True,
+                ),
+            )
+            self.assertEqual(report.fixes["bracket_refs_encoded"], 1)
+            self.assertEqual(report.fixes["refs_delim_encoded"], 1)
+            self.assertEqual(report.fixes["missing_media_refs_stripped"], 1)
+            with zipfile.ZipFile(dst) as archive:
+                self.assertEqual(
+                    archive.read("art.svg").decode(),
+                    svg.replace("fig[1].png", "fig%5B1%5D.png")
+                    .replace("fig#2.png", "fig%232.png")
+                    .replace(' xlink:href="missing.png"', ""),
+                )
 
     def test_mathml_and_switch_properties_declared(self):
         entries = {
@@ -6207,3 +6258,28 @@ class TestCensusCoverage(unittest.TestCase):
             self._census_of(entries),
             frozenset({"OEBPS/plate-art.png"}),
         )
+
+
+class TestWatermarkRefusalReport(unittest.TestCase):
+    def test_refusal_is_reported_without_rewriting_the_document(self):
+        text = (
+            '<html xmlns="http://www.w3.org/1999/xhtml"><body><p>Opening.</p>'
+            '<a href="https://oceanofpdf.com/free">Our long review of this book '
+            "written by the editor</a><p>Closing.</p></body></html>"
+        )
+        with tempfile.TemporaryDirectory() as td:
+            src = Path(td) / "in.epub"
+            dst = Path(td) / "out.epub"
+            write_zip(
+                src, [("mimetype", "application/epub+zip"), ("chapter.xhtml", text)]
+            )
+            report = repair_epub(src, dst, RepairFlags(strip_watermarks=True))
+            self.assertTrue(report)
+            self.assertEqual(report.total, 0)
+            self.assertEqual(report.watermark_refusals, 1)
+            with zipfile.ZipFile(dst) as archive:
+                self.assertEqual(archive.read("chapter.xhtml"), text.encode())
+
+
+if __name__ == "__main__":
+    unittest.main()

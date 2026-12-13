@@ -19,6 +19,7 @@ import zipfile
 from contextlib import redirect_stdout
 from pathlib import Path
 
+from bindery._repair_options import _REPAIR_FLAG_TABLE
 from bindery.cli import main
 
 try:
@@ -111,6 +112,13 @@ def _fixtures() -> dict:
     }
     return {
         "--fix-opf-scheme": (scheme_entries, "opf_scheme_stripped"),
+        "--strip-presentational-attrs": (
+            {
+                "OEBPS/content.opf": _opf([c1], [r1]),
+                "OEBPS/c1.xhtml": _doc('<p align="center">Keep this paragraph.</p>'),
+            },
+            "presentational_attrs_stripped",
+        ),
         "--fix-ids": (
             {
                 "OEBPS/content.opf": _opf([_item("1bad", "c1.xhtml")], [_ref("1bad")]),
@@ -649,6 +657,22 @@ def _fixtures() -> dict:
 
 
 class FlagEndToEndTests(unittest.TestCase):
+    def test_fixtures_cover_the_registered_repair_flags(self):
+        self.assertEqual(
+            set(_fixtures()),
+            {
+                "--" + dest.replace("_", "-")
+                for rows in _REPAIR_FLAG_TABLE.values()
+                for dest, _, _ in rows
+            },
+        )
+
+    def test_strip_presentational_attrs(self):
+        self.assertEqual(
+            self._fixes_for("--strip-presentational-attrs"),
+            {"presentational_attrs_stripped": 1},
+        )
+
     def _fixes_for(self, flag: str) -> dict:
         entries, _ = _fixtures()[flag]
         with tempfile.TemporaryDirectory() as td:
@@ -978,10 +1002,6 @@ class FlagEndToEndTests(unittest.TestCase):
         )
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class OpfHygieneEndToEndTests(unittest.TestCase):
     """The four OPF-hygiene flags (issue #70 item 4), driven from argv
     through the unmocked core like FlagEndToEndTests."""
@@ -1034,3 +1054,7 @@ class OpfHygieneEndToEndTests(unittest.TestCase):
         self.assertGreaterEqual(
             self._fixes_for("--fix-spine-mimes")["spine_mimes_normalized"], 1
         )
+
+
+if __name__ == "__main__":
+    unittest.main()

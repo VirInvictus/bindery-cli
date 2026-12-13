@@ -1742,10 +1742,6 @@ class TestRealAttributeRemoval(unittest.TestCase):
         ET.fromstring(patched)
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class TestFixDoubleColonTags(unittest.TestCase):
     """--fix-double-colon-tags: an XML name can carry at most one colon, so
     a pseudo-tag whose name contains `::` is never markup -- every
@@ -2126,3 +2122,7 @@ class TestScopeConfinedRewrites(unittest.TestCase):
         out2, n2 = fix_missing_title("<html><body><title/></body></html>")
         self.assertEqual(n2, 1)
         self.assertIn("<title>Unknown</title>", out2)
+
+
+if __name__ == "__main__":
+    unittest.main()

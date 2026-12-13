@@ -126,9 +126,10 @@ findings. [epubcheck](https://github.com/w3c/epubcheck) is the default.
 
 Introducing a new fatal is always rejected. The lossy strips cannot show a gain to
 epubcheck (a baked-in page number is valid markup), so they are accepted when the
-result is **no worse** instead: no new fatals, no new errors. Three structural flags
-are held to the same no-worse bar because their gains sit where epubcheck's counts do
-not look: `--fix-cover`, `--encode-url-spaces`, and `--fix-media-types`.
+result is **no worse** instead: no new fatals, no new errors. The same bar applies to `--fix-cover`,
+`--encode-url-spaces`, `--fix-media-types`, `--fix-ncx-ref`, `--dedupe-opf-entries`,
+`--strip-empty-identifiers`, and `--fix-spine-mimes`. Their gains fall outside
+the fatal and error counts.
 
 One structural check rides above the counts. The repairer compares how much of the
 book's spine resolves before and after (reading-order entry, to manifest item, to

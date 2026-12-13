@@ -627,10 +627,6 @@ class TestInstallFormat(unittest.TestCase):
         self.assertEqual(self._dirtied(root), [1])
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class TestAtomicReplaceFailure(unittest.TestCase):
     """atomic_replace's failure path: temp cleaned, target untouched, and the
     exception re-raised (failure-injection test demanded by the 2026-09-08
@@ -679,3 +675,7 @@ class TestInstallToCalibreWiring(unittest.TestCase):
         self.assertFalse(args.install_to_calibre)
         args = build_parser().parse_args(["library", "/tmp", "--install-to-calibre"])
         self.assertTrue(args.install_to_calibre)
+
+
+if __name__ == "__main__":
+    unittest.main()

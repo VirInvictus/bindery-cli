@@ -766,15 +766,16 @@ and is left alone, as is an external scheme.
 
 ### `--fix-item-properties`
 
-declare scripted/svg/remote-resources on EPUB3 manifest items (OPF-014).
+declare content properties on EPUB3 manifest items (OPF-014).
 
 Scan each content document for what epubcheck wants declared (OPF-014, "The
 property X should be declared in the OPF"): `scripted` from a classic script,
 module, script processing directive, or `<form>`, `svg` from an `<svg>`
 element, and `remote-resources` from HTTP(S) references in `src`, `link href`,
-or a CSS `url()` in an inline style or style block. Data blocks, comments, and
-display text do not count. The tokens are merged into the owning manifest
-item's `properties` attribute, sorted and deduplicated.
+or a CSS `url()` in an inline style or style block. Declare `mathml` for MathML
+and `switch` for `<epub:switch>`. Data blocks, comments, and display text do
+not count. The tokens are merged into the owning manifest item's `properties`
+attribute, sorted and deduplicated.
 
 EPUB 3 packages only: on EPUB 2 the attribute is itself a finding, so there the
 flag does nothing and the finding stays in the report. Declares reality and

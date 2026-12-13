@@ -628,10 +628,6 @@ class DaemonPoolLogic(unittest.TestCase):
             self.assertEqual(pool._idle.qsize(), 1)  # reusable, not discarded
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class TestGateDirect(unittest.TestCase):
     """gate() and no_worse() had zero direct tests; the subtle fatal-fixing
     error-unmasking branch was asserted nowhere."""
@@ -667,3 +663,7 @@ class TestGateDirect(unittest.TestCase):
 
     def test_no_worse_allows_identical_counts(self) -> None:
         self.assertTrue(no_worse(CheckResult(0, 2, 5), CheckResult(0, 2, 5)))
+
+
+if __name__ == "__main__":
+    unittest.main()

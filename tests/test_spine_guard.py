@@ -688,10 +688,6 @@ class DelimsBarPrecedenceTests(_TempBook):
         self.assertEqual(o.status, "accept")
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class OpfHygienePromotionTests(_TempBook):
     """The OPF-hygiene flags' gains (issue #70 item 4) sit on axes epubcheck
     does not score: a wired toc=, a deduped manifest, an empty identifier
@@ -792,3 +788,7 @@ class OpfHygienePromotionTests(_TempBook):
             CheckResult(1, 3, 0),
         )
         self.assertEqual(o.status, "partial")
+
+
+if __name__ == "__main__":
+    unittest.main()

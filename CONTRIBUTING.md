@@ -29,17 +29,17 @@ for the suite; a few tests also run against the real one when it is installed.
 - **No new dependencies without discussion.** Open an issue first. The runtime
   set is `tqdm`, `vir-tui`, and `cquarry`, with `html5lib` as the one optional
   extra.
-- **The five modules the Calibre plugin vendors must parse on Python 3.11.**
+- **The seven modules the Calibre plugin vendors must parse on Python 3.11.**
   Keep `except (A, B):` parenthesized. CI byte-compiles the plugin under 3.11
   to 3.14.
 
 ## Adding a flag
 
-The "Adding a flag" section of AGENTS.md has the five-step checklist. In short:
+The "Adding a flag" section of AGENTS.md has the four-step checklist. In short:
 add the transform and its `RepairFlags` field, add the row to
 `_REPAIR_FLAG_TABLE`, run `scripts/render_repairs_doc.py` to regenerate
-`docs/repairs.md` (a test fails when the page and the table disagree), add the
-`_flags_from_args` line, and add the spec entry and a test.
+`docs/repairs.md` (a test fails when the page and the table disagree), and add
+the spec entry and tests.
 
 ## Pull requests
 

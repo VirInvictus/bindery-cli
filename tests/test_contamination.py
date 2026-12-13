@@ -398,10 +398,6 @@ class ContractTests(unittest.TestCase):
         self.assertIn("Full Metal Panic! Volume 5", out)
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class TestShellAnalyzer(unittest.TestCase):
     """The shell-book detector (the 2026-11-04 Wandering Inn diagnosis):
     a manifest whose content hrefs mostly name files the archive never
@@ -509,3 +505,7 @@ class TestShellAnalyzer(unittest.TestCase):
         self.assertEqual(r["genuine_frac"], 0.75)
         _p, status, _lines = _shell_dir(r)
         self.assertIn("SHELL", status)
+
+
+if __name__ == "__main__":
+    unittest.main()
