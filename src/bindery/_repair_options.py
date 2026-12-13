@@ -542,6 +542,19 @@ _REPAIR_SPECS: dict[str, list[RepairSpec]] = {
             "container exists.",
         ),
         RepairSpec(
+            "fix_container_version",
+            "normalize a missing or mistaken OCF container version",
+            "Set the root version to `1.0` in a readable container that names an "
+            "existing EPUB package. Only an absent version or the literal `2.0` "
+            "qualifies. Every rootfile and its order are preserved.",
+        ),
+        RepairSpec(
+            "dedupe_guides",
+            "deduplicate identical OPF guide blocks in EPUB 2",
+            "Keep the first guide when all direct EPUB 2 package guide blocks "
+            "are byte-for-byte identical. Conflicting guides are left for review.",
+        ),
+        RepairSpec(
             "fix_media_types",
             "normalize wrong manifest media-types (magic-byte confirmed)",
             "Normalize wrong manifest media-type declarations (OPF-029, for example a "
@@ -724,14 +737,10 @@ _REPAIR_SPECS: dict[str, list[RepairSpec]] = {
         ),
         RepairSpec(
             "fix_package_version",
-            'rewrite package version="1.0" to "2.0" (OPF-001)',
-            "Rewrite a `<package>` element whose version attribute is the literal "
-            "`1.0` to `2.0` (OPF-001: an EPUB version epubcheck cannot parse). Only "
-            "the exact literal qualifies. A missing attribute (an OEB 1.0 package "
-            "needs a migration, not an attribute bump) or any other spelling refuses "
-            "the document untouched, and a `data-version` attribute is arbitrary "
-            "data, never rewritten. The gate decides whether the revalidation under "
-            "the new profile is a real decrease.",
+            "normalize known EPUB package version tokens (OPF-001)",
+            "Rewrite only the actual package version. The supported spellings "
+            "are `1.0` and `2.0.1` to `2.0`, and `3.1` to `3.0`. "
+            "Missing, ambiguous, and unknown versions remain untouched.",
             flag_field="package_version",
         ),
         RepairSpec(

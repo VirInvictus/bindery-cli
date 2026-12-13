@@ -562,6 +562,21 @@ container is missing or names a file the archive does not contain. This is the
 gateway defect: epubcheck stays fatal while the OPF is unfindable, so no repair
 can be gate-accepted on such a book until the container exists.
 
+### `--fix-container-version`
+
+normalize a missing or mistaken OCF container version.
+
+Set the root version to `1.0` in a readable container that names an existing
+EPUB package. Only an absent version or the literal `2.0` qualifies. Every
+rootfile and its order are preserved.
+
+### `--dedupe-guides`
+
+deduplicate identical OPF guide blocks in EPUB 2.
+
+Keep the first guide when all direct EPUB 2 package guide blocks are
+byte-for-byte identical. Conflicting guides are left for review.
+
 ### `--fix-media-types`
 
 normalize wrong manifest media-types (magic-byte confirmed).
@@ -727,14 +742,11 @@ have the `--strip-bad-attrs` drop.
 
 ### `--fix-package-version`
 
-rewrite package version="1.0" to "2.0" (OPF-001).
+normalize known EPUB package version tokens (OPF-001).
 
-Rewrite a `<package>` element whose version attribute is the literal `1.0` to
-`2.0` (OPF-001: an EPUB version epubcheck cannot parse). Only the exact literal
-qualifies. A missing attribute (an OEB 1.0 package needs a migration, not an
-attribute bump) or any other spelling refuses the document untouched, and a
-`data-version` attribute is arbitrary data, never rewritten. The gate decides
-whether the revalidation under the new profile is a real decrease.
+Rewrite only the actual package version. The supported spellings are `1.0` and
+`2.0.1` to `2.0`, and `3.1` to `3.0`. Missing, ambiguous, and unknown versions
+remain untouched.
 
 ### `--fix-doctype`
 

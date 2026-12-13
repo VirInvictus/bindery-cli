@@ -110,7 +110,25 @@ def _fixtures() -> dict:
         "OEBPS/c1.xhtml": plain,
         "OEBPS/k[1].htm": plain,
     }
+    guide = '<guide><reference type="text" href="c1.xhtml"/></guide>'
     return {
+        "--fix-container-version": (
+            {
+                "META-INF/container.xml": CONTAINER.replace(
+                    '<container version="1.0"', "<container"
+                ),
+                "OEBPS/content.opf": _opf([c1], [r1]),
+                "OEBPS/c1.xhtml": plain,
+            },
+            "container_version_fixed",
+        ),
+        "--dedupe-guides": (
+            {
+                "OEBPS/content.opf": _opf([c1], [r1], guide=guide + guide),
+                "OEBPS/c1.xhtml": plain,
+            },
+            "duplicate_guides_removed",
+        ),
         "--fix-opf-scheme": (scheme_entries, "opf_scheme_stripped"),
         "--strip-presentational-attrs": (
             {
@@ -665,6 +683,16 @@ class FlagEndToEndTests(unittest.TestCase):
                 for rows in _REPAIR_FLAG_TABLE.values()
                 for dest, _, _ in rows
             },
+        )
+
+    def test_fix_container_version(self):
+        self.assertEqual(
+            self._fixes_for("--fix-container-version")["container_version_fixed"], 1
+        )
+
+    def test_dedupe_guides(self):
+        self.assertEqual(
+            self._fixes_for("--dedupe-guides")["duplicate_guides_removed"], 1
         )
 
     def test_strip_presentational_attrs(self):

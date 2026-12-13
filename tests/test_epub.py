@@ -4037,6 +4037,17 @@ class TestFixPackageVersion(unittest.TestCase):
     carriers are exactly this spelling, and the 26th -- an OEB-1.0-namespace
     package with no version attribute -- is the designed refusal)."""
 
+    def test_only_the_real_version_token_is_changed(self):
+        for old, new in (("2.0.1", "2.0"), ("3.1", "3.0")):
+            with self.subTest(version=old):
+                prefix = """<!-- <package version="3.1"> -->
+                <opf:package data-version='3.1' title='see version="1.0"' """
+                opf = prefix + f'version="{old}">'
+                expected = prefix + f'version="{new}">'
+                self.assertEqual(fix_package_version(opf), (expected, 1))
+        ambiguous = '<package version="3.1" version="2.0.1">'
+        self.assertEqual(fix_package_version(ambiguous), (ambiguous, 0))
+
     def test_rewrites_double_quoted_one_dot_zero(self):
         opf = '<package xmlns="http://www.idpf.org/2007/opf" version="1.0" unique-identifier="id">'
         out, n = fix_package_version(opf)
@@ -4069,6 +4080,47 @@ class TestFixPackageVersion(unittest.TestCase):
 
         out, _ = fix_package_version('<package version="1.0">')
         self.assertEqual(package_version(out), 2)
+
+
+class TestContainerVersionAndGuides(unittest.TestCase):
+    def test_container_version_preserves_every_rendition(self):
+        rootfiles = (
+            '<rootfiles><rootfile full-path="alternate.pdf" media-type="application/pdf"/>'
+            '<rootfile full-path="book.opf" media-type="application/oebps-package+xml"/>'
+            "</rootfiles>"
+        )
+        for attrs in ("", " version='2.0'"):
+            text = "<ocf:container" + attrs + ">" + rootfiles + "</ocf:container>"
+            out, count = epub.fix_container_version(text)
+            expected = (
+                (
+                    '<ocf:container version="1.0">'
+                    if not attrs
+                    else "<ocf:container version='1.0'>"
+                )
+                + rootfiles
+                + "</ocf:container>"
+            )
+            self.assertEqual((out, count), (expected, 1))
+            self.assertEqual(epub.fix_container_version(out), (out, 0))
+
+    def test_conflicting_and_nested_guides_are_left_alone(self):
+        guide = '<guide><reference type="text" href="chapter.xhtml"/></guide>'
+        different = guide.replace("chapter.xhtml", "intro.xhtml")
+        start = (
+            '<package version="2.0"><metadata xmlns:dc="http://purl.org/dc/elements/1.1/">'
+            "<dc:title>Title</dc:title></metadata>"
+        )
+        for text in (
+            start + guide + different + "</package>",
+            start + "<metadata>" + guide + guide + "</metadata></package>",
+            '<package version="3.0">' + guide + guide + "</package>",
+        ):
+            self.assertEqual(epub.dedupe_guides(text), (text, 0))
+        self.assertEqual(
+            epub.dedupe_guides(start + guide * 3 + "</package>"),
+            (start + guide + "</package>", 2),
+        )
 
 
 class TestFixDoctype(unittest.TestCase):
