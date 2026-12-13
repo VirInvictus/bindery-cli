@@ -254,10 +254,6 @@ class TestEndToEnd(unittest.TestCase):
             self.assertNotRegex(out, r"<p>\d+</p>")  # no bare-number paragraphs left
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class TestSelfClosingParagraphs(unittest.TestCase):
     """issue #31: a self-closing <p .../> has no </p>; a block match starting
     there ran forward to the NEXT paragraph's close tag and welded both into
@@ -553,3 +549,7 @@ class TestDonJuanFixture(unittest.TestCase):
             shutil.copyfile(_DJ_FIXTURE, src)
             report = repair_epub(src, dst, RepairFlags(strip_pagination=True))
             self.assertEqual(report.fixes.get("stripped_pagination", 0), 0)
+
+
+if __name__ == "__main__":
+    unittest.main()

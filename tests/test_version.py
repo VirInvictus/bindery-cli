@@ -12,6 +12,7 @@ import unittest
 from pathlib import Path
 
 from bindery import VERSION as CODE_VERSION
+from scripts.build_plugin import VENDOR_MODULES
 
 
 class TestVersionSync(unittest.TestCase):
@@ -113,6 +114,18 @@ class TestSyntaxFloor(unittest.TestCase):
         # the tree has dozens of modules; a broken path glob must not
         # let the guard pass vacuously
         self.assertGreaterEqual(checked, 20)
+
+    def test_vendored_plugin_parses_under_calibre_grammar(self):
+        repo = Path(__file__).resolve().parents[1]
+        sources = [repo / "plugin" / "__init__.py"]
+        sources.extend(repo / "src" / "bindery" / name for name in VENDOR_MODULES)
+        for source in sources:
+            with self.subTest(path=source.relative_to(repo)):
+                ast.parse(
+                    source.read_text(encoding="utf-8"),
+                    filename=str(source),
+                    feature_version=(3, 11),
+                )
 
     def test_patchnotes_newest_heading_matches(self):
         # the docs-audit lesson: the release log's newest heading is a

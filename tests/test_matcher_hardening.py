@@ -260,10 +260,6 @@ class UpgradeRootTagMatcher(unittest.TestCase):
         self.assertIn('xml:lang="fr"', m.group(1))
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class AttrWalkerSpin(unittest.TestCase):
     """The sequential attribute walker (#47): _ATTR_STEP_RE is the one new
     matching surface; a failing candidate over an apostrophe-rich run must
@@ -285,3 +281,35 @@ class AttrWalkerSpin(unittest.TestCase):
             if q
         ]
         self.assertEqual(found, [("title", "see id='c1' here"), ("id", "c1")])
+
+
+class ReferenceMatcherBoundaries(unittest.TestCase):
+    def test_completed_tokens_match_but_truncated_tokens_do_not(self):
+        for matcher, complete, truncated in (
+            (transforms._STRAY_TOKEN_RE, '<p title="a > b">', '<p title="a'),
+            (transforms._SRC_HREF_ATTR_RE, ' href="a > b"', ' href="a'),
+            (
+                transforms._START_TAG_OR_PI_RE,
+                '<?xml-stylesheet href="a > b"?>',
+                '<?xml-stylesheet href="a',
+            ),
+            (epub._NCXP_TOKEN_RE, '<navPoint id="a > b">', '<navPoint id="a'),
+            (epub._RENAME_REF_ATTR_RE, ' href="a > b"', ' href="a'),
+            (epub._RENAME_CSS_URL_QUOTED_RE, 'url("a > b")', 'url("a'),
+        ):
+            with self.subTest(pattern=matcher.pattern):
+                self.assertIsNotNone(matcher.fullmatch(complete))
+                self.assertIsNone(matcher.search(truncated))
+
+    def test_downgrade_leaves_truncated_start_tag_alone(self):
+        self.assertEqual(
+            epub.downgrade_epub3_tags('<figure title="a'), ('<figure title="a', 0)
+        )
+        self.assertEqual(
+            epub.downgrade_epub3_tags('<figure title="a > b">'),
+            ('<div title="a > b" class="figure">', 1),
+        )
+
+
+if __name__ == "__main__":
+    unittest.main()

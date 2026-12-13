@@ -19,7 +19,7 @@ it does not attempt to fix arbitrary schema (RSC-005) violations, which are usua
 harmless to readers and not safely mechanizable.
 
 The deliberate exceptions to "semantics-preserving" come in opt-in groups. The
-thirty-six **structural repairs** (`--fix-opf-scheme`,`--fix-empty-body`, `--fix-missing-title`,
+forty **structural repairs** (`--fix-opf-scheme`, `--fix-empty-body`, `--fix-missing-title`,
 `--fix-id-colons`, `--fix-page-map`, `--strip-epub3-attrs`, `--downgrade-epub3-tags`,
 `--unwrap-block-in-inline`, `--strip-invalid-value`, `--unwrap-illegal-tags`,
 `--prune-missing-resources`, `--declare-missing-items`, `--strip-broken-anchors`,
@@ -211,7 +211,7 @@ applies.
 
 ### Opt-in: structural repairs
 
-Thirty-six repairs go past well-formedness and therefore require their own flag; none is ever
+Forty repairs go past well-formedness and therefore require their own flag; none is ever
 part of the default pipeline:
 
 - **`--fix-empty-body`**: `<p>&#160;</p>` inside a strictly empty `<body></body>` ("body
@@ -275,7 +275,7 @@ part of the default pipeline:
   EPUBCheck 5.4.0 improved from one error to none and Bindery wrote the
   repair. epubveri 0.58.0 found no issues before or after, so Bindery did
   not write an output. The existing acceptance gate is unchanged.
-- **`--opf-scheme`** (`--fix-opf-scheme`): drop the EPUB 2 `opf:scheme`
+- **`--fix-opf-scheme`**: drop the EPUB 2 `opf:scheme`
   attribute from every `<dc:identifier>` on an EPUB 3 package (RSC-005,
   attribute not allowed here; typically `calibredb embed_metadata`'s
   rewrite). The identifier keeps its `id`; the scheme value is converter

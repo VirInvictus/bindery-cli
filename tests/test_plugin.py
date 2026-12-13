@@ -17,6 +17,8 @@ import zipfile
 from collections import namedtuple
 from unittest.mock import patch
 
+from scripts import build_plugin
+
 REPO = pathlib.Path(__file__).resolve().parents[1]
 PLUGIN_DIR = REPO / "plugin"
 _Counts = namedtuple("_Counts", "fatals errors warnings")
@@ -94,17 +96,15 @@ def _install_calibre_stubs(config_dir: str) -> None:
         sys.modules.setdefault(name, mod)
 
 
-def _load_plugin_package():
-    """Import plugin/__init__.py exactly the way calibre's loader does: as
-    the package calibre_plugins.bindery_repair, with the vendored modules
-    resolvable as its submodules (plugin dir first, then src/bindery)."""
+def _load_plugin_package(package_dir):
+    """Import the built package with only its shipped modules on its path."""
     _install_calibre_stubs(tempfile.gettempdir())
     pkg = types.ModuleType("calibre_plugins")
     sys.modules.setdefault("calibre_plugins", pkg)
     spec = importlib.util.spec_from_file_location(
         "calibre_plugins.bindery_repair",
-        PLUGIN_DIR / "__init__.py",
-        submodule_search_locations=[str(PLUGIN_DIR), str(REPO / "src" / "bindery")],
+        package_dir / "__init__.py",
+        submodule_search_locations=[str(package_dir)],
     )
     module = importlib.util.module_from_spec(spec)
     sys.modules["calibre_plugins.bindery_repair"] = module
@@ -117,9 +117,6 @@ class TestPluginBuild(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
-        sys.path.insert(0, str(REPO / "scripts"))
-        import build_plugin
-
         cls.build_plugin = build_plugin
         cls.tmp = tempfile.TemporaryDirectory(prefix="bindery_plugin_")
         cls.zip_path = pathlib.Path(cls.tmp.name) / "test-plugin.zip"
@@ -128,7 +125,6 @@ class TestPluginBuild(unittest.TestCase):
     @classmethod
     def tearDownClass(cls):
         cls.tmp.cleanup()
-        sys.path.remove(str(REPO / "scripts"))
 
     def _entry(self, name: str) -> bytes:
         with zipfile.ZipFile(self.zip_path) as z:
@@ -194,11 +190,12 @@ class TestPluginRun(unittest.TestCase):
         global _PTF_DIR
         _PTF_DIR = tempfile.TemporaryDirectory(prefix="bindery_plugin_tmp_")
         cls._ptf_dir = _PTF_DIR
-        cls.plugin_module = _load_plugin_package()
-
-    @classmethod
-    def tearDownClass(cls):
-        cls._ptf_dir.cleanup()
+        cls.addClassCleanup(_PTF_DIR.cleanup)
+        package_dir = pathlib.Path(_PTF_DIR.name) / "bindery_repair"
+        archive = build_plugin.build(pathlib.Path(_PTF_DIR.name) / "plugin.zip")
+        with zipfile.ZipFile(archive) as plugin_zip:
+            plugin_zip.extractall(package_dir)
+        cls.plugin_module = _load_plugin_package(package_dir)
 
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory(prefix="bindery_plugin_run_")

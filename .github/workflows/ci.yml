@@ -50,7 +50,7 @@ jobs:
         # repair core, the plugin under calibre stubs, validate, the
         # version/grammar pins, the RSC-016 comment-hyphen fix, the
         # RepairFlags wiring pins, and the flags-driven real-core run.
-        # audit/library/CLI-stack tests stay on the 3.14 leg above.
+        # Tests that need the Calibre stack stay on the 3.14 leg above.
         python-version: ["3.12", "3.13"]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -67,6 +67,9 @@ jobs:
           tests.test_flags_real_core tests.test_spine_guard
           tests.test_observe tests.test_repairs_doc
           tests.test_fastsweep tests.test_upgrade
+          tests.test_matcher_hardening tests.test_opf_hygiene tests.test_space_renames
+          tests.test_help tests.test_xml_hardening tests.test_a11y
+          tests.test_cover_tocdrift
   plugin-compat:
     name: Parse-check the plugin zip under the interpreters Calibre embeds
     runs-on: ubuntu-latest

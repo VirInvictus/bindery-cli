@@ -417,10 +417,6 @@ class TestRemoval(unittest.TestCase):
         self.assertNotIn("oceanofpdf.com</a>", cleaned.lower())
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class TestAnchoredFallbackStampText(unittest.TestCase):
     """Issue #40: the tag-free fallback required only a short body; a
     sentence that merely sat inside a stamp href died with it. The body must
@@ -449,3 +445,7 @@ class TestAnchoredFallbackStampText(unittest.TestCase):
         self.assertEqual(removed, 1)
         self.assertEqual(refusals, 0)
         self.assertNotIn("OceanofPDF.com", out)
+
+
+if __name__ == "__main__":
+    unittest.main()

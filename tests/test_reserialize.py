@@ -68,10 +68,6 @@ class TestRootDetection(unittest.TestCase):
         self.assertEqual(reserialize_if_broken(doc), (doc, 0))
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class TestForeignContentNamespaces(unittest.TestCase):
     """Issue #54: a broken XHTML document carrying inline SVG or MathML used
     to reserialize with the reserved xmlns namespace bound to a generated
@@ -124,3 +120,7 @@ class TestForeignContentNamespaces(unittest.TestCase):
         out2, n2 = reserialize_if_broken(out)
         self.assertEqual(n2, 0)
         self.assertEqual(out2, out)
+
+
+if __name__ == "__main__":
+    unittest.main()
