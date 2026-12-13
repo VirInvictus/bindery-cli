@@ -1,5 +1,20 @@
 # bindery-cli Patch Notes
 
+## v1.9.11 (2026-12-13)
+
+### Keep validator counts accurate and clean up failed runs
+
+The EPUBCheck sweeps keep the finding IDs reported in JSON, including
+underscore and suffix IDs, and count additional locations. The daemon
+and sweeps read severity totals from the checker object.
+
+Parallel workers track a timeout against the book that used the budget.
+A stopped daemon closes its streams and reaps its JVM. Observe reports
+bad sampling options, missing preview results, and failed artifact
+writes. Both census engines keep the scanned path for symlinked books.
+
+Suite: 1319 tests.
+
 ## v1.9.10 (2026-12-13)
 
 ### Report accessibility findings and preserve audit exit codes

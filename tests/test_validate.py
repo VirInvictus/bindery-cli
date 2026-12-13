@@ -16,8 +16,10 @@ import json
 import os
 import subprocess
 import tempfile
+import threading
 import unittest
 import zipfile
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from unittest import mock
 
@@ -295,8 +297,7 @@ class FailureModes(unittest.TestCase):
         # timeout counts as the first attempt; the subprocess oracle runs
         # once, and its timeout is final.
         with mock.patch("bindery.validate._daemon_pool") as pool:
-            pool.check.return_value = None
-            pool.timed_out = True
+            pool.check.return_value = (None, True)
             with mock.patch(
                 "bindery.validate.subprocess.run",
                 side_effect=subprocess.TimeoutExpired(cmd="epubcheck", timeout=1),
@@ -309,8 +310,7 @@ class FailureModes(unittest.TestCase):
         # a plain daemon dead-answer (start failure, EOF, unparsable) never
         # spent the book's budget: the subprocess oracle keeps its retry
         with mock.patch("bindery.validate._daemon_pool") as pool:
-            pool.check.return_value = None
-            pool.timed_out = False
+            pool.check.return_value = (None, False)
             with mock.patch(
                 "bindery.validate.subprocess.run",
                 side_effect=subprocess.TimeoutExpired(cmd="epubcheck", timeout=1),
@@ -559,7 +559,7 @@ class DaemonPoolLogic(unittest.TestCase):
     def test_size_zero_disables_the_daemon_path(self) -> None:
         with mock.patch("bindery.validate._EpubcheckDaemon") as daemon_cls:
             pool = _DaemonPool(max_size=0)
-            self.assertIsNone(pool.check(_BOOK))
+            self.assertEqual(pool.check(_BOOK), (None, False))
             daemon_cls.assert_not_called()
 
     def test_broken_toolchain_exhausts_after_one_attempt(self) -> None:
@@ -570,8 +570,8 @@ class DaemonPoolLogic(unittest.TestCase):
             inst._start.return_value = False
             inst._proc = None
             pool = _DaemonPool(max_size=2)
-            self.assertIsNone(pool.check(_BOOK))
-            self.assertIsNone(pool.check(_BOOK))
+            self.assertEqual(pool.check(_BOOK), (None, False))
+            self.assertEqual(pool.check(_BOOK), (None, False))
             self.assertTrue(pool._exhausted)
             self.assertEqual(inst._start.call_count, 1)  # one attempt, not one per book
 
@@ -579,7 +579,7 @@ class DaemonPoolLogic(unittest.TestCase):
         pool = _DaemonPool(max_size=1)
         pool._live = 1  # the one slot is busy checking another book
         with mock.patch("bindery.validate._EpubcheckDaemon") as daemon_cls:
-            self.assertIsNone(pool.check(_BOOK))
+            self.assertEqual(pool.check(_BOOK), (None, False))
             daemon_cls.assert_not_called()
 
     def test_dead_daemon_without_a_success_exhausts_the_pool(self) -> None:
@@ -592,9 +592,9 @@ class DaemonPoolLogic(unittest.TestCase):
             inst.succeeded = False
             inst.timed_out = False
             pool = _DaemonPool(max_size=1)
-            self.assertIsNone(pool.check(_BOOK))
+            self.assertEqual(pool.check(_BOOK), (None, False))
             self.assertTrue(pool._exhausted)
-            self.assertIsNone(pool.check(_BOOK))
+            self.assertEqual(pool.check(_BOOK), (None, False))
 
     def test_first_book_timeout_does_not_exhaust_the_pool(self) -> None:
         # issue #63: a slow BOOK wedged the first daemon roundtrip; the pool
@@ -610,10 +610,9 @@ class DaemonPoolLogic(unittest.TestCase):
             inst.succeeded = False
             inst.timed_out = True
             pool = _DaemonPool(max_size=1)
-            self.assertIsNone(pool.check(_BOOK))
+            self.assertEqual(pool.check(_BOOK), (None, True))
             self.assertFalse(pool._exhausted)
-            self.assertTrue(pool.timed_out)  # run_epubcheck counts the budget
-            self.assertIsNone(pool.check(_BOOK))
+            self.assertEqual(pool.check(_BOOK), (None, True))
             self.assertEqual(inst._start.call_count, 2)  # a fresh daemon, not a give-up
 
     def test_alive_daemon_returns_to_the_idle_pool(self) -> None:
@@ -624,8 +623,56 @@ class DaemonPoolLogic(unittest.TestCase):
             inst.check.return_value = CheckResult(0, 0, 0)
             inst.succeeded = True
             pool = _DaemonPool(max_size=1)
-            self.assertEqual(pool.check(_BOOK), CheckResult(0, 0, 0))
+            inst.timed_out = False
+            self.assertEqual(pool.check(_BOOK), (CheckResult(0, 0, 0), False))
             self.assertEqual(pool._idle.qsize(), 1)  # reusable, not discarded
+
+
+class TestDaemonCleanupAndIsolation(unittest.TestCase):
+    def test_daemon_timeout_does_not_change_another_books_retry_count(self):
+        pool = _DaemonPool(max_size=2)
+        after_daemon = threading.Barrier(2)
+        worker = threading.local()
+        check = pool.check
+
+        def check_together(*args, **kwargs):
+            result = check(*args, **kwargs)
+            after_daemon.wait(timeout=10)
+            return result
+
+        def validate_book(daemon_timed_out):
+            worker.daemon = mock.Mock(timed_out=daemon_timed_out)
+            worker.daemon.check.return_value = None
+            with self.assertRaises(OracleTimeout):
+                run_epubcheck(Path(f"{daemon_timed_out}.epub"), timeout=1)
+
+        with (
+            mock.patch.object(pool, "check", side_effect=check_together),
+            mock.patch.object(pool, "_checkout", side_effect=lambda: worker.daemon),
+            mock.patch("bindery.validate._daemon_pool", pool),
+            mock.patch(
+                "bindery.validate.subprocess.run",
+                side_effect=subprocess.TimeoutExpired(cmd="epubcheck", timeout=1),
+            ) as run,
+            ThreadPoolExecutor(max_workers=2) as workers,
+        ):
+            list(workers.map(validate_book, (True, False)))
+        names = [Path(call.args[0][1]).name for call in run.call_args_list]
+        self.assertEqual(names.count("True.epub"), 1)
+        self.assertEqual(names.count("False.epub"), 2)
+
+    def test_stop_closes_pipes_reaps_the_process_and_unregisters_the_callback(self):
+        daemon = _EpubcheckDaemon()
+        proc = daemon._proc = mock.Mock()
+        proc.wait.side_effect = [subprocess.TimeoutExpired("java", 2), 0]
+        with mock.patch("bindery.validate.atexit.unregister") as unregister:
+            daemon.stop()
+            unregister.assert_called_once_with(daemon.stop)
+        proc.stdin.close.assert_called_once_with()
+        proc.stdout.close.assert_called_once_with()
+        self.assertEqual(proc.wait.call_args_list, [mock.call(timeout=2), mock.call()])
+        proc.kill.assert_called_once_with()
+        self.assertIsNone(daemon._proc)
 
 
 class TestGateDirect(unittest.TestCase):

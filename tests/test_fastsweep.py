@@ -4,8 +4,10 @@ the summary aggregates per code, and the JEP 330 launch answers real
 epubcheck counts when a Java toolchain is present."""
 
 import io
+import json
 import os
 import shutil
+import subprocess
 import tempfile
 import unittest
 import zipfile
@@ -13,7 +15,7 @@ from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest.mock import patch
 
-from bindery import fastsweep
+from bindery import fastsweep, observe
 from bindery.cli import main
 from tests.helpers import write_zip
 
@@ -34,6 +36,64 @@ def _fixture_epub(dirpath: Path, name: str) -> Path:
         ),
         compression=zipfile.ZIP_DEFLATED,
     )
+
+
+@unittest.skipUnless(_java_toolchain_available(), "java or epubcheck not installed")
+class TestJavaReportFields(unittest.TestCase):
+    def test_extracts_only_message_ids_and_counts_checker_fields(self):
+        report = json.dumps(
+            {
+                "messages": [
+                    {
+                        "ID": "OBS_001",
+                        "locations": [{}],
+                        "additionalLocations": 2,
+                        "message": "Observed nError 12 in RSC-999.epub",
+                    },
+                    {"ID": "HTM_054"},
+                    {"ID": "OPF-096b", "locations": [{}, {}]},
+                ],
+                "checker": {"nError": 3},
+            }
+        )
+        jar = fastsweep.find_jar()
+        for name, harness, expression, expected in (
+            (
+                "ObserveSweep",
+                observe._OBSERVE_JAVA,
+                'codesToken(report.path("messages"))',
+                "OBS_001:1:3,HTM_054:1:1,OPF-096b:1:2",
+            ),
+            (
+                "FastSweep",
+                fastsweep._FASTSWEEP_JAVA,
+                'String.join(",", extractCodes(report.path("messages")))',
+                "OBS_001,OBS_001,OBS_001,HTM_054,OPF-096b,OPF-096b",
+            ),
+        ):
+            with self.subTest(harness=name), tempfile.TemporaryDirectory() as td:
+                java = Path(td) / f"{name}.java"
+                methods = harness.split("    public static void main", 1)[0]
+                java.write_text(
+                    methods
+                    + f"""
+    public static void main(String[] args) throws Exception {{
+        JsonNode report = REPORT_JSON.readTree(System.in);
+        System.out.println(countField(report.path("checker"), "nError"));
+        System.out.println({expression});
+    }}
+}}
+"""
+                )
+                result = subprocess.run(
+                    ["java", "-cp", f".:{jar}:{jar.parent / 'lib' / '*'}", str(java)],
+                    input=report,
+                    capture_output=True,
+                    text=True,
+                    timeout=30,
+                    check=True,
+                )
+                self.assertEqual(result.stdout.splitlines(), ["3", expected])
 
 
 class TestCollectPaths(unittest.TestCase):
@@ -84,7 +144,7 @@ class TestSummarize(unittest.TestCase):
         self.assertEqual(agg["books"]["RSC-020"], 1)
 
     def test_non_extract_lines_ignored(self):
-        agg = fastsweep.summarize(["fatals,errors,warnings,path"])
+        agg = fastsweep.summarize(["fatals,errors,warnings,path", "book.epub ||| "])
         self.assertEqual(sum(agg["occurrences"].values()), 0)
 
 

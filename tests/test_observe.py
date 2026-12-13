@@ -83,6 +83,7 @@ class TestParseCensusLine(unittest.TestCase):
 
     def test_garbage_is_none(self):
         self.assertIsNone(parse_census_line("not a census line"))
+        self.assertIsNone(parse_census_line("bad,0,0 |||  ||| book.epub"))
 
 
 class TestEpubveriCensus(unittest.TestCase):
@@ -292,6 +293,37 @@ class TestRunObserve(unittest.TestCase):
         ):
             rc = run_observe(args)
         return rc
+
+    def test_output_directory_alias_and_root_are_rejected(self):
+        alias = self.root.parent / "alias"
+        alias.symlink_to(self.root, target_is_directory=True)
+        for output in (self.root, alias / "report.observe"):
+            with self.subTest(output=output), self.assertRaises(ValueError):
+                _resolve_output_path(self.root, str(output))
+
+    def test_nonpositive_run_options_are_rejected_before_census(self):
+        for option, value in (
+            ("limit", 0),
+            ("limit", -1),
+            ("workers", 0),
+            ("workers", -2),
+        ):
+            with self.subTest(option=option, value=value):
+                self.assertEqual(self._run(**{option: value}), 1)
+                self.assertFalse(self.out.exists())
+
+    def test_report_directory_fails_cleanly(self):
+        self.out.mkdir()
+        self.assertEqual(self._run(no_preview=True), 1)
+
+    def test_failed_preview_does_not_write_a_partial_artifact(self):
+        with (
+            mock.patch("bindery.observe.run_census", return_value=self.records),
+            mock.patch("bindery.cli._repair_sweep", return_value=({}, 1)),
+        ):
+            rc = main(["observe", str(self.root), "--output", str(self.out)])
+        self.assertEqual(rc, 1)
+        self.assertFalse(self.out.exists())
 
     def test_saved_oracle_and_against_compare_per_book(self):
         self.assertEqual(self._run(no_preview=True), 0)
@@ -538,18 +570,35 @@ class TestCensusHarnessFailure(unittest.TestCase):
             return run_census(paths)
 
     def test_nonzero_exit_raises_instead_of_backfilling(self):
-        line = f"1,0,0 ||| RSC-005 ||| {Path('/lib').resolve() / 'a.epub'}"
+        line = "1,0,0 ||| RSC-005 ||| /lib/a.epub"
         with self.assertRaises(CensusHarnessError):
             self._run_census(1, [line], ["/lib/a.epub", "/lib/b.epub"])
 
+    def test_closed_stdin_cleans_up_the_harness(self):
+        proc = self._fake_proc(1, [])
+        proc.stdin = mock.MagicMock()
+        proc.stdin.__enter__.return_value = proc.stdin
+        proc.stdin.write.side_effect = BrokenPipeError
+        with (
+            mock.patch(
+                "bindery.observe._find_epubcheck_jar", return_value=Path("x.jar")
+            ),
+            mock.patch("bindery.observe.subprocess.Popen", return_value=proc),
+            mock.patch.object(proc, "wait", wraps=proc.wait) as wait,
+            self.assertRaisesRegex(CensusHarnessError, "closed stdin"),
+        ):
+            run_census(["/tmp/book.epub"])
+        wait.assert_called_once()
+        self.assertTrue(proc.stdout.closed)
+
     def test_timeout_budget_raises_like_any_harness_failure(self):
         # a watchdog kill surfaces as a nonzero exit, not a valid census
-        line = f"0,0,0 |||  ||| {Path('/lib').resolve() / 'a.epub'}"
+        line = "0,0,0 |||  ||| /lib/a.epub"
         with self.assertRaises(CensusHarnessError):
             self._run_census(-9, [line], ["/lib/a.epub", "/lib/b.epub"])
 
     def test_zero_exit_backfills_only_the_missing(self):
-        line = f"1,0,0 ||| RSC-005 ||| {Path('/lib').resolve() / 'a.epub'}"
+        line = "1,0,0 ||| RSC-005 ||| /lib/a.epub"
         records = self._run_census(0, [line], ["/lib/a.epub", "/lib/b.epub"])
         self.assertEqual(len(records), 2)
         answered = {r.path: r for r in records}
@@ -610,8 +659,13 @@ class TestCensusHarness(unittest.TestCase):
                 z.writestr("nav.xhtml", nav)
                 z.writestr("text.xhtml", doc)
             missing = root / "gone.epub"
-            records = run_census([str(book), str(missing)])
-        self.assertEqual(len(records), 2)
+            alias = root / "alias.epub"
+            alias.symlink_to(book)
+            records = run_census([str(book), str(alias), str(missing)])
+        self.assertEqual(len(records), 3)
+        self.assertFalse(
+            next(record for record in records if record.path == str(alias)).unreadable
+        )
         got = {r.path: r for r in records}
         real = next(r for p, r in got.items() if p.endswith("t.epub"))
         ghost = next(r for p, r in got.items() if p.endswith("gone.epub"))
