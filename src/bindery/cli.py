@@ -1991,11 +1991,7 @@ def build_parser() -> argparse.ArgumentParser:
     audit = sub.add_parser(
         "audit",
         help="audit EPUB body text to detect non-schema content flaws (OCR damage, hardcoded page numbers, empty books, non-English text)",
-        description="Read-only content audit (ten analyzers: monolithic "
-        "scans, completeness, cover wiring, toc drift, fan-bundle "
-        "contamination, the shell detector, and the body-text battery over "
-        "OCR damage, "
-        "hardcoded page numbers, empty/thin books, and non-English text). "
+        description="Read-only audit of content, archive integrity, and accessibility. "
         "Library mode resolves the Calibre "
         "library from the CURRENT DIRECTORY's metadata.db, or pass a "
         "directory, or --id for specific books (--id plus --json takes "
@@ -2005,20 +2001,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     audit.add_argument(
         "mode",
-        choices=(
-            "content",
-            "pagenumbers",
-            "emptytext",
-            "ocr",
-            "monolithic",
-            "completeness",
-            "cover",
-            "tocdrift",
-            "contamination",
-            "shell",
-            "imagescan",
-            "all",
-        ),
+        choices=(*ALL, "all"),
         help="which audit to run",
     )
     audit.add_argument(

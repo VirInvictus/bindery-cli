@@ -426,6 +426,15 @@ class TestShellAnalyzer(unittest.TestCase):
         self.assertIn("SHELL", status)
         self.assertIn("re-source", status)
 
+    def test_book_without_resolved_spine_documents_is_a_shell(self):
+        opf = _opf([("s1", "s1.xhtml"), ("s2", "s2.xhtml")], "Empty shell")
+        with tempfile.TemporaryDirectory() as tmp:
+            book = load_book(_epub(tmp, opf, {}))
+        result = analyze_shell(book)
+        self.assertEqual(result["spine_docs"], 0)
+        self.assertEqual(result["genuine_frac"], 1)
+        self.assertTrue(_shell_dir(result)[1].startswith("SHELL"))
+
     def test_healthy_book_is_ok(self):
         files = {"s1.xhtml": _doc("Chapter One")}
         opf = _opf([("s1", "s1.xhtml")], "A Real Book")

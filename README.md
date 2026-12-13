@@ -322,6 +322,9 @@ bindery audit shell ~/MyLibrary
 # Detect page-scan and fixed-layout books: a spine of full-page images
 bindery audit imagescan ~/MyLibrary
 
+# Check alternative text, document language, and link targets (advisory)
+bindery audit a11y ~/MyLibrary
+
 # Run every audit and report to the console
 bindery audit all ~/MyLibrary
 ```

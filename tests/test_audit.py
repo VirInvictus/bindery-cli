@@ -1796,6 +1796,101 @@ class TestAuditJson(unittest.TestCase):
         self.assertTrue(stub["verdicts"]["emptytext"]["problem"])
         self.assertTrue(stub["verdicts"]["emptytext"]["details"])
 
+    def test_report_write_errors_preserve_the_findings_bit_in_all_modes(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = TestRunSingle._library(self, pathlib.Path(td))
+            book_path = next(root.rglob("*.epub"))
+            for expected in (2, 3):
+                with (
+                    mock.patch.object(audit, "resolve_library_root", return_value=root),
+                    contextlib.redirect_stdout(io.StringIO()),
+                    contextlib.redirect_stderr(io.StringIO()) as stderr,
+                ):
+                    for runner, args in (
+                        (audit.run_library, (["content"], 2000, 20000)),
+                        (audit.run_directory, (root, ["content"], 2000, 20000)),
+                        (audit.run_single, (1, ["content"], 2000, 20000)),
+                    ):
+                        with self.subTest(runner=runner.__name__, expected=expected):
+                            self.assertEqual(runner(*args, json_path=root), expected)
+                    self.assertIn("could not write --json", stderr.getvalue())
+                if expected == 2:
+                    book_path.write_bytes(b"Unreadable EPUB archive")
+
+    def test_library_a11y_dispatch_records_an_advisory_without_ocr(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = TestRunSingle._library(self, pathlib.Path(td))
+            report = root / "report.json"
+            for modes in (["a11y"], list(audit.ALL)):
+                with (
+                    self.subTest(modes=modes),
+                    mock.patch.object(audit, "resolve_library_root", return_value=root),
+                    mock.patch.object(
+                        audit, "_ocr_sections", wraps=audit._ocr_sections
+                    ) as ocr,
+                    contextlib.redirect_stdout(io.StringIO()) as stdout,
+                ):
+                    self.assertEqual(
+                        audit.run_library(modes, 40, 60, json_path=report), 0
+                    )
+                    (book,) = json.loads(report.read_text())["books"]
+                    self.assertEqual(book["verdicts"]["a11y"]["status"], "ADVISORY")
+                    self.assertFalse(book["verdicts"]["a11y"]["problem"])
+                    self.assertIn("ACCESSIBILITY ADVISORIES", stdout.getvalue())
+                    self.assertEqual(ocr.call_count, int("ocr" in modes))
+
+    def test_declared_foreign_book_is_advisory_but_injected_signature_is_a_problem(
+        self,
+    ):
+        import sqlite3
+
+        with tempfile.TemporaryDirectory() as td:
+            root = TestRunSingle._library(self, pathlib.Path(td))
+            with contextlib.closing(sqlite3.connect(root / "metadata.db")) as db:
+                db.execute("INSERT INTO languages (id, lang_code) VALUES (1, 'fra')")
+                db.execute(
+                    "INSERT INTO books_languages_link (book, lang_code) VALUES (1, 1)"
+                )
+                db.commit()
+            report = root / "report.json"
+            for signature in (False, True):
+                hits = [("LATIN-SCRIPT FOREIGN", "looks FR")]
+                if signature:
+                    hits.append(("INJECTION SIGNATURE", "injected ad"))
+                with (
+                    self.subTest(signature=signature),
+                    mock.patch.object(audit, "resolve_library_root", return_value=root),
+                    mock.patch.object(audit, "findings", return_value=hits),
+                    contextlib.redirect_stdout(io.StringIO()),
+                ):
+                    self.assertEqual(
+                        audit.run_library(["content"], 2000, 20000, json_path=report),
+                        int(signature),
+                    )
+                    (book,) = json.loads(report.read_text())["books"]
+                    self.assertEqual(book["verdicts"]["content"]["problem"], signature)
+                    self.assertEqual(
+                        book["status"], "problem" if signature else "clean"
+                    )
+
+    def test_single_mode_does_not_tag_low_resolution_fixed_layout(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = TestRunSingle._library(self, pathlib.Path(td))
+            with (
+                mock.patch.object(audit, "resolve_library_root", return_value=root),
+                mock.patch.object(
+                    audit, "_imagescan_dir", return_value=(True, "FIXED-LAYOUT", [])
+                ),
+                mock.patch.object(
+                    audit, "_apply_audit_tag", wraps=audit._apply_audit_tag
+                ) as tag,
+                contextlib.redirect_stdout(io.StringIO()),
+            ):
+                self.assertEqual(
+                    audit.run_single(1, ["imagescan"], 2000, 20000, tag="Flagged"), 1
+                )
+                self.assertEqual(tag.call_args.args[2], {})
+
     def test_directory_mode_corrupt_owns_the_body_text_story(self):
         import contextlib
         import io
@@ -1820,6 +1915,13 @@ class TestAuditJson(unittest.TestCase):
                     pathlib.Path(tmp), ["emptytext"], 2000, 20000, json_path=out
                 )
             data = json.loads(out.read_text())
+
+            with contextlib.redirect_stdout(io.StringIO()) as content_output:
+                content_rc = audit.run_directory(
+                    pathlib.Path(tmp), ["content"], 2000, 20000
+                )
+        self.assertEqual(content_rc, 1)
+        self.assertIn("CORRUPT", content_output.getvalue())
         self.assertEqual(rc, 1)
         (book,) = data["books"]
         self.assertEqual(book["verdicts"]["archive"]["status"], "CORRUPT")

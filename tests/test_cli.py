@@ -1245,6 +1245,18 @@ class TestAuditTagWiring(unittest.TestCase):
         self.assertIsNone(run.call_args.kwargs.get("tag"))
 
 
+class TestAuditChoices(unittest.TestCase):
+    def test_mode_choices_match_the_analyzer_inventory(self):
+        parser = build_parser()
+        verbs = next(action for action in parser._actions if action.dest == "cmd")
+        mode = next(
+            action
+            for action in verbs.choices["audit"]._actions
+            if action.dest == "mode"
+        )
+        self.assertEqual(tuple(mode.choices), (*cli.ALL, "all"))
+
+
 class TestAuditIdWiring(unittest.TestCase):
     """The audit --id flag must exist on the console-script subparser and reach
     run_single. v0.19.0 documented --id and shipped run_single, but only the
