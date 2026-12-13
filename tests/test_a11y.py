@@ -26,6 +26,23 @@ def _book(tmp, doc, opf=None):
 
 
 class TestA11y(unittest.TestCase):
+    def test_accessibility_checks_only_actual_elements_and_attributes(self):
+        text = (
+            '<html data-lang="en" lang=""><body>'
+            '<!-- <img src="ignored.jpg"/> --><![CDATA[<img src="ignored.png"/>]]>'
+            """<p title='see href="" here'>href="/outside"</p>"""
+            '<img src="page.jpg" data-aria-hidden="true" data-role="none"/>'
+            '<img src="decorative.jpg" role="presentation"/>'
+            '<a href="">empty</a><a href="/root">root</a></body></html>'
+        )
+        with tempfile.TemporaryDirectory() as td:
+            result = analyze_a11y(_book(td, text))
+        self.assertEqual(result["imgs"], 2)
+        self.assertEqual(result["no_alt"], 1)
+        self.assertEqual(len(result["docs_without_lang"]), 1)
+        self.assertEqual(result["empty_hrefs"], 1)
+        self.assertEqual(result["root_absolute_hrefs"], 1)
+
     def test_missing_alt_counts_and_decorative_excluded(self):
         doc = (
             "<html><body>"

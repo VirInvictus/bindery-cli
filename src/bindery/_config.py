@@ -47,7 +47,14 @@ def save_oracle(selected: str) -> Path:
     temporary = None
     try:
         target = path.resolve()
-        settings = _read(target)
+        try:
+            settings = _read(target)
+        except ConfigError as exc:
+            if isinstance(exc.__cause__, (UnicodeError, configparser.Error)):
+                raise ConfigError(
+                    f"{exc}. Fix the file or move it aside, then rerun bindery config --oracle."
+                ) from exc
+            raise
         if not settings.has_section("repair"):
             settings.add_section("repair")
         settings.set("repair", "oracle", selected)

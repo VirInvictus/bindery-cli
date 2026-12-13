@@ -918,7 +918,9 @@ The repair gate defaults to epubcheck. `bindery config` prints the saved or
 default oracle and its config path. `bindery config --oracle {epubcheck,epubveri}`
 atomically saves `[repair] oracle` to `$XDG_CONFIG_HOME/bindery/config.ini`
 when `XDG_CONFIG_HOME` is absolute, or `~/.config/bindery/config.ini` otherwise.
-It exits 0 on success or 1 for a config error. The same `--oracle` option on
+It exits 0 on success or 1 for a config error. If the existing configuration
+has invalid syntax or encoding, the setter preserves the file and reports how
+to recover. The same `--oracle` option on
 `repair`, `library`, `observe`, `run phase1`, and `run phase3` overrides the saved value
 for that invocation. `--no-validate` bypasses oracle selection and validation.
 
@@ -1097,8 +1099,8 @@ its unmeasured null-count nochange, and `repair` never exits 2.
 
 `library --apply --all` carries the same lossy-strip backup warning as
 selecting a lossy strip explicitly. Either backup option silences the warning.
-A report write failure returns exit 1 with a stderr diagnostic on `repair`,
-`library`, `run phase1`, and `run phase3`.
+JSON reports are written atomically. A report write failure returns exit 1
+with a stderr diagnostic on `repair`, `library`, `run phase1`, and `run phase3`.
 
 ### Native format installation (`--install-to-calibre`)
 
@@ -1407,9 +1409,10 @@ anywhere, so probing a file in a vetted tree cannot litter it with a
 with `status` carrying the verdict. An `equal` result (the gate measured
 no gain) is written by neither form: the probe never writes, and the DST
 form reports the measurement and stops. With `--diff` the verb additionally
-prints a unified diff of every text entry the candidate changed (probe or
-written run alike; per-entry output caps at 3000 lines), display material
-the gate never sees.
+prints unified diffs for changed, added, deleted, and renamed text entries,
+including extensionless manifest content documents. It lists binary additions,
+deletions, and renames by name. The preview caps each text diff at 3,000 lines
+and does not affect the gate.
 
 ## The Calibre plugin (Bindery Repair)
 

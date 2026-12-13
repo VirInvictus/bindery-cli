@@ -108,6 +108,10 @@ def epubcheck_available() -> bool:
     return shutil.which("epubcheck") is not None
 
 
+class OracleFailure(RuntimeError):
+    """The oracle answered without a completed, usable validation report."""
+
+
 def _parse_epubveri_report(
     stdout: str, path: str, status: int
 ) -> tuple[CheckResult, dict] | None:
@@ -146,7 +150,11 @@ def _parse_epubveri_report(
 
 
 def run_epubveri_report(
-    path: Path, *, binary: str, entry_count: int | None = None
+    path: Path,
+    *,
+    binary: str,
+    entry_count: int | None = None,
+    report_failure: bool = False,
 ) -> tuple[CheckResult, dict] | None:
     """Validate through the external CLI, with the same per-book timeout budget."""
     path_str = str(path.absolute())
@@ -162,16 +170,34 @@ def run_epubveri_report(
             )
         except subprocess.TimeoutExpired:
             continue
-        except (OSError, UnicodeError):
+        except (OSError, UnicodeError) as exc:
+            if report_failure:
+                raise OracleFailure(
+                    f"epubveri could not return a report ({type(exc).__name__})"
+                ) from exc
             return None
-        return _parse_epubveri_report(result.stdout, path_str, result.returncode)
+        report = _parse_epubveri_report(result.stdout, path_str, result.returncode)
+        if report is None and report_failure:
+            detail = (
+                f"epubveri exit {result.returncode}"
+                if result.returncode not in (0, 1)
+                else "epubveri report did not match the expected schema"
+            )
+            raise OracleFailure(detail)
+        return report
     raise OracleTimeout(f"epubveri timed out twice at {timeout}s on {path}")
 
 
 def run_epubveri(
-    path: Path, *, binary: str, entry_count: int | None = None
+    path: Path,
+    *,
+    binary: str,
+    entry_count: int | None = None,
+    report_failure: bool = False,
 ) -> CheckResult | None:
-    report = run_epubveri_report(path, binary=binary, entry_count=entry_count)
+    report = run_epubveri_report(
+        path, binary=binary, entry_count=entry_count, report_failure=report_failure
+    )
     return report[0] if report is not None else None
 
 
@@ -591,7 +617,7 @@ def run_epubcheck(
     for _attempt in attempts:
         try:
             out = subprocess.run(
-                ["epubcheck", str(path), "--json", "-"],
+                ["epubcheck", str(path.absolute()), "--json", "-"],
                 capture_output=True,
                 text=True,
                 timeout=timeout,

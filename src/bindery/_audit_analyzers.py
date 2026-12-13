@@ -5,32 +5,10 @@ from __future__ import annotations
 import re
 from typing import TYPE_CHECKING
 
+from .transforms import _iter_content_markup, walk_attrs
+
 if TYPE_CHECKING:
     from .audit import Book
-
-
-# The a11y analyzer's matchers: the same quote-aware lazy tag shape the
-# other scan matchers use, plus the decorative-role exclusion (a plain
-# attribute search, no walker needed on the pre-read doc text)
-_A11Y_IMG_TAG_RE = re.compile(
-    r"""<img\b(?=[\s/>])((?:"[^"]*"|'[^']*'|[^>"'])*?)\s*(/?)>""",
-    re.IGNORECASE | re.DOTALL,
-)
-_A11Y_DECORATIVE_RE = re.compile(
-    r"""(?:\brole\s*=\s*["'](?:presentation|none)["']|\baria-hidden\s*=\s*["'](?:true|1)["'])""",
-    re.IGNORECASE,
-)
-_A11Y_ALT_RE = re.compile(
-    r"""(?:^|\s)alt\s*=\s*(["'])((?:(?!\1).)*)\1""", re.IGNORECASE
-)
-_A11Y_HREF_RE = re.compile(
-    r"""(?:^|\s)(?:[\w.-]+:)?href\s*=\s*(["'])((?:(?!\1).)*)\1""",
-    re.IGNORECASE,
-)
-_A11Y_HTML_ROOT_RE = re.compile(
-    r"""<html\b(?=[\s/>])((?:"[^"]*"|'[^']*'|[^>"'])*?)\s*(/?)>""",
-    re.IGNORECASE | re.DOTALL,
-)
 
 
 def analyze_a11y(book: Book) -> dict:
@@ -51,21 +29,34 @@ def analyze_a11y(book: Book) -> dict:
     doc_surfaces: list[tuple[str, str]] = [(d, book.docs[d]) for d in book.spine]
     doc_surfaces += list(book.extra_docs.items())
     for doc, text in doc_surfaces:
-        for m in _A11Y_IMG_TAG_RE.finditer(text):
-            attrs = m.group(1)
-            imgs += 1
-            if not _A11Y_DECORATIVE_RE.search(attrs) and not _A11Y_ALT_RE.search(attrs):
-                no_alt += 1
-        for m in _A11Y_HREF_RE.finditer(text):
-            v = m.group(2)
-            if v == "":
-                empty_hrefs += 1
-            elif v.startswith("/"):
-                root_absolute += 1
-        hm = _A11Y_HTML_ROOT_RE.search(text)
-        if hm is not None and not re.search(
-            r"""\b(?:xml:)?lang\s*=""", hm.group(1), re.IGNORECASE
-        ):
+        root_lang = None
+        for tag, _, _ in _iter_content_markup(text):
+            if tag["name"] is None or tag["close"]:
+                continue
+            name = tag["name"].lower().rsplit(":", 1)[-1]
+            attrs = {
+                attr.lower(): value
+                for attr, _, value, *_ in walk_attrs(
+                    tag[0], tag.end("name") - tag.start()
+                )
+            }
+            if name == "img":
+                imgs += 1
+                decorative = attrs.get("role", "").strip().lower() in (
+                    "presentation",
+                    "none",
+                ) or attrs.get("aria-hidden", "").strip().lower() in ("true", "1")
+                if not decorative and "alt" not in attrs:
+                    no_alt += 1
+            if name == "html" and root_lang is None:
+                root_lang = any(
+                    attrs.get(key, "").strip() for key in ("lang", "xml:lang")
+                )
+            for attr, value in attrs.items():
+                if attr.rsplit(":", 1)[-1] == "href":
+                    empty_hrefs += value == ""
+                    root_absolute += value.startswith("/")
+        if root_lang is False:
             no_lang_docs.append(doc)
     # the EPUB accessibility metadata lives in the parsed OPF: the schema:
     # prefixed property elements, namespace folded away by the local name

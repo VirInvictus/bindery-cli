@@ -281,6 +281,200 @@ class TestRepairSetupAndOutput(unittest.TestCase):
                 self.assertIn("--id", errors.getvalue())
 
 
+class TestRepairDiffEntries(unittest.TestCase):
+    def test_diff_lists_archive_entry_changes_without_reading_binary_assets(self):
+        container = (
+            '<container><rootfiles><rootfile full-path="book.opf" '
+            'media-type="application/oebps-package+xml"/></rootfiles></container>'
+        )
+
+        def make_archive(path, chapter, content, extra):
+            opf = (
+                '<package><manifest><item id="c" href="' + chapter + '" '
+                'media-type="application/xhtml+xml"/></manifest>'
+                '<spine><itemref idref="c"/></spine></package>'
+            )
+            write_zip(
+                path,
+                [
+                    ("book.opf", opf),
+                    (chapter, content),
+                    ("unchanged.png", b"image"),
+                    *extra,
+                ],
+            )
+
+        with tempfile.TemporaryDirectory() as td:
+            src, dst = Path(td) / "in.epub", Path(td) / "out.epub"
+            make_archive(
+                src,
+                "old chapter",
+                "Before",
+                [("stub.xhtml", "Stub"), ("cover.raw", b"a")],
+            )
+            make_archive(
+                dst,
+                "old_chapter",
+                "After",
+                [("META-INF/container.xml", container), ("cover.png", b"a")],
+            )
+            source_read = zipfile.ZipFile.read
+
+            def read_text(archive, name, *args, **kwargs):
+                self.assertNotIn(name, {"unchanged.png", "cover.raw", "cover.png"})
+                return source_read(archive, name, *args, **kwargs)
+
+            with (
+                mock.patch.object(zipfile.ZipFile, "read", read_text),
+                redirect_stdout(io.StringIO()) as output,
+            ):
+                cli._print_repair_diff(
+                    src,
+                    dst,
+                    renames={"old chapter": "old_chapter", "cover.raw": "cover.png"},
+                )
+        text = output.getvalue()
+        self.assertIn("Renamed old chapter -> old_chapter", text)
+        self.assertIn("--- a/old chapter\n+++ b/old_chapter", text)
+        self.assertIn("-Before\n+After", text)
+        self.assertIn("--- a/stub.xhtml\n+++ /dev/null", text)
+        self.assertIn("--- /dev/null\n+++ b/META-INF/container.xml", text)
+        self.assertIn("Renamed cover.raw -> cover.png", text)
+
+
+class TestWorkflowSetupAndReports(unittest.TestCase):
+    def test_failed_doctor_probe_is_listed_as_a_problem(self):
+        aborted = cli.subprocess.CompletedProcess(
+            ["epubcheck"], 1, "", "could not open jar"
+        )
+        with (
+            mock.patch.object(cli, "epubcheck_available", return_value=True),
+            mock.patch.object(cli.subprocess, "run", return_value=aborted),
+            mock.patch.object(cli.fastsweep, "probe_epubveri", return_value=None),
+            redirect_stdout(io.StringIO()) as out,
+        ):
+            self.assertEqual(main(["doctor"]), 0)
+        self.assertIn(
+            "epubcheck is on PATH but its version probe failed.", out.getvalue()
+        )
+
+    def test_sweep_can_display_an_absolute_book_under_a_relative_root(self):
+        path = Path("/tmp/scanned/book.epub")
+        for sweep, kwargs in (
+            (cli._sweep_select, {}),
+            (cli._sweep_select_parallel, {"workers": 2}),
+        ):
+            with (
+                self.subTest(sweep=sweep.__name__),
+                mock.patch.object(cli, "_measure", return_value=CheckResult(0, 1, 0)),
+                mock.patch.object(cli, "tqdm") as progress,
+            ):
+                candidates = sweep([path], "all", Path("."), {}, quiet=False, **kwargs)
+                self.assertEqual(next(candidates), path)
+                candidates.close()
+                progress.write.assert_called()
+                if kwargs:
+                    progress.return_value.close.assert_called_once()
+
+    def test_phase1_checks_setup_before_audit(self):
+        with tempfile.TemporaryDirectory() as td:
+            build(Path(td) / "fixture.epub")
+            for options in ([], ["--apply-lossy", "--backup", f"{td}/backups"]):
+                with (
+                    self.subTest(options=options),
+                    mock.patch.object(cli, "epubcheck_available", return_value=False),
+                    mock.patch.object(cli, "_run_phase1_audit") as audit,
+                    redirect_stderr(io.StringIO()) as errors,
+                ):
+                    self.assertEqual(
+                        main(["run", "phase1", td, "--oracle", "epubcheck", *options]),
+                        1,
+                    )
+                    audit.assert_not_called()
+                    self.assertIn("error:", errors.getvalue())
+
+    def test_failed_stage2_setup_does_not_emit_a_phase_summary(self):
+        with tempfile.TemporaryDirectory() as td:
+            book, report = Path(td) / "fixture.epub", Path(td) / "report.json"
+            build(book)
+            for phase, options in (("phase1", [td]), ("phase3", ["--ids", "1"])):
+                with (
+                    self.subTest(phase=phase),
+                    mock.patch.object(
+                        cli, "resolve_library_root", return_value=Path(td)
+                    ),
+                    mock.patch.object(cli, "_epubs_for_ids", return_value=[book]),
+                    mock.patch.object(cli, "epubcheck_available", return_value=True),
+                    mock.patch.object(cli, "_run_phase1_audit", return_value=([], 0)),
+                    mock.patch.object(cli, "_repair_sweep", return_value=({}, 1)),
+                    redirect_stdout(io.StringIO()) as out,
+                ):
+                    self.assertEqual(
+                        main(["run", phase, *options, "--json", str(report)]), 1
+                    )
+                    self.assertNotIn("SUMMARY", out.getvalue())
+                    self.assertFalse(report.exists())
+
+    def test_phase_report_write_keeps_previous_bytes_when_serialization_fails(self):
+        with tempfile.TemporaryDirectory() as td:
+            report = Path(td) / "report.json"
+            report.write_text('{"previous":true}\n')
+            with self.assertRaises(TypeError):
+                cli.write_json(report, {"partial": 1, "invalid": object()})
+            self.assertEqual(report.read_text(), '{"previous":true}\n')
+            self.assertEqual(list(Path(td).iterdir()), [report])
+            cli.write_json(report, {"updated": True})
+            self.assertEqual(json.loads(report.read_text()), {"updated": True})
+
+    def test_audit_rejects_ids_outside_the_database_range(self):
+        with (
+            mock.patch.object(cli, "run_single") as scan,
+            redirect_stderr(io.StringIO()) as errors,
+        ):
+            rc = main(["audit", "all", "--id", str(2**63)])
+        self.assertEqual(rc, 2)
+        self.assertIn("out of range", errors.getvalue())
+        scan.assert_not_called()
+
+    def test_corrupt_config_is_preserved_with_a_remediation_hint(self):
+        with tempfile.TemporaryDirectory() as td:
+            config = Path(td) / "bindery" / "config.ini"
+            config.parent.mkdir()
+            for original in (b"missing section header", b"\xff"):
+                config.write_bytes(original)
+                with (
+                    self.subTest(original=original),
+                    mock.patch.dict("os.environ", {"XDG_CONFIG_HOME": td}),
+                    redirect_stderr(io.StringIO()) as errors,
+                ):
+                    self.assertEqual(main(["config", "--oracle", "epubcheck"]), 1)
+                    self.assertIn("Fix the file or move it aside", errors.getvalue())
+                self.assertEqual(config.read_bytes(), original)
+
+    def test_failed_epubveri_report_exposes_exit_status(self):
+        with (
+            tempfile.TemporaryDirectory() as td,
+            mock.patch.object(cli.fastsweep, "find_epubveri", return_value="epubveri"),
+            mock.patch.object(
+                cli.subprocess,
+                "run",
+                return_value=cli.subprocess.CompletedProcess(["epubveri"], 2, "", ""),
+            ),
+            redirect_stderr(io.StringIO()) as errors,
+        ):
+            book, report = Path(td) / "fixture.epub", Path(td) / "report.json"
+            build(book)
+            self.assertEqual(
+                main(
+                    ["repair", str(book), "--oracle", "epubveri", "--json", str(report)]
+                ),
+                1,
+            )
+            self.assertEqual(json.loads(report.read_text())["status"], "error")
+            self.assertEqual(json.loads(report.read_text())["error"], "epubveri exit 2")
+            self.assertIn("epubveri exit 2", errors.getvalue())
+
+
 class TestRepairRefusesOverwrite(unittest.TestCase):
     def test_existing_output_needs_force(self):
         with tempfile.TemporaryDirectory() as td:
