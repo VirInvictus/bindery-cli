@@ -23,13 +23,14 @@ import tempfile
 import threading
 import time
 import zipfile
+from contextlib import suppress
 from pathlib import Path
 
 from ._checks import CheckResult as CheckResult
 from ._checks import counts_from_json as _counts_from_json
 from ._checks import first_error
 from ._checks import no_worse as no_worse
-from ._oracle_launcher import JAVA_COUNT_FIELD, jar_from_launcher
+from ._oracle_launcher import JAVA_REPORT_FIELDS, jar_from_launcher
 
 _SUMMARY_RE = re.compile(
     r"Messages:\s*(\d+)\s+fatals?\s*/\s*(\d+)\s+errors?\s*/\s*(\d+)\s+warnings?"
@@ -195,6 +196,8 @@ import java.io.PrintWriter;
 import java.util.Scanner;
 import com.adobe.epubcheck.api.EpubCheck;
 import com.adobe.epubcheck.reporting.CheckingReport;
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
 
 public class FastDaemon {
     // Answers with the counts from the checker block of the JSON document
@@ -204,23 +207,17 @@ public class FastDaemon {
     // summary counts message occurrences while the JSON checker block
     // counts aggregated messages, and the gate is calibrated on the latter.
 """
-    + JAVA_COUNT_FIELD
+    + JAVA_REPORT_FIELDS
     + """
     // Use the same bundled Jackson reader as ObserveSweep. A diagnostic
     // must never replace a good measurement or send the book's text.
-    static class Diagnostics {
-        static final com.fasterxml.jackson.databind.ObjectMapper mapper =
-                new com.fasterxml.jackson.databind.ObjectMapper();
-    }
-
-    static String firstError(String json) {
+    static String firstError(JsonNode messages) {
         try {
-            var mapper = Diagnostics.mapper;
-            for (var msg : mapper.readTree(json).path("messages")) {
+            for (var msg : messages) {
                 if (!"ERROR".equals(msg.path("severity").asText())) continue;
                 String code = msg.path("ID").asText();
                 if (!code.matches("[A-Z]{3}-[0-9]{3}")) continue;
-                var sample = mapper.createObjectNode();
+                var sample = REPORT_JSON.createObjectNode();
                 sample.put("severity", "ERROR").put("ID", code);
                 for (var loc : msg.path("locations")) {
                     if (!loc.path("path").isTextual() || loc.path("path").asText().isEmpty()) continue;
@@ -254,15 +251,16 @@ public class FastDaemon {
                 report.initialize();
                 new EpubCheck(epub, report).doValidate();
                 report.generate();
-                String document = json.toString();
-                int f = field(document, "nFatal");
-                int e = field(document, "nError");
-                int w = field(document, "nWarning");
+                JsonNode document = REPORT_JSON.readTree(json.toString());
+                JsonNode checker = document.path("checker");
+                int f = countField(checker, "nFatal");
+                int e = countField(checker, "nError");
+                int w = countField(checker, "nWarning");
                 if (f < 0 || e < 0 || w < 0) {
                     System.out.println("-1,-1,-1");
                 } else {
                     System.out.println(f + "," + e + "," + w
-                            + (diagnostic && e > 0 ? firstError(document) : ""));
+                            + (diagnostic && e > 0 ? firstError(document.path("messages")) : ""));
                 }
             } catch (Exception e) {
                 System.out.println("-1,-1,-1");
@@ -419,21 +417,28 @@ class _EpubcheckDaemon:
                 return None
 
     def stop(self):
-        if self._proc is not None:
-            if self._proc.stdin:
+        proc, self._proc = self._proc, None
+        atexit.unregister(self.stop)
+        try:
+            if proc is not None:
                 try:
-                    self._proc.stdin.close()
-                except OSError:
-                    pass
-            self._proc.terminate()
-            try:
-                self._proc.wait(timeout=2)
-            except subprocess.TimeoutExpired:
-                self._proc.kill()
-            self._proc = None
-        if self.workdir is not None:
-            shutil.rmtree(self.workdir, ignore_errors=True)
-            self.workdir = None
+                    if proc.stdin is not None:
+                        with suppress(OSError):
+                            proc.stdin.close()
+                    proc.terminate()
+                    try:
+                        proc.wait(timeout=2)
+                    except subprocess.TimeoutExpired:
+                        proc.kill()
+                        proc.wait()
+                finally:
+                    if proc.stdout is not None:
+                        with suppress(OSError):
+                            proc.stdout.close()
+        finally:
+            if self.workdir is not None:
+                shutil.rmtree(self.workdir, ignore_errors=True)
+                self.workdir = None
 
 
 def _readline_timeout(fh, timeout: int) -> str:
@@ -484,35 +489,26 @@ class _DaemonPool:
         self._max = max(0, max_size)
         self._exhausted = False
 
-    # Set for the check call that consumed a daemon timeout, so
-    # run_epubcheck counts the daemon's spent budget as the first attempt
-    # (issue #63: a daemon timeout plus two full subprocess attempts used to
-    # cost three budgets on one stuck book).
-    timed_out = False
-
     def check(
         self, path: Path, timeout: int = 300, *, diagnostic: bool = False
-    ) -> CheckResult | None:
-        self.timed_out = False
+    ) -> tuple[CheckResult | None, bool]:
+        """Return the result and whether this request used a timeout budget."""
         if self._exhausted:
-            return None
+            return None, False
         daemon = self._checkout()
         if daemon is None:
-            return None
+            return None, False
         try:
-            return daemon.check(path, timeout, diagnostic=diagnostic)
+            result = daemon.check(path, timeout, diagnostic=diagnostic)
+            return result, daemon.timed_out
         finally:
-            self.timed_out = bool(getattr(daemon, "timed_out", False))
             if daemon.alive():
                 self._idle.put(daemon)
             else:
                 with self._lock:
                     self._live -= 1
-                    # A daemon that died without ever answering -- and not
-                    # through this book's own timeout -- means the toolchain
-                    # itself is broken (javac/java skew, missing jar): stop
-                    # trying, so the sweep degrades to pure subprocess checks
-                    # instead of respawning a JVM per book.
+                    # An exhausted toolchain would restart for every book.
+                    # A live toolchain that timed out on this book can retry later.
                     if not daemon.succeeded and not daemon.timed_out:
                         self._exhausted = True
 
@@ -583,7 +579,7 @@ def run_epubcheck(
     """
     if timeout is None:
         timeout = oracle_timeout_for(path, entry_count=entry_count)
-    res = _daemon_pool.check(path, timeout, diagnostic=diagnostic)
+    res, timed_out = _daemon_pool.check(path, timeout, diagnostic=diagnostic)
     if res is not None:
         return res
     # A daemon timeout has already spent one full budget on this book, so it
@@ -591,7 +587,6 @@ def run_epubcheck(
     # second subprocess timeout raises OracleTimeout (issue #63; the old flow
     # spent daemon + two subprocess attempts, three budgets on one stuck
     # book). Any other daemon dead-answer leaves both subprocess attempts.
-    timed_out = _daemon_pool.timed_out
     attempts: tuple[int, ...] = (1,) if timed_out else (1, 2)
     for _attempt in attempts:
         try:

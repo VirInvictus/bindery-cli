@@ -39,7 +39,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import NamedTuple
 
-from bindery._oracle_launcher import JAVA_COUNT_FIELD, jar_from_launcher
+from bindery._oracle_launcher import JAVA_REPORT_FIELDS, jar_from_launcher
 from bindery.library import iter_epubs
 
 
@@ -67,8 +67,6 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.TreeMap;
-import java.util.regex.Matcher;
-import java.util.regex.Pattern;
 import com.adobe.epubcheck.api.EpubCheck;
 import com.adobe.epubcheck.reporting.CheckingReport;
 import com.fasterxml.jackson.databind.JsonNode;
@@ -87,11 +85,8 @@ import com.fasterxml.jackson.databind.ObjectMapper;
  *                   error-code profile the candidate REPORT aggregates.
  */
 public class FastSweep {
-    private static final Pattern CODE = Pattern.compile("([A-Z]{3}-\\d{3})");
-    private static final ObjectMapper JSON = new ObjectMapper();
-
     private static String comparisonRow(String path, String json) throws Exception {
-        JsonNode report = JSON.readTree(json);
+        JsonNode report = REPORT_JSON.readTree(json);
         JsonNode checker = report.path("checker");
         JsonNode messages = report.path("messages");
         int f = checker.path("nFatal").asInt(-1);
@@ -102,11 +97,9 @@ public class FastSweep {
         for (JsonNode message : messages) {
             String id = message.path("ID").asText("");
             if (id.isEmpty()) return null;
-            int locations = message.path("locations").size();
-            int additional = message.path("additionalLocations").asInt(0);
-            codes.merge(id, Math.max(1, locations + additional), Integer::sum);
+            codes.merge(id, messageOccurrences(message), Integer::sum);
         }
-        return JSON.writeValueAsString(List.of(path, List.of(f, e, w), codes));
+        return REPORT_JSON.writeValueAsString(List.of(path, List.of(f, e, w), codes));
     }
 
     // Counts must match the subprocess oracle by construction, never by
@@ -115,8 +108,19 @@ public class FastSweep {
     // emits and what bindery's gate is calibrated on) counts aggregated
     // messages. Same scan shape the embedded FastDaemon uses (validate.py).
 """
-    + JAVA_COUNT_FIELD
+    + JAVA_REPORT_FIELDS
     + """
+
+    static List<String> extractCodes(JsonNode messages) {
+        List<String> codes = new ArrayList<>();
+        for (JsonNode message : messages) {
+            String id = message.path("ID").asText("");
+            if (!id.isEmpty()) {
+                for (int count = messageOccurrences(message); count > 0; count--) codes.add(id);
+            }
+        }
+        return codes;
+    }
 
     public static void main(String[] args) throws Exception {
         String mode = "audit";
@@ -167,15 +171,8 @@ public class FastSweep {
                 } else if (extract) {
                     report.generate();
                     out.flush();
-                    if (report.getErrorCount() == 0 && report.getFatalErrorCount() == 0
-                            && report.getWarningCount() == 0) {
-                        return;
-                    }
-                    List<String> codes = new ArrayList<>();
-                    Matcher m = CODE.matcher(sw.toString());
-                    while (m.find()) {
-                        codes.add(m.group(1));
-                    }
+                    List<String> codes = extractCodes(REPORT_JSON.readTree(sw.toString()).path("messages"));
+                    if (codes.isEmpty()) return;
                     synchronized (System.out) {
                         System.out.println(epub.getCanonicalPath() + " ||| "
                                 + String.join(",", codes));
@@ -188,10 +185,10 @@ public class FastSweep {
                     // than the gate measures (the 2026-09-15 pin).
                     report.generate();
                     out.flush();
-                    String json = sw.toString();
-                    int f = field(json, "nFatal");
-                    int e = field(json, "nError");
-                    int w = field(json, "nWarning");
+                    JsonNode checker = REPORT_JSON.readTree(sw.toString()).path("checker");
+                    int f = countField(checker, "nFatal");
+                    int e = countField(checker, "nError");
+                    int w = countField(checker, "nWarning");
                     if (f < 0 || e < 0 || w < 0) {
                         return;
                     }
@@ -475,7 +472,7 @@ def summarize(lines: list[str]) -> dict[str, Counter[str]]:
         if " ||| " not in line:
             continue
         _, codes = line.split(" ||| ", 1)
-        for code in set(codes.split(",")):
-            books[code] += 1
-        occurrences.update(c for c in codes.split(",") if c)
+        valid = [code for code in codes.split(",") if code]
+        books.update(set(valid))
+        occurrences.update(valid)
     return {"occurrences": occurrences, "books": books}

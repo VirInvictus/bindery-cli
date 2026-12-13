@@ -39,7 +39,7 @@ from pathlib import Path
 
 from . import __version__, fastsweep
 from ._config import configured_oracle
-from ._oracle_launcher import JAVA_COUNT_FIELD, jar_from_launcher
+from ._oracle_launcher import JAVA_REPORT_FIELDS, jar_from_launcher
 from ._reports import write_json
 from .validate import OracleTimeout, run_epubveri_report
 
@@ -62,59 +62,34 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Scanner;
-import java.util.regex.Matcher;
-import java.util.regex.Pattern;
 import com.adobe.epubcheck.api.EpubCheck;
 import com.adobe.epubcheck.reporting.CheckingReport;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 
 public class ObserveSweep {
-    private static final Pattern CODE = Pattern.compile("([A-Z]{3}-\\\\d{3})");
 
 """
-    + JAVA_COUNT_FIELD
+    + JAVA_REPORT_FIELDS
     + """
 
-    // Schema v2 (issue #13): the code token carries both scales, per code as
-    // CODE:messages:occurrences — messages = aggregated JSON entries (one per
-    // distinct defect text; the scale the repair gate measures), occurrences
-    // = summed locations arrays (the per-site scale the epubcheck text
-    // summary reports). Primary path parses the generated document with
-    // Jackson (already on the epubcheck classpath); the legacy whole-document
-    // regex scan stays as the fallback, emitting bare codes whose
-    // occurrences are unknown.
-    static String codesToken(String json) {
-        try {
-            JsonNode msgs = new ObjectMapper().readTree(json).path("messages");
-            if (msgs.isArray()) {
-                Map<String, int[]> agg = new LinkedHashMap<>();
-                for (JsonNode m : msgs) {
-                    String id = m.path("ID").asText("");
-                    if (!id.matches("[A-Z]{3}-\\\\d{3}")) continue;
-                    int[] c = agg.computeIfAbsent(id, k -> new int[2]);
-                    c[0]++;
-                    JsonNode locs = m.get("locations");
-                    c[1] += locs == null ? 0 : locs.size();
-                }
-                StringBuilder sb = new StringBuilder();
-                for (Map.Entry<String, int[]> e : agg.entrySet()) {
-                    if (sb.length() > 0) sb.append(',');
-                    sb.append(e.getKey()).append(':').append(e.getValue()[0])
-                      .append(':').append(e.getValue()[1]);
-                }
-                return sb.toString();
-            }
-        } catch (Exception unparsable) {
-            // fall through to the regex scan
+    // Keep message counts separate from their summed occurrences in schema v2.
+    static String codesToken(JsonNode messages) {
+        Map<String, int[]> counts = new LinkedHashMap<>();
+        for (JsonNode message : messages) {
+            String id = message.path("ID").asText("");
+            if (id.isEmpty()) continue;
+            int[] count = counts.computeIfAbsent(id, key -> new int[2]);
+            count[0]++;
+            count[1] += messageOccurrences(message);
         }
-        StringBuilder sb = new StringBuilder();
-        Matcher m = CODE.matcher(json);
-        while (m.find()) {
-            if (sb.length() > 0) sb.append(',');
-            sb.append(m.group(1));
+        StringBuilder result = new StringBuilder();
+        for (Map.Entry<String, int[]> entry : counts.entrySet()) {
+            if (result.length() > 0) result.append(',');
+            result.append(entry.getKey()).append(':').append(entry.getValue()[0])
+                  .append(':').append(entry.getValue()[1]);
         }
-        return sb.toString();
+        return result.toString();
     }
 
     public static void main(String[] args) throws Exception {
@@ -129,7 +104,7 @@ public class ObserveSweep {
             File epub = new File(path);
             String line;
             if (!epub.exists()) {
-                line = "-1,-1,-1 ||| ||| " + epub.getAbsolutePath();
+                line = "-1,-1,-1 |||  ||| " + epub.getAbsolutePath();
             } else {
                 try {
                     StringWriter sw = new StringWriter();
@@ -159,19 +134,20 @@ public class ObserveSweep {
                     }
                     new EpubCheck(epub, report).doValidate();
                     report.generate();
-                    String json = sw.toString();
-                    int f = field(json, "nFatal");
-                    int e = field(json, "nError");
-                    int w = field(json, "nWarning");
+                    JsonNode reportJson = REPORT_JSON.readTree(sw.toString());
+                    JsonNode checker = reportJson.path("checker");
+                    int f = countField(checker, "nFatal");
+                    int e = countField(checker, "nError");
+                    int w = countField(checker, "nWarning");
                     if (f < 0 || e < 0 || w < 0) {
-                        line = "-1,-1,-1 ||| ||| " + epub.getCanonicalPath();
+                        line = "-1,-1,-1 |||  ||| " + epub.getAbsolutePath();
                     } else {
                         line = f + "," + e + "," + w + " ||| "
-                                + codesToken(json) + " ||| "
-                                + epub.getCanonicalPath();
+                                + codesToken(reportJson.path("messages")) + " ||| "
+                                + epub.getAbsolutePath();
                     }
                 } catch (Exception ex) {
-                    line = "-1,-1,-1 ||| ||| " + epub.getAbsolutePath();
+                    line = "-1,-1,-1 |||  ||| " + epub.getAbsolutePath();
                 }
             }
             synchronized (System.out) {
@@ -192,8 +168,7 @@ class CensusRecord:
     warnings: int
     codes: tuple[str, ...]
     unreadable: bool
-    # (code, occurrences) pairs from the v2 harness line; empty when the
-    # harness fell back to the legacy regex scan (occurrences unknown).
+    # (code, occurrences) pairs from a v2 line. Older lines omit occurrences.
     code_occurrences: tuple[tuple[str, int], ...] = ()
 
 
@@ -225,7 +200,10 @@ def parse_census_line(line: str) -> CensusRecord | None:
     if len(parts) != 3:
         return None
     counts, codes_text, path = parts
-    f, e, w = (int(x) for x in counts.split(","))
+    try:
+        f, e, w = (int(x) for x in counts.split(","))
+    except ValueError:
+        return None
     unreadable = (f, e, w) == (-1, -1, -1)
     codes: list[str] = []
     occs: list[tuple[str, int]] = []
@@ -295,8 +273,6 @@ def run_census(paths: list[str], timeout_s: int = 3600) -> list[CensusRecord]:
                 text=True,
             )
             assert proc.stdin is not None and proc.stdout is not None
-            proc.stdin.write("\n".join(paths) + "\n")
-            proc.stdin.close()
             timed_out: list[bool] = []
 
             def _kill_on_budget() -> None:
@@ -306,7 +282,10 @@ def run_census(paths: list[str], timeout_s: int = 3600) -> list[CensusRecord]:
             watchdog = threading.Timer(timeout_s, _kill_on_budget)
             watchdog.daemon = True
             watchdog.start()
+            pipe_closed = False
             try:
+                with proc.stdin:
+                    proc.stdin.write("\n".join(paths) + "\n")
                 for raw in proc.stdout:
                     line = raw.strip()
                     if not line:
@@ -314,6 +293,8 @@ def run_census(paths: list[str], timeout_s: int = 3600) -> list[CensusRecord]:
                     rec = parse_census_line(line)
                     if rec is not None:
                         records.append(rec)
+            except BrokenPipeError:
+                pipe_closed = True
             finally:
                 watchdog.cancel()
                 proc.stdout.close()
@@ -322,7 +303,7 @@ def run_census(paths: list[str], timeout_s: int = 3600) -> list[CensusRecord]:
                 except subprocess.TimeoutExpired:
                     proc.kill()
                     proc.wait()
-            if proc.returncode != 0:
+            if proc.returncode != 0 or pipe_closed or timed_out:
                 errf.seek(0)
                 tail = [ln.strip() for ln in errf if ln.strip()]
                 detail = tail[-1] if tail else "no diagnostic output"
@@ -331,24 +312,18 @@ def run_census(paths: list[str], timeout_s: int = 3600) -> list[CensusRecord]:
                         f"the census harness exceeded its {timeout_s}s budget "
                         f"(last diagnostic: {detail})"
                     )
+                if pipe_closed:
+                    raise CensusHarnessError(
+                        f"the census harness closed stdin early (last diagnostic: {detail})"
+                    )
                 raise CensusHarnessError(
                     f"the census harness exited {proc.returncode} mid-run ({detail})"
                 )
     answered = {r.path for r in records}
-    missing = [
-        p for p in paths if p not in answered and str(Path(p).resolve()) not in answered
-    ]
-    for p in missing:
-        records.append(
-            CensusRecord(
-                path=str(Path(p).resolve()),
-                fatals=0,
-                errors=0,
-                warnings=0,
-                codes=(),
-                unreadable=True,
-            )
-        )
+    for path in map(Path, paths):
+        absolute = str(path.absolute())
+        if absolute not in answered:
+            records.append(CensusRecord(absolute, 0, 0, 0, (), True))
     return records
 
 
@@ -641,8 +616,8 @@ def _resolve_output_path(root: Path, output: str | None) -> Path:
     else:
         stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
         out = Path.cwd() / f"observe-{stamp}.observe"
-    out = Path(os.path.abspath(out))
-    if os.path.commonpath([str(out), str(root)]) == str(root) and str(out) != str(root):
+    out = out.resolve()
+    if out.is_relative_to(root):
         raise ValueError(
             f"refusing to write the .observe artifact inside the scanned "
             f"root ({root}); pass --output pointing outside it"
@@ -655,6 +630,12 @@ def run_observe(args) -> int:
     if not root.is_dir():
         print(f"error: not a directory: {root}", file=sys.stderr)
         return 1
+    workers = getattr(args, "workers", 1)
+    limit = args.limit
+    for option, value in (("--limit", limit), ("--workers", workers)):
+        if value is not None and value < 1:
+            print(f"error: {option} must be at least 1", file=sys.stderr)
+            return 1
     paths = sorted(
         str(p)
         for p in root.rglob("*.epub", case_sensitive=False)
@@ -663,11 +644,11 @@ def run_observe(args) -> int:
     if not paths:
         print(f"error: no .epub files under {root}", file=sys.stderr)
         return 1
-    if args.limit:
-        paths = paths[: args.limit]
+    if limit is not None:
+        paths = paths[:limit]
 
     oracle = getattr(args, "oracle", None) or configured_oracle()
-    workers = getattr(args, "workers", 1) or 1
+    workers = workers or 1
     binary = version = None
     if oracle == "epubveri":
         try:
@@ -689,7 +670,7 @@ def run_observe(args) -> int:
 
     try:
         output = _resolve_output_path(root, args.output)
-    except ValueError as e:
+    except (ValueError, OSError, RuntimeError) as e:
         print(f"error: {e}", file=sys.stderr)
         return 1
 
@@ -756,9 +737,7 @@ def run_observe(args) -> int:
                 "defect text; the scale the repair gate measures"
             ),
             "occurrences": (
-                "summed per-message locations arrays: every site the "
-                "epubcheck text summary counts; absent where the census "
-                "harness fell back to the legacy code scan"
+                "sum of locations and additionalLocations, at least one per message"
             ),
         }
     artifact: dict = {
@@ -792,9 +771,10 @@ def run_observe(args) -> int:
             "[observe] repair preview: dry-run sweep over the default flag set",
             file=sys.stderr,
         )
-        payload, _rc = _preview_payload(
-            root, workers, getattr(args, "limit", None), oracle=oracle
-        )
+        payload, rc = _preview_payload(root, workers, limit, oracle=oracle)
+        if rc not in (0, 2):
+            print("error: the repair preview could not run", file=sys.stderr)
+            return rc
         artifact["preview"] = {
             "mode": payload.get("mode"),
             "candidates": payload.get("candidates"),
@@ -817,7 +797,11 @@ def run_observe(args) -> int:
         else:
             artifact["comparison"] = build_comparison(previous, artifact)
 
-    write_json(output, artifact)
+    try:
+        write_json(output, artifact)
+    except OSError as e:
+        print(f"error: could not write {output}: {e}", file=sys.stderr)
+        return 1
 
     lib = artifact["library"]
     print(

@@ -13,26 +13,18 @@ def jar_from_launcher(script: str) -> str | None:
     return os.path.expandvars(match[1]) if match else None
 
 
-# CheckingReport uses aggregated checker counters. Keep the same parser in
-# the daemon and both census modes so they measure on the repair gate's scale.
-JAVA_COUNT_FIELD = """
-    static int field(String json, String name) {
-        int i = json.indexOf(name);
-        while (i != -1) {
-            int j = i + name.length();
-            while (j < json.length() && (json.charAt(j) == ' '
-                    || json.charAt(j) == ':' || json.charAt(j) == '"')) {
-                j++;
-            }
-            if (j < json.length() && Character.isDigit(json.charAt(j))) {
-                int k = j;
-                while (k < json.length() && Character.isDigit(json.charAt(k))) {
-                    k++;
-                }
-                return Integer.parseInt(json.substring(j, k));
-            }
-            i = json.indexOf(name, i + 1);
-        }
-        return -1;
+# All three launchers read the aggregated checker counters from the same
+# CheckingReport field. Jackson is bundled on the epubcheck classpath.
+JAVA_REPORT_FIELDS = """
+    static final ObjectMapper REPORT_JSON = new ObjectMapper();
+
+    static int countField(JsonNode checker, String name) {
+        JsonNode count = checker.path(name);
+        return count.isIntegralNumber() && count.canConvertToInt() ? count.intValue() : -1;
+    }
+
+    static int messageOccurrences(JsonNode message) {
+        return Math.max(1, message.path("locations").size()
+                + message.path("additionalLocations").asInt(0));
     }
 """

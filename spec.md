@@ -1253,11 +1253,15 @@ coexist with a failed write. Argparse-level misuse exits 2 before validation.
 The saved repair oracle is the default, and the explicit flag overrides it for
 both the census and the optional dry-run preview with the default repair flags.
 The preview uses the library runner and reports per-candidate counts, status,
-and fixes. It writes no EPUBs. The walks skip `.caltrash`.
+and fixes. It writes no EPUBs. The walks skip `.caltrash`. The sample limit and
+worker count must be positive. An unsuccessful preview setup prevents writing
+the census artifact. The resolved artifact path must be outside the scanned root.
+Both engines report the scanned path of a symlinked EPUB.
 
 The epubcheck census uses a parallel warm JVM (JEP 330, no javac). It measures
 the aggregated messages and their locations from the same JSON as the
-epubcheck gate. It disables the per-message serialization cap and preserves the
+epubcheck gate. It keeps each reported message ID and counts its locations and
+additional locations, with at least one occurrence per message. It disables the per-message serialization cap and preserves the
 sentinel row for an unreadable book. The epubveri census uses each book's
 completed gate report and counts one occurrence per finding item. It checks
 the fatal, error, and warning items against the report's summary. `--workers N`
