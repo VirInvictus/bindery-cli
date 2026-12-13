@@ -53,6 +53,8 @@ DEST_TO_FIELD = {
     "fix_stray_close": "stray_close",
     "fix_unterminated_attr": "unterminated_attr",
     "fix_unbound_prefix": "unbound_prefix",
+    "rewire_package_uid": "rewire_package_uid",
+    "prune_package_self_refs": "prune_package_self_refs",
     "fix_unique_identifier": "unique_identifier",
     "fix_opf_scheme": "fix_opf_scheme",
     "fix_package_version": "package_version",

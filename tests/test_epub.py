@@ -6317,6 +6317,74 @@ class TestCensusCoverage(unittest.TestCase):
         )
 
 
+class TestPackageIdentityRepairs(unittest.TestCase):
+    OPEN = (
+        '<package xmlns="http://www.idpf.org/2007/opf" '
+        'xmlns:dc="http://purl.org/dc/elements/1.1/" version="2.0"'
+    )
+    METADATA = '<metadata><dc:identifier id="kept">urn:kept</dc:identifier></metadata>'
+
+    def test_rewire_requires_a_unique_target_and_keeps_valid_wiring(self):
+        before = self.OPEN + ">" + self.METADATA + "</package>"
+        target = before.replace("<package", '<package unique-identifier="kept"', 1)
+        self.assertEqual(epub.rewire_package_uid(before), (target, 1))
+        self.assertEqual(epub.rewire_package_uid(target), (target, 0))
+        for doc in (
+            before.replace(
+                "</metadata>",
+                '<dc:identifier id="different">other</dc:identifier></metadata>',
+            ),
+            before.replace("</package>", '<meta id="kept"/></package>'),
+            before.replace("urn:kept", ""),
+        ):
+            self.assertEqual(epub.rewire_package_uid(doc), (doc, 0))
+
+    def test_rewire_composes_with_ncx_sync_and_refuses_encryption_metadata(self):
+        opf = self.OPEN + ">" + self.METADATA + "</package>"
+        ncx = '<ncx><head><meta name="dtb:uid" content="urn:stale"/></head></ncx>'
+        with tempfile.TemporaryDirectory() as td:
+            src, out = Path(td) / "in.epub", Path(td) / "out.epub"
+            for encrypted in (False, True):
+                members = [("content.opf", opf), ("toc.ncx", ncx)]
+                if encrypted:
+                    members.append(("META-INF/encryption.xml", "<encryption/>"))
+                write_zip(src, members)
+                report = repair_epub(src, out, RepairFlags(rewire_package_uid=True))
+                self.assertEqual(
+                    report.fixes.get("package_uid_rewired", 0), int(not encrypted)
+                )
+                with zipfile.ZipFile(out) as archive:
+                    self.assertEqual(
+                        archive.read("toc.ncx").decode(),
+                        ncx if encrypted else ncx.replace("urn:stale", "urn:kept"),
+                    )
+
+    def test_prune_requires_an_unused_manifest_row(self):
+        bad = (
+            '<item id="self" href="#place" media-type="application/oebps-package+xml"/>'
+        )
+        base = self.OPEN + ">" + self.METADATA + "<manifest>" + bad + "</manifest>"
+        clean = base + "<spine/></package>"
+        result, count = epub.prune_package_self_refs(clean, "OPS/content.opf")
+        self.assertEqual((result, count), (clean.replace(bad, ""), 1))
+        for doc in (
+            base + '<spine><itemref idref="self"/></spine></package>',
+            base + '<meta name="cover" content="self"/></package>',
+            base
+            + '<metadata><meta refines="#%73elf">caption</meta></metadata></package>',
+            clean.replace(bad, bad.replace("/>", ' properties="cover-image"/>')),
+            clean.replace(bad, bad.replace("/>", ' media-overlay="other"/>')),
+            clean.replace(
+                bad, bad + '<item id="other" href="text.xhtml" fallback="self"/>'
+            ),
+            clean.replace(bad, bad + '<item id="self" href="text.xhtml"/>'),
+        ):
+            with self.subTest(doc=doc):
+                self.assertEqual(
+                    epub.prune_package_self_refs(doc, "OPS/content.opf"), (doc, 0)
+                )
+
+
 class TestWatermarkRefusalReport(unittest.TestCase):
     def test_refusal_is_reported_without_rewriting_the_document(self):
         text = (
