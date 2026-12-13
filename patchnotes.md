@@ -1,5 +1,20 @@
 # bindery-cli Patch Notes
 
+## v1.11.0 (2026-12-13)
+
+### Repair package and container metadata without dropping renditions
+
+`--fix-container-version` corrects the supported OCF version mistakes
+in a readable container. It preserves the full rootfile list, including
+alternate renditions. `--fix-package-version` also recognizes EPUB 2's
+`2.0.1` and EPUB 3's `3.1` package version spellings.
+
+`--dedupe-guides` keeps the first EPUB 2 guide when all guide blocks
+are identical. It preserves the guide references and the existing
+reading order.
+
+Suite: 1349 tests.
+
 ## v1.10.0 (2026-12-13)
 
 ### Improve repair previews and command diagnostics

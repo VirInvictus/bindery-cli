@@ -19,7 +19,7 @@ it does not attempt to fix arbitrary schema (RSC-005) violations, which are usua
 harmless to readers and not safely mechanizable.
 
 The deliberate exceptions to "semantics-preserving" come in opt-in groups. The
-forty **structural repairs** (`--fix-opf-scheme`, `--fix-empty-body`, `--fix-missing-title`,
+forty-two **structural repairs** (`--fix-opf-scheme`, `--fix-empty-body`, `--fix-missing-title`,
 `--fix-id-colons`, `--fix-page-map`, `--strip-epub3-attrs`, `--downgrade-epub3-tags`,
 `--unwrap-block-in-inline`, `--strip-invalid-value`, `--unwrap-illegal-tags`,
 `--prune-missing-resources`, `--declare-missing-items`, `--strip-broken-anchors`,
@@ -30,7 +30,7 @@ forty **structural repairs** (`--fix-opf-scheme`, `--fix-empty-body`, `--fix-mis
 `--fix-unique-identifier`, `--fix-package-version`, `--fix-doctype`,
 `--fix-ncx-ref`, `--dedupe-opf-entries`, `--strip-empty-identifiers`,
 `--fix-spine-mimes`,
-`--prune-invalid-guide-refs`, `--fix-item-properties`,
+`--prune-invalid-guide-refs`, `--fix-item-properties`, `--fix-container-version`, `--dedupe-guides`,
 `--strip-presentational-attrs`, `--encode-ref-brackets`, `--encode-ref-delims`,
 `--strip-dead-font-faces`, `--prune-dead-spine`) alter markup structure or fabricate
 minimal content; the four **lossy modes** (`--strip-pagination`,
@@ -211,7 +211,7 @@ applies.
 
 ### Opt-in: structural repairs
 
-Forty repairs go past well-formedness and therefore require their own flag; none is ever
+Forty-two repairs go past well-formedness and therefore require their own flag; none is ever
 part of the default pipeline:
 
 - **`--fix-empty-body`**: `<p>&#160;</p>` inside a strictly empty `<body></body>` ("body
@@ -617,14 +617,14 @@ EPUB 2 declaration).
   that genuinely cover a use satisfy it without an edit and clean documents are
   byte-identical. Runs on the OPF only: content documents have the
   invalid-attribute drop (`--strip-bad-attrs`) for the same defect class.
-- **`--fix-package-version`**: rewrite a `<package>` element whose `version`
-  attribute is the literal `1.0` (an EPUB version epubcheck cannot parse: OPF-001
-  "error when parsing the EPUB version") to `"2.0"`. Only the exact
-  literal qualifies: a missing attribute (the OEB-1.0-namespace package is a
-  migration, not an attribute bump) or any other spelling refuses the
-  document untouched, and the gate decides whether the profile
-  revalidation the bump buys is a real decrease. A `data-version` is
-  arbitrary data and is never rewritten.
+- **`--fix-package-version`** fixes OPF-001 for known version spellings.
+  The real package attribute changes from `1.0` or `2.0.1` to `2.0`, or
+  from `3.1` to `3.0`. A missing, ambiguous, or unknown version is left alone.
+- **`--fix-container-version`** sets the existing container's root version to
+  `1.0` if it is missing or reads `2.0` and the declared package exists.
+  All rootfile paths, types, and ordering are preserved.
+- **`--dedupe-guides`** keeps the first direct EPUB 2 guide block when every
+  such block is byte-for-byte identical. Conflicting guides are left alone.
 - **`--fix-doctype`**: replace a content document's DOCTYPE when it differs
   from the form its package profile expects. EPUB 3 expects `<!DOCTYPE html>`
   (an XHTML 1.x public doctype is a spec violation); EPUB 2's OPS content

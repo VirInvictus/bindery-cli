@@ -376,6 +376,8 @@ class RepairFlags:
     prune_ncx_targets: bool = False
     url_spaces: bool = False
     fix_container: bool = False
+    fix_container_version: bool = False
+    dedupe_guides: bool = False
     fix_media_types: bool = False
     fix_opf_scheme: bool = False
     fix_cover: bool = False
@@ -532,33 +534,97 @@ def fix_pagelist_class(ncx_text: str) -> tuple[str, int]:
     return _PAGELIST_OPEN_RE.sub(_add, ncx_text), count
 
 
-# --fix-package-version: the OPF-001 lane (the 2026-11-03 triage). 25 of 26
-# carriers carry literally `version="1.0"` (an EPUB version epubcheck cannot
-# parse: "Version not supported"); the 26th is an OEB-1.0-namespace package
-# with no version attribute at all (Dying Inside, the designed refusal).
-# Only the exact literal qualifies: bumping anything else would be a guess
-# about which conformance the producer meant. The value is what the
-# EPUB2-targeted fixes' own package_version() reads (major 1 -> 2 keeps
-# their licensing identical), and the gate decides whether the profile
-# revalidation the bump unmasking-free.
-_PACKAGE_VERSION_ONE_RE = re.compile(
-    r"""(<(?:[\w.-]+:)?package\b[^>]*?\b(?<![\w:.-])version\s*=\s*)(["'])1\.0\2""",
-    re.IGNORECASE,
-)
+def _root_markup(text: str, name: str) -> re.Match[str] | None:
+    for tag, _, _ in _iter_content_markup(text):
+        if tag["name"] is not None:
+            local = tag["name"].rsplit(":", 1)[-1].lower()
+            return tag if not tag["close"] and local == name else None
+    return None
+
+
+def _root_version_attrs(root: re.Match[str]):
+    return [
+        (quote, value, start, end)
+        for name, quote, value, _, _, start, end in walk_attrs(
+            root[0], root.end("name") - root.start()
+        )
+        if name.lower() == "version"
+    ]
 
 
 def fix_package_version(opf_text: str) -> tuple[str, int]:
-    """Rewrite ``version="1.0"`` on the ``<package>`` element to ``"2.0"``.
+    """Normalize known OPF version aliases without guessing a missing version."""
+    root = _root_markup(opf_text, "package")
+    if root is None:
+        return opf_text, 0
+    versions = _root_version_attrs(root)
+    if len(versions) != 1:
+        return opf_text, 0
+    quote, value, start, end = versions[0]
+    version = {"1.0": "2.0", "2.0.1": "2.0", "3.1": "3.0"}.get(value)
+    if not quote or version is None:
+        return opf_text, 0
+    return opf_text[: root.start() + start] + version + opf_text[
+        root.start() + end :
+    ], 1
 
-    An unparseable EPUB version is OPF-001 and the package falls out of
-    every version-aware check. Only the exact literal ``1.0`` (double or
-    single quoted) qualifies: a missing attribute, ``1.1``, or any other
-    spelling refuses the whole document. Everything else about the OPF is
-    untouched; the gate measures whether the 2.0 profile revalidation the
-    bump buys is a real decrease.
-    """
-    out, n = _PACKAGE_VERSION_ONE_RE.subn(r"\g<1>\g<2>2.0\g<2>", opf_text)
-    return out, n
+
+def fix_container_version(text: str) -> tuple[str, int]:
+    """Update only the OCF container's missing or mistaken version."""
+    root = _root_markup(text, "container")
+    if root is None:
+        return text, 0
+    versions = _root_version_attrs(root)
+    if not versions:
+        offset = root.end("name")
+        return text[:offset] + ' version="1.0"' + text[offset:], 1
+    if len(versions) == 1:
+        quote, value, start, end = versions[0]
+        if quote and value == "2.0":
+            return text[: root.start() + start] + "1.0" + text[root.start() + end :], 1
+    return text, 0
+
+
+def dedupe_guides(opf_text: str) -> tuple[str, int]:
+    """Keep the original guide when all direct EPUB 2 guide blocks match."""
+    if package_version(opf_text) != 2:
+        return opf_text, 0
+    root = _root_markup(opf_text, "package")
+    if root is None:
+        return opf_text, 0
+    guide = root["name"][: -len("package")] + "guide"
+    stack: list[re.Match[str]] = []
+    spans: list[tuple[int, int]] = []
+    for tag, end, _ in _iter_content_markup(opf_text):
+        name = tag["name"]
+        if name is None:
+            continue
+        if not stack and tag.start() != root.start():
+            return opf_text, 0
+        if tag["close"]:
+            if not stack or stack[-1]["name"] != name:
+                return opf_text, 0
+            if len(stack) == 2 and name == guide:
+                spans.append((stack[-1].start(), end))
+            stack.pop()
+        elif tag[0].endswith("/>") or end > tag.end():
+            if len(stack) == 1 and name == guide:
+                spans.append((tag.start(), end))
+        else:
+            stack.append(tag)
+    if stack or len(spans) < 2:
+        return opf_text, 0
+    start, end = spans[0]
+    first = opf_text[start:end]
+    if any(opf_text[start:end] != first for start, end in spans[1:]):
+        return opf_text, 0
+    pieces = []
+    cursor = 0
+    for start, end in spans[1:]:
+        pieces.append(opf_text[cursor:start])
+        cursor = end
+    pieces.append(opf_text[cursor:])
+    return "".join(pieces), len(spans) - 1
 
 
 # --fix-doctype: the HTM-004 lane (the 2026-11-03 triage, 135 books in two
@@ -4079,6 +4145,11 @@ def _rewrite_opf(
         if n:
             report.add({"manifest_items_declared": n})
             opf_changed = True
+    if census.flags.dedupe_guides:
+        text, n = dedupe_guides(text)
+        if n:
+            report.add({"duplicate_guides_removed": n})
+            opf_changed = True
     if census.flags.prune_guide_refs:
         text, n = prune_invalid_guide_refs(text, profile.directory)
         if n:
@@ -4502,7 +4573,11 @@ def repair_epub(
         # so no other shipped repair can ever be gate-accepted on the book.
         container_bytes: bytes | None = None
         rootfile_renames = 0
-        if profile.name and (flags.fix_container or layout.renames):
+        normalized_version = 0
+        rebuilt_container = False
+        if profile.name and (
+            flags.fix_container or flags.fix_container_version or layout.renames
+        ):
             names = set(zin.namelist())
             container = (
                 zin.read_text("META-INF/container.xml", errors="replace")
@@ -4510,10 +4585,12 @@ def repair_epub(
                 else ""
             )
             rootfiles = list(_container_rootfiles(container, names))
-            if _package_rootfile(rootfiles) is None and flags.fix_container:
+            package_rootfile = _package_rootfile(rootfiles)
+            if package_rootfile is None and flags.fix_container:
                 container_bytes = generate_container(
                     layout.renames.get(profile.name, profile.name)
                 ).encode("utf-8")
+                rebuilt_container = True
             else:
                 container_bytes = _rewrite_rootfile_paths(
                     container, rootfiles, layout.renames
@@ -4521,6 +4598,21 @@ def repair_epub(
                 rootfile_renames = sum(
                     rootfile.path in layout.renames for rootfile in rootfiles
                 )
+                rebuilt_container = flags.fix_container and container_bytes is not None
+                if flags.fix_container_version and package_rootfile is not None:
+                    try:
+                        original = zin.read_text("META-INF/container.xml")
+                    except UnicodeDecodeError:
+                        pass
+                    else:
+                        current = (
+                            container_bytes.decode("utf-8")
+                            if container_bytes
+                            else original
+                        )
+                        new_version, normalized_version = fix_container_version(current)
+                        if normalized_version:
+                            container_bytes = new_version.encode("utf-8")
         if container_bytes is not None and "META-INF/container.xml" not in (
             zin.namelist()
         ):
@@ -4558,10 +4650,12 @@ def repair_epub(
                 zout.writestr(
                     copy.copy(item), container_bytes, compress_type=item.compress_type
                 )
-                if flags.fix_container:
+                if rebuilt_container:
                     report.add({"container_generated": 1})
-                else:
+                elif rootfile_renames:
                     report.add({"renamed_refs_rewritten": rootfile_renames})
+                if normalized_version:
+                    report.add({"container_version_fixed": normalized_version})
                 report.files_changed += 1
                 continue
             # The rename half: a space-bearing entry is written under its
@@ -4640,6 +4734,7 @@ def repair_epub(
                 or flags.unique_identifier
                 or flags.package_version
                 or flags.prune_guide_refs
+                or flags.dedupe_guides
                 or flags.item_properties
                 or flags.encode_ref_brackets
                 or flags.encode_ref_delims
