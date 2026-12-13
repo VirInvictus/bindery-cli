@@ -37,6 +37,7 @@ generates the zip at release and the suite's drift test pins the equality.
 from __future__ import annotations
 
 import json
+import math
 import os
 import subprocess
 import zipfile
@@ -55,6 +56,12 @@ from ._checks import CheckResult, counts_from_json, no_worse
 DEFAULT_MAX_SIZE_MB = 150
 DEFAULT_MAX_LOG_MB = 2
 _EPUB_SUFFIXES = (".epub",)
+
+
+def _numeric_cap(value: object, default: int) -> int | float:
+    if type(value) is int or (type(value) is float and math.isfinite(value)):
+        return value
+    return default
 
 
 class BinderyRepair(FileTypePlugin):
@@ -104,8 +111,8 @@ class BinderyRepair(FileTypePlugin):
         except OSError as e:
             self._log(f"errored: {src}: {e}", log_path)
             return path_to_ebook
-        cap = cfg.get("max_size_mb", DEFAULT_MAX_SIZE_MB)
-        if isinstance(cap, (int, float)) and cap > 0 and size_mb > cap:
+        cap = _numeric_cap(cfg.get("max_size_mb"), DEFAULT_MAX_SIZE_MB)
+        if 0 < cap < size_mb:
             self._log(
                 f"refused: {src.name}: {size_mb:.0f}MB over the {cap:g}MB cap",
                 log_path,
@@ -114,45 +121,45 @@ class BinderyRepair(FileTypePlugin):
 
         with self.temporary_file(".epub") as tf:
             dst = Path(tf.name)
+            keep = False
             try:
-                report = _bindery_epub.repair_epub(src, dst)
-            except Exception as e:
-                self._log(
-                    f"errored: {src.name}: repair failed: {type(e).__name__}: {e}",
-                    log_path,
-                )
-                return path_to_ebook
-            if not report:
-                # zero fixes: hand back the original byte-for-byte (the
-                # add_format(run_hooks=True) re-entry depends on this)
-                dst.unlink(missing_ok=True)
-                self._log(f"no fixes: {src.name}", log_path)
-                return path_to_ebook
-            with zipfile.ZipFile(dst) as z:
-                damaged = z.testzip()
-            if damaged is not None:
-                dst.unlink(missing_ok=True)
-                self._log(
-                    f"refused: {src.name}: rewritten archive failed testzip() "
-                    f"at {damaged}",
-                    log_path,
-                )
-                return path_to_ebook
-            if "epubcheck_path" in cfg and cfg["epubcheck_path"]:
-                verdict = self._epubcheck_no_worse(src, dst, cfg["epubcheck_path"])
-                if verdict is False:
-                    dst.unlink(missing_ok=True)
+                try:
+                    report = _bindery_epub.repair_epub(src, dst)
+                except Exception as e:
                     self._log(
-                        f"refused: {src.name}: epubcheck measured the repair "
-                        "no better or worse; keeping the original",
+                        f"errored: {src.name}: repair failed: {type(e).__name__}: {e}",
                         log_path,
                     )
                     return path_to_ebook
-            detail = ", ".join(f"{k}={v}" for k, v in sorted(report.fixes.items()))
-            if report.ncx_uid_synced:
-                detail = (detail + ", " if detail else "") + "ncx_uid_synced"
-            self._log(f"fixed: {src.name}: {detail}", log_path)
-            return str(dst)
+                if not report:
+                    self._log(f"no fixes: {src.name}", log_path)
+                    return path_to_ebook
+                with zipfile.ZipFile(dst) as z:
+                    damaged = z.testzip()
+                if damaged is not None:
+                    self._log(
+                        f"refused: {src.name}: rewritten archive failed testzip() at {damaged}",
+                        log_path,
+                    )
+                    return path_to_ebook
+                epubcheck = cfg.get("epubcheck_path")
+                if isinstance(epubcheck, str) and epubcheck.strip():
+                    if self._epubcheck_no_worse(src, dst, epubcheck) is False:
+                        self._log(
+                            f"refused: {src.name}: epubcheck measured a regression; "
+                            "keeping the original",
+                            log_path,
+                        )
+                        return path_to_ebook
+                detail = ", ".join(f"{k}={v}" for k, v in sorted(report.fixes.items()))
+                if report.ncx_uid_synced:
+                    detail = (detail + ", " if detail else "") + "ncx_uid_synced"
+                self._log(f"fixed: {src.name}: {detail}", log_path)
+                keep = True
+                return str(dst)
+            finally:
+                if not keep:
+                    dst.unlink(missing_ok=True)
 
     # ---- configuration and logging
 
@@ -197,17 +204,16 @@ class BinderyRepair(FileTypePlugin):
         if not log_path:
             return
         try:
-            cap = self._cfg_quiet().get("max_log_mb", DEFAULT_MAX_LOG_MB)
+            cap = _numeric_cap(self._cfg_quiet().get("max_log_mb"), DEFAULT_MAX_LOG_MB)
             if (
-                isinstance(cap, (int, float))
-                and cap > 0
+                cap > 0
                 and os.path.exists(log_path)
                 and os.path.getsize(log_path) >= cap * 1024 * 1024
             ):
                 os.replace(log_path, log_path + ".old")
             with open(log_path, "a", encoding="utf-8") as f:
                 f.write(line.rstrip() + "\n")
-        except OSError:
+        except (OSError, UnicodeError):
             pass
 
     def _cfg_quiet(self) -> dict:
@@ -244,7 +250,7 @@ class BinderyRepair(FileTypePlugin):
                 text=True,
                 timeout=300,
             )
-        except (OSError, subprocess.TimeoutExpired):
+        except (OSError, ValueError, subprocess.TimeoutExpired):
             return None
         return counts_from_json(proc.stdout)
 

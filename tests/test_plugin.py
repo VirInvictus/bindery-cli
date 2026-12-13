@@ -320,6 +320,45 @@ class TestPluginRun(unittest.TestCase):
         self.assertEqual(out, str(p))
         self.assertIn("errored:", self._log())
 
+    def test_failed_repair_and_failed_archive_check_remove_the_temp_file(self):
+        book = self._epub(doc="<html><body>tea & cake</body></html>")
+        existing = set(pathlib.Path(_ptf_dir()).glob("*.epub"))
+        for obj, method in (
+            (self.plugin_module._bindery_epub, "repair_epub"),
+            (zipfile.ZipFile, "testzip"),
+        ):
+            with (
+                self.subTest(method=method),
+                patch.object(obj, method, side_effect=OSError("fixture")),
+            ):
+                self.assertEqual(self.plugin.run(str(book)), str(book))
+                self.assertEqual(set(pathlib.Path(_ptf_dir()).glob("*.epub")), existing)
+
+    def test_invalid_checker_and_caps_use_the_defaults(self):
+        book = self._epub(
+            doc="<html><body>tea & cake</body></html>", pad=2 * 1024 * 1024
+        )
+        self.plugin.site_customization = json.dumps(
+            {
+                "log": False,
+                "epubcheck_path": True,
+                "max_size_mb": True,
+                "max_log_mb": False,
+            }
+        )
+        with patch.object(self.plugin, "_epubcheck_counts") as count:
+            self.assertNotEqual(self.plugin.run(str(book)), str(book))
+            count.assert_not_called()
+        self.assertEqual(self.plugin_module._numeric_cap(False, 2), 2)
+
+    def test_invalid_validator_output_counts_as_unavailable(self):
+        with patch.object(
+            self.plugin_module.subprocess, "run", side_effect=UnicodeError
+        ):
+            self.assertIsNone(
+                self.plugin._epubcheck_counts(pathlib.Path("fixture.epub"), "checker")
+            )
+
     def test_experimental_epubcheck_mode_refuses_a_regression(self):
         p = self._epub(doc="\ufeff<html><body><p>junk</p></body></html>")
         self.plugin.site_customization = json.dumps(

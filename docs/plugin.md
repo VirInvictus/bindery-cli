@@ -22,7 +22,8 @@ Behavior and guarantees:
 
 - `run()` never raises and never touches the original file or `metadata.db`: a
   repaired copy is built in a persistent temp file and handed back for import;
-  any trouble returns the original path and logs one line.
+  any trouble removes the temporary copy, returns the original path, and logs
+  one line.
 - Byte-idempotent: an already-clean book yields zero fixes and the original
   path, so re-adding a format re-runs the plugin harmlessly.
 - The rewritten archive is `testzip()`-verified before it is handed back.
@@ -44,4 +45,6 @@ The log rotates at `max_log_mb` (default 2MB, one `.old` generation kept;
 Set `epubcheck_path` to an explicit executable path or a command name on
 `PATH` to enable experimental validation. The plugin runs epubcheck on the
 original and repaired copies and refuses a measured regression. Validation
-defaults to off and adds two epubcheck runs per repaired import.
+defaults to off and adds two epubcheck runs per repaired import. An invalid
+checker setting leaves validation off. Invalid size and log caps use the
+defaults.

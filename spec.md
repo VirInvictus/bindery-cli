@@ -428,12 +428,15 @@ EPUB 2 declaration).
   the encoded form denotes the same file and renders identically. The rename half
   renames archive entries whose names carry raw spaces to their underscore spellings
   and rewrites every reference to them (OPF, NCX, content `src`/`href`, SVG files,
-  stylesheet `url()` and bare-string `@import`), clearing PKG-010: underscore, never percent-encoding, because epubcheck
+  stylesheet `url()` and bare-string `@import`, and existing rootfile paths),
+  clearing PKG-010: underscore, never percent-encoding, because epubcheck
   decodes references before entry lookup (a both-sides-%20 spelling breaks
   lookups). Ambiguous renames (a target that already exists, two names converging, a
-  duplicated entry name) are refused per entry, and a book with any non-UTF-8
-  document refuses all of its renames (those entries pass through byte-for-byte with
-  no chance to rewrite their references). `[` and `]` in a renamed spelling are
+  duplicated entry name) are refused per entry. An archive with non-UTF-8
+  content or a non-UTF-8 reference document keeps its entry names. Unrelated
+  XML sidecars do not block renames. Renaming updates matching paths in an
+  existing container and preserves all renditions in order. Creating a container
+  still requires `--fix-container`. `[` and `]` in a renamed spelling are
   percent-encoded in the rewritten reference: a raw bracket is not a legal URL
   character (RSC-020 "Illegal character in path segment"), and epubcheck decodes
   before lookup, so the encoded form resolves to the raw-spelled entry. Both halves

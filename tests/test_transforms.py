@@ -1806,6 +1806,14 @@ class TestFixDoubleColonTags(unittest.TestCase):
         self.assertEqual(fix_double_colon_tags(doc), (doc, 0))
 
 
+class TestDoubleColonAndAmpersands(unittest.TestCase):
+    def test_already_escaped_and_bare_ampersands_render_identically(self):
+        markup = "<p><ns::fn(a &amp; b & c)></p>"
+        fixed, count = fix_double_colon_tags(markup)
+        self.assertEqual(count, 1)
+        self.assertEqual(fixed, "<p>&lt;ns::fn(a &amp; b &amp; c)&gt;</p>")
+
+
 class TestFixDoubleColonTagsBounds(unittest.TestCase):
     """The v0.62.1 review's content-level risk, closed by the bounded tail:
     a pseudo-tag whose own bracket was escaped (only the leading `<` raw)

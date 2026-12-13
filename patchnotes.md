@@ -1,5 +1,26 @@
 # bindery-cli Patch Notes
 
+## v1.9.12 (2026-12-13)
+
+### Keep EPUB reference repairs and plugin imports consistent
+
+Space renames update existing container paths for the EPUB and any
+alternate renditions. Guide fragments use the renamed package directory.
+Unrelated XML sidecars stay intact. A changed stylesheet counts once,
+even when more than one repair edits it.
+
+The Calibre plugin removes discarded temporary files and handles invalid
+validator settings and limits. The CLI reports missing validators,
+failed output writes, and empty ID selections with clean errors.
+A failed original measurement skips candidate validation.
+
+Pseudo-tag repair preserves escaped ampersands, and the language helper
+preserves an existing unquoted attribute. Audits read image dimensions
+during the archive integrity pass, and the stray-closer repair scans
+script and style boundaries without copying the trailing text.
+
+Suite: 1333 tests.
+
 ## v1.9.11 (2026-12-13)
 
 ### Keep validator counts accurate and clean up failed runs

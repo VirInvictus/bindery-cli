@@ -2879,6 +2879,25 @@ class TestImagescan(unittest.TestCase):
             + "</p></body></html>"
         )
 
+    def test_image_dimensions_are_read_during_the_crc_pass(self):
+        import zipfile
+
+        source_open = zipfile.ZipFile.open
+        opened = []
+
+        def recording_open(obj, name, *args, **options):
+            if str(name).lower().endswith(".png"):
+                opened.append(name)
+            return source_open(obj, name, *args, **options)
+
+        with tempfile.TemporaryDirectory() as td:
+            book = self._epub(td, [self._carrier()])
+            with mock.patch.object(zipfile.ZipFile, "open", recording_open):
+                loaded = audit.load_book(book)
+        self.assertEqual(len(opened), 1)
+        self.assertEqual(list(loaded.image_dims.values()), [(800, 600)])
+        self.assertEqual(loaded.corrupt, [])
+
     def test_dimensions_parse_from_headers(self):
         self.assertEqual(audit._image_dimensions(self.PNG), (800, 600))
         self.assertEqual(audit._image_dimensions(self.JPEG), (800, 600))

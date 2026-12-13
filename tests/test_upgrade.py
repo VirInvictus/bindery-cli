@@ -70,6 +70,10 @@ class TestSyncLangAttributes(unittest.TestCase):
         out, n = sync_lang_attributes(s)
         self.assertEqual((out, n), (s, 0))
 
+    def test_unquoted_lang_already_declares_the_attribute(self):
+        s = '<html lang=en xml:lang="fr"><body/></html>'
+        self.assertEqual(sync_lang_attributes(s), (s, 0))
+
     def test_no_xml_lang_is_a_noop(self):
         s = '<html xmlns="http://www.w3.org/1999/xhtml"><body/></html>'
         self.assertEqual(sync_lang_attributes(s), (s, 0))

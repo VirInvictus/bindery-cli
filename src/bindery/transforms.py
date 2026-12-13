@@ -881,9 +881,8 @@ def fix_double_colon_tags(s: str) -> tuple[str, int]:
         # verbatim: the match ends at the `&gt;`, and stripping one
         # character would leave a dangling `g`.
         tail = 4 if body.endswith("&gt;") else 1
-        return (
-            "&lt;" + body[1:-tail].replace("&", "&amp;").replace("<", "&lt;") + "&gt;"
-        )
+        inner = _BARE_AMP_RE.sub("&amp;", body[1:-tail]).replace("<", "&lt;")
+        return "&lt;" + inner + "&gt;"
 
     for _ in range(16):
         s, n = _DOUBLE_COLON_TAG_RE.subn(repl, s)
@@ -1487,7 +1486,9 @@ _STRAY_TOKEN_RE = re.compile(
     re.DOTALL,
 )
 _VOID_NAMES = frozenset(VOID.split("|"))
-_RAW_TEXT_TAGS = frozenset({"script", "style"})
+_RAW_TEXT_END = {
+    name: re.compile(rf"</{name}\s*>", re.IGNORECASE) for name in ("script", "style")
+}
 
 
 def fix_stray_close(s: str) -> tuple[str, int]:
@@ -1535,9 +1536,9 @@ def fix_stray_close(s: str) -> tuple[str, int]:
             if attrs.rstrip().endswith("/") or name in _VOID_NAMES:
                 pos = m.end()
                 continue
-            if name in _RAW_TEXT_TAGS:
-                end = re.search(rf"</{m.group(1)}\s*>", s[m.end() :], re.IGNORECASE)
-                pos = m.end() + (end.end() if end else 0)
+            if name in _RAW_TEXT_END:
+                end = _RAW_TEXT_END[name].search(s, m.end())
+                pos = end.end() if end else m.end()
                 if not end:
                     break
                 continue
