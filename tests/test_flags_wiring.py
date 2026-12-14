@@ -63,6 +63,8 @@ DEST_TO_FIELD = {
     "fix_doctype": "doctype",
     "prune_invalid_guide_refs": "prune_guide_refs",
     "fix_item_properties": "item_properties",
+    "prune_stale_scripted": "prune_stale_scripted",
+    "fix_svg_xlink": "fix_svg_xlink",
     "fix_double_colon_tags": "double_colon_tags",
     "fix_ncx_ref": "fix_ncx_ref",
     "dedupe_opf_entries": "dedupe_opf_entries",

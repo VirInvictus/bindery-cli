@@ -4540,6 +4540,105 @@ class TestFlagItemPropertiesEndToEnd(unittest.TestCase):
         self.assertNotIn("scripted", out)
 
 
+class TestScriptedAndXlinkRepairs(unittest.TestCase):
+    def test_real_handlers_and_declared_svg_get_only_their_properties(self):
+        opf = _flag_book_opf(
+            version="3.0",
+            extra_items=(
+                '<item id="image" href="image.svg" media-type="image/svg+xml"/>'
+                '<item id="text" href="text.xhtml" media-type="application/xhtml+xml"/>'
+            ),
+        )
+        docs = {
+            "OEBPS/c1.xhtml": _PLAIN_DOC.replace(
+                "<p>", '<svg xmlns="http://www.w3.org/2000/svg"/><p onclick="1">'
+            ),
+            "OEBPS/image.svg": (
+                '<svg xmlns="http://www.w3.org/2000/svg"><script>1</script></svg>'
+            ),
+            "OEBPS/text.xhtml": _PLAIN_DOC.replace(
+                "<p>", '<p only="1" once="1" data-onclick="1">'
+            ),
+        }
+        report, members = _run_flag_repair(RepairFlags(item_properties=True), opf, docs)
+        self.assertEqual(report.fixes.get("item_properties_added"), 2)
+        items = {
+            item.get("id"): item.get("properties")
+            for item in ET.fromstring(members["OEBPS/content.opf"]).findall(
+                ".//{*}item"
+            )
+        }
+        self.assertEqual(
+            items, {"c1": "scripted svg", "image": "scripted", "text": None}
+        )
+
+    def test_prune_only_inert_documents_and_preserve_other_tokens(self):
+        template = '<item id="{key}" href="{key}.xhtml" media-type="application/xhtml+xml" properties="nav scripted"/>'
+        cases = {
+            "plain": "<p>Readable</p>",
+            "json": '<script type="application/ld+json">{"k":1}</script>',
+            "script": '<script type="module">1</script>',
+            "handler": '<p onclick="1">Readable</p>',
+            "form": "<form/>",
+            "unknown": '<script type="text/x-unknown">1</script>',
+            "broken": "<p>Unclosed",
+            "svg": '<svg xmlns="http://www.w3.org/2000/svg" onload="1"/>',
+        }
+        opf = _flag_book_opf(
+            version="3.0",
+            extra_items="".join(
+                template.format(key=key) for key in (*cases, "missing")
+            ),
+        )
+        docs = {
+            f"OEBPS/{key}.xhtml": _PLAIN_DOC.replace("<p>x</p>", markup)
+            for key, markup in cases.items()
+        }
+        report, members = _run_flag_repair(
+            RepairFlags(prune_stale_scripted=True), opf, docs
+        )
+        self.assertEqual(report.fixes.get("stale_scripted_pruned"), 2)
+        items = {
+            item.get("id"): item.get("properties")
+            for item in ET.fromstring(members["OEBPS/content.opf"]).findall(
+                ".//{*}item"
+            )
+        }
+        self.assertEqual(items["plain"], "nav")
+        self.assertEqual(items["json"], "nav")
+        self.assertTrue(
+            all(
+                items[key] == "nav scripted"
+                for key in (
+                    "script",
+                    "handler",
+                    "form",
+                    "unknown",
+                    "broken",
+                    "svg",
+                    "missing",
+                )
+            )
+        )
+
+    def test_svg_xlink_only_binds_unambiguous_uses(self):
+        root = '<svg xmlns="http://www.w3.org/2000/svg">'
+        child = '<use xlink:href="#missing"/>'
+        ns = ' xmlns:xlink="http://www.w3.org/1999/xlink"'
+        text = root + child + "</svg>"
+        self.assertEqual(
+            epub.fix_svg_xlink(text), (root[:4] + ns + root[4:] + child + "</svg>", 1)
+        )
+        for control in (
+            root + "<g" + ns + ">" + child + "</g></svg>",
+            root + '<g xmlns:xlink="urn:other"/>' + child + "</svg>",
+            root + "<!--" + child + "--></svg>",
+            root + child + '<use unknown:href="#other"/></svg>',
+        ):
+            with self.subTest(control=control):
+                self.assertEqual(epub.fix_svg_xlink(control), (control, 0))
+
+
 class TestFlagDoubleColonTagsEndToEnd(unittest.TestCase):
     """--fix-double-colon-tags through the real repair: the Book of
     Debugging's C++ sample shape (the library's last fatal) escapes and

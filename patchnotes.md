@@ -1,5 +1,16 @@
 # bindery-cli Patch Notes
 
+## v1.14.0 (2026-12-13)
+
+### Repair SVG XLink and scripted properties
+
+Bind a missing standard XLink prefix in standalone SVG without changing any
+link targets. Declare scripted content for real event handlers and standalone
+SVG scripts. The separate stale declaration repair preserves other properties
+and leaves ambiguous documents for review.
+
+Suite: 1362 tests.
+
 ## v1.13.0 (2026-12-13)
 
 ### Normalize EPUB encodings and ZIP compression
