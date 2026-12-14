@@ -808,7 +808,9 @@ _REPAIR_SPECS: dict[str, list[RepairSpec]] = {
             "declare content properties on EPUB3 manifest items (OPF-014)",
             "Scan each content document for what epubcheck wants declared (OPF-014, "
             '"The property X should be declared in the OPF"): `scripted` from a '
-            "classic script, module, script processing directive, or `<form>`, "
+            "classic script, module, script processing directive, `<form>`, or "
+            "standard event attribute, including in a declared standalone SVG. "
+            "Collect "
             "`svg` from an `<svg>` element, and `remote-resources` from HTTP(S) "
             "references in `src`, `link href`, or a CSS `url()` in an inline style "
             "or style block. Declare `mathml` for MathML and `switch` for "
@@ -820,6 +822,22 @@ _REPAIR_SPECS: dict[str, list[RepairSpec]] = {
             "there the flag does nothing and the finding stays in the report. "
             "Declares reality and changes no content.",
             flag_field="item_properties",
+        ),
+        RepairSpec(
+            "prune_stale_scripted",
+            "remove stale scripted declarations from inert EPUB3 documents (OPF-015)",
+            "Remove only the `scripted` token when the EPUB 3 item resolves to a "
+            "readable XHTML or SVG document with no scripting. JSON data blocks are "
+            "inert. Scripts, forms, event handlers, embedded documents, and unclear "
+            "markup keep the declaration. Other property tokens are preserved.",
+        ),
+        RepairSpec(
+            "fix_svg_xlink",
+            "bind a missing XLink prefix in standalone SVG (RSC-016)",
+            "Add the standard XLink namespace to the SVG root when markup actually "
+            "uses the unbound `xlink` prefix. Existing bindings, references and "
+            "other namespaces are preserved. Conflicting bindings and other XML "
+            "errors are left for manual review.",
         ),
     ],
     "lossy strips (these delete converter-injected content; accepted on a no-worse bar)": [

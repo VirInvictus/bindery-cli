@@ -19,7 +19,7 @@ it does not attempt to fix arbitrary schema (RSC-005) violations, which are usua
 harmless to readers and not safely mechanizable.
 
 The deliberate exceptions to "semantics-preserving" come in opt-in groups. The
-forty-six **structural repairs** (`--fix-opf-scheme`, `--fix-empty-body`, `--fix-missing-title`,
+forty-eight **structural repairs** (`--fix-opf-scheme`, `--fix-empty-body`, `--fix-missing-title`,
 `--fix-id-colons`, `--fix-page-map`, `--strip-epub3-attrs`, `--downgrade-epub3-tags`,
 `--unwrap-block-in-inline`, `--strip-invalid-value`, `--unwrap-illegal-tags`,
 `--prune-missing-resources`, `--declare-missing-items`, `--strip-broken-anchors`,
@@ -32,7 +32,7 @@ forty-six **structural repairs** (`--fix-opf-scheme`, `--fix-empty-body`, `--fix
 `--fix-spine-mimes`,
 `--prune-invalid-guide-refs`, `--fix-item-properties`, `--fix-container-version`, `--dedupe-guides`,
 `--rewire-package-uid`, `--prune-package-self-refs`,
-`--normalize-zip-compression`, `--transcode-xml-utf8`,
+`--normalize-zip-compression`, `--transcode-xml-utf8`, `--fix-svg-xlink`, `--prune-stale-scripted`,
 `--strip-presentational-attrs`, `--encode-ref-brackets`, `--encode-ref-delims`,
 `--strip-dead-font-faces`, `--prune-dead-spine`) alter markup structure or fabricate
 minimal content; the four **lossy modes** (`--strip-pagination`,
@@ -666,7 +666,8 @@ EPUB 2 declaration).
   declare what the document contains instead of stripping it. A whole-book
   census reads actual markup in each content document (`scripted` from a
   classic or module script, a script processing directive such as an import
-  map, or a `<form>`; `svg` from an `<svg>`; `mathml` from a `<math>`;
+  map, a `<form>`, or a standardized event attribute; `svg` from an embedded
+  `<svg>`; `mathml` from a `<math>`;
   `switch` from an `epub:switch` element, any namespace prefix;
   `remote-resources` from HTTP(S) in a `src` or `<link href>` attribute or
   a CSS `url()` in a style attribute or element)
@@ -676,10 +677,16 @@ EPUB 2 declaration).
   attribute before a self-closed item's solidus, never after it. EPUB 3
   packages only: on EPUB 2 the `properties` attribute is itself illegal
   (the oracle demands it and forbids it at once), so those carriers refuse
-  and stay measured. on* handler attributes are deliberately not detected:
-  `\son[a-z]+=` lexically cannot tell a handler from `only=`/`once=`, and
-  the handler demand was never verified against the oracle the way the form
-  was.
+  and stay measured. A declared standalone SVG item can gain `scripted`
+  from its own markup. The `svg` token still marks embedded SVG.
+- **`--prune-stale-scripted`** removes only the `scripted` property of an
+  EPUB 3 manifest item whose XHTML or SVG is readable and provably inert.
+  JSON data blocks are inert. Scripts, forms, event handlers, embedded
+  documents, and ambiguous content keep the property. Other tokens remain.
+- **`--fix-svg-xlink`** adds the standard XLink namespace declaration to a
+  standalone SVG root when actual markup has an unbound `xlink` prefix.
+  It leaves existing bindings and target references intact and skips
+  conflicting bindings or other XML errors.
 - **`--strip-presentational-attrs`**: strip the deprecated presentational
   hints the XHTML 1.1 DTD rejects wherever they appear: `align`,
   `valign`, `border`, `bgcolor`, `vspace`, `hspace`, `compact`

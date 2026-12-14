@@ -683,6 +683,28 @@ def _fixtures() -> dict:
             },
             "item_properties_added",
         ),
+        "--prune-stale-scripted": (
+            {
+                "OEBPS/content.opf": _opf(
+                    [c1.replace("/>", ' properties="scripted"/>')],
+                    [r1],
+                    version="3.0",
+                ),
+                "OEBPS/c1.xhtml": plain,
+            },
+            "stale_scripted_pruned",
+        ),
+        "--fix-svg-xlink": (
+            {
+                "OEBPS/content.opf": _opf([c1], [r1]),
+                "OEBPS/c1.xhtml": plain,
+                "OEBPS/cover.svg": (
+                    '<svg xmlns="http://www.w3.org/2000/svg">'
+                    '<use xlink:href="#figure"/></svg>'
+                ),
+            },
+            "svg_xlink_bound",
+        ),
         "--prune-dead-spine": (
             {
                 "OEBPS/content.opf": _opf(

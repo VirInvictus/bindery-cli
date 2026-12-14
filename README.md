@@ -69,7 +69,7 @@ conversions) trip over. Nothing else changes without an explicit flag:
 
 ### Opt-in repairs
 
-The remaining 56 fixes are opt-in: off until their flag is passed, or all at once via
+The remaining 58 fixes are opt-in: off until their flag is passed, or all at once via
 `--all`. They go further than well-formedness (altering structure or adding minimal
 content), so they never run by default. They group the way the CLI help groups them:
 
@@ -82,7 +82,7 @@ content), so they never run by default. They group the way the CLI help groups t
 - **Structural repairs: references and resources** (11): the prune, declare, and
   encode family, from `--prune-missing-resources` and `--encode-url-spaces` to
   `--strip-dead-font-faces` and the `--prune-dead-spine` shell repair.
-- **Structural repairs: package wiring** (22): `--fix-container` (the gateway
+- **Structural repairs: package wiring** (24): `--fix-container` (the gateway
   defect), `--fix-media-types`, `--declare-missing-items`, `--fix-cover`,
   `--fix-unique-identifier`, the OPF version, doctype, and guide family, and
   `--fix-opf-scheme` (the EPUB 2 identifier attribute on an EPUB 3 package).
@@ -444,6 +444,8 @@ is applied unless the gate accepts it.
 | RSC-032: JPEG, PNG, or GIF stored as an unknown binary | `--fix-media-types` |
 | OPF-030: unique identifier not found | `--fix-unique-identifier` |
 | OPF-014: property should be declared (EPUB 3) | `--fix-item-properties` |
+| OPF-015: stale scripting declaration (EPUB 3) | `--prune-stale-scripted` |
+| RSC-016: unbound XLink prefix in standalone SVG | `--fix-svg-xlink` |
 | OPF-032: guide reference is not a content document | `--prune-invalid-guide-refs` |
 | HTM-004: irregular DOCTYPE | `--fix-doctype` |
 | CSS-008: premature end of file in a stylesheet | `--fix-cdata-terminator` |

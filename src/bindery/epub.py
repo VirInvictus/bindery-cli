@@ -403,6 +403,8 @@ class RepairFlags:
     doctype: bool = False
     prune_guide_refs: bool = False
     item_properties: bool = False
+    prune_stale_scripted: bool = False
+    fix_svg_xlink: bool = False
     double_colon_tags: bool = False
     presentational_attrs: bool = False
     encode_ref_brackets: bool = False
@@ -903,6 +905,32 @@ _SCRIPT_TYPES = frozenset(
         "text/x-javascript",
     }
 )
+# HTML GlobalEventHandlers and WindowEventHandlers, plus SVG animation
+# event attributes. Match actual attribute names, never arbitrary on* text.
+# https://html.spec.whatwg.org/multipage/webappapis.html#globaleventhandlers
+# https://www.w3.org/TR/SVG2/interact.html#SVGEvents
+_SCRIPT_EVENT_ATTRIBUTES = frozenset(
+    "onabort onafterprint onanimationcancel onanimationend onanimationiteration onanimationstart "
+    "onauxclick onbeforeinput onbeforematch onbeforeprint onbeforetoggle onbeforeunload "
+    "onbegin onblur oncancel oncanplay oncanplaythrough onchange onclick onclose oncommand "
+    "oncontextlost oncontextmenu oncontextrestored oncopy oncuechange oncut ondblclick "
+    "ondrag ondragend ondragenter ondragexit ondragleave ondragover ondragstart ondrop "
+    "ondurationchange onemptied onend onended onerror onfocus onformdata ongotpointercapture "
+    "onhashchange oninput oninvalid onkeydown onkeypress onkeyup onlanguagechange onload "
+    "onloadeddata onloadedmetadata onloadstart onlostpointercapture onmessage onmessageerror "
+    "onmousedown onmouseenter onmouseleave onmousemove onmouseout onmouseover onmouseup "
+    "onoffline ononline onpagehide onpagereveal onpageshow onpageswap onpaste onpause onplay "
+    "onplaying onpointercancel onpointerdown onpointerenter onpointerleave onpointermove "
+    "onpointerout onpointerover onpointerrawupdate onpointerup onpopstate onprogress "
+    "onratechange onrejectionhandled onrepeat onreset onresize onscroll onscrollend "
+    "onsecuritypolicyviolation onseeked onseeking onselect onselectionchange onselectstart "
+    "onshow onslotchange onstalled onstorage onsubmit onsuspend ontimeupdate ontoggle "
+    "ontouchcancel ontouchend ontouchmove ontouchstart ontransitioncancel ontransitionend "
+    "ontransitionrun ontransitionstart onunhandledrejection onunload onvolumechange onwaiting "
+    "onwheel".split()
+)
+_SVG_NS_URI = "http://www.w3.org/2000/svg"
+_XLINK_NS_URI = "http://www.w3.org/1999/xlink"
 _EMBEDDED_ITEM_PROPERTIES = {"svg": "svg", "math": "mathml", "switch": "switch"}
 _REMOTE_SCHEMES = ("http://", "https://")
 
@@ -927,7 +955,7 @@ def _content_item_properties(text: str) -> frozenset[str]:
         }
         script = name == "script"
         scripted = script and attrs.get("type", "").strip().lower() in _SCRIPT_TYPES
-        if name == "form" or scripted:
+        if name == "form" or scripted or _SCRIPT_EVENT_ATTRIBUTES & attrs.keys():
             found.add("scripted")
         if "remote-resources" in found:
             continue
@@ -947,20 +975,177 @@ def _content_item_properties(text: str) -> frozenset[str]:
     return frozenset(found)
 
 
-def collect_item_properties(zin: zipfile.ZipFile) -> dict[str, frozenset[str]]:
-    """Collect each UTF-8 content document's EPUB 3 property tokens."""
+def collect_item_properties(
+    zin: zipfile.ZipFile, svg_paths: frozenset[str] = frozenset()
+) -> dict[str, frozenset[str]]:
+    """Collect UTF-8 XHTML properties and scripting in declared standalone SVG."""
     props: dict[str, frozenset[str]] = {}
     for item in zin.infolist():
-        if not item.filename.lower().endswith(CONTENT_SUFFIXES):
+        standalone = _norm_path(item.filename) in svg_paths
+        if not standalone and not item.filename.lower().endswith(CONTENT_SUFFIXES):
             continue
         try:
             text = read_archive_text(zin, item)
         except (UnicodeDecodeError, RuntimeError):
             continue
         found = _content_item_properties(text)
+        if standalone:
+            root = _root_markup(text, "svg")
+            if root is None:
+                continue
+            prefix, sep, _ = root["name"].rpartition(":")
+            if (
+                _quoted_attrs(root[0]).get(f"xmlns:{prefix}" if sep else "xmlns")
+                != _SVG_NS_URI
+            ):
+                continue
+            found &= {"scripted"}
         if found:
-            props[posixpath.normpath(item.filename)] = found
+            props[_norm_path(item.filename)] = found
     return props
+
+
+def _provably_inert_document(text: str, root_name: str) -> bool:
+    # The standard HTML doctype is inert; never expand a custom internal subset.
+    markup = re.sub(r"<!DOCTYPE\s+html\s*>", "", text, count=1, flags=re.IGNORECASE)
+    if re.search(r"<!\s*(?:DOCTYPE|ENTITY)\b", markup, re.IGNORECASE):
+        return False
+    try:
+        root = ET.fromstring(markup)
+    except (ET.ParseError, ValueError):
+        return False
+    namespace = _SVG_NS_URI if root_name == "svg" else "http://www.w3.org/1999/xhtml"
+    if root.tag != f"{{{namespace}}}{root_name}":
+        return False
+    for node in root.iter():
+        local = node.tag.rsplit("}", 1)[-1].lower()
+        attrs = {name.lower(): value for name, value in node.attrib.items()}
+        if (
+            local in {"form", "iframe", "frame", "object", "embed"}
+            or _SCRIPT_EVENT_ATTRIBUTES & attrs.keys()
+        ):
+            return False
+        if any(
+            re.sub(r"[\x00-\x20]", "", value).lower().startswith("javascript:")
+            for key, value in attrs.items()
+            if key.rsplit("}", 1)[-1] in {"href", "src", "action"}
+        ):
+            return False
+        if local == "script" and (
+            attrs.get("type", "").strip().lower()
+            not in {"application/json", "application/ld+json"}
+            or any(key.rsplit("}", 1)[-1] in {"href", "src"} for key in attrs)
+        ):
+            return False
+    return True
+
+
+def prune_stale_scripted(
+    text: str, directory: str, zin: EpubArchive
+) -> tuple[str, int]:
+    """Remove only a stale scripted token backed by a readable, inert document."""
+    root = _structural_package(text)
+    if root is None or any(_XML_BASE in node.attrib for node in root.iter()):
+        return text, 0
+    manifests = root.findall(f"./{_OPF_XML}manifest")
+    if len(manifests) != 1:
+        return text, 0
+    ids = _package_ids(root)
+    types = {"application/xhtml+xml": "html", "image/svg+xml": "svg"}
+    stale = set()
+    paths = Counter(_norm_path(name) for name in zin.namelist())
+    for item in manifests[0].findall(f"./{_OPF_XML}item"):
+        key = item.get("id", "")
+        properties = item.get("properties", "").split()
+        root_name = types.get(item.get("media-type", "").lower())
+        if ids[key] != 1 or "scripted" not in properties or root_name is None:
+            continue
+        # The parser has already decoded the XML attribute. Convert it back
+        # before passing it through the shared lexical href resolver.
+        target = _resolve_href(directory, item.get("href", "").replace("&", "&amp;"))
+        member = zin.raw_names.get(target or "")
+        if member is None or paths[target] != 1:
+            continue
+        try:
+            resource = zin.read_text(member)
+        except (UnicodeDecodeError, RuntimeError):
+            continue
+        if _provably_inert_document(resource, root_name):
+            stale.add(key)
+
+    count = 0
+
+    def rewrite(tag: re.Match[str]) -> str:
+        nonlocal count
+        if _quoted_attrs(tag[0]).get("id") not in stale:
+            return tag[0]
+        for attr in walk_attrs(tag[0], 1):
+            name, _, value, start, end, value_start, value_end = attr
+            if name != "properties":
+                continue
+            tokens = value.split()
+            if "scripted" not in tokens:
+                return tag[0]
+            kept = " ".join(token for token in tokens if token != "scripted")
+            count += 1
+            if kept:
+                return tag[0][:value_start] + kept + tag[0][value_end:]
+            return tag[0][:start] + tag[0][end:]
+        return tag[0]
+
+    out, _ = outside_protected_map(
+        text, lambda part: (_ITEM_TAG_RE.sub(rewrite, part), 0)
+    )
+    return out, count
+
+
+def fix_svg_xlink(text: str) -> tuple[str, int]:
+    """Bind XLink at a standalone SVG root when an actual use is unbound."""
+    root = _root_markup(text, "svg")
+    if root is None:
+        return text, 0
+    prefix, sep, _ = root["name"].rpartition(":")
+    xmlns = f"xmlns:{prefix}" if sep else "xmlns"
+    root_attrs = {key: value for key, _, value, *_ in walk_attrs(root[0], 1)}
+    if root_attrs.get(xmlns) != _SVG_NS_URI or "xmlns:xlink" in root_attrs:
+        return text, 0
+    scopes: list[tuple[str, bool]] = []
+    unbound = False
+    for tag, end, _ in _iter_content_markup(text):
+        name = tag["name"]
+        if name is None:
+            continue
+        if tag["close"]:
+            if not scopes or scopes.pop()[0] != name:
+                return text, 0
+            continue
+        attrs = {key: value for key, _, value, *_ in walk_attrs(tag[0], 1)}
+        bound = scopes[-1][1] if scopes else False
+        if "xmlns:xlink" in attrs:
+            if attrs["xmlns:xlink"] != _XLINK_NS_URI:
+                return text, 0
+            bound = True
+        if not bound and (
+            name.startswith("xlink:") or any(key.startswith("xlink:") for key in attrs)
+        ):
+            unbound = True
+        if not tag[0].endswith("/>") and end == tag.end():
+            scopes.append((name, bound))
+    if scopes or not unbound:
+        return text, 0
+    offset = root.end("name")
+    candidate = text[:offset] + f' xmlns:xlink="{_XLINK_NS_URI}"' + text[offset:]
+    if re.search(
+        r"<!\s*(?:DOCTYPE|ENTITY)\b", _mask_protected(candidate), re.IGNORECASE
+    ):
+        return text, 0
+    try:
+        parsed = ET.fromstring(candidate)
+    except (ET.ParseError, ValueError):
+        return text, 0
+    if parsed.tag != f"{{{_SVG_NS_URI}}}svg":
+        return text, 0
+    return candidate, 1
 
 
 def fix_manifest_item_properties(
@@ -4042,8 +4227,14 @@ def _collect_package_census(
             # base was free)
             flags = replace(flags, prune_ncx_targets=True)
     item_props: dict[str, frozenset[str]] = {}
-    if flags.item_properties:
-        item_props = collect_item_properties(zin)
+    if flags.item_properties and profile.text is not None:
+        types = _manifest_media_type_map(
+            _mask_protected(profile.text), profile.directory
+        )
+        svg_paths = frozenset(
+            path for path, kind in types.items() if kind.lower() == "image/svg+xml"
+        )
+        item_props = collect_item_properties(zin, svg_paths)
 
     # --strip-stub-docs: the whole-book stub identity decision needs the
     # spine order and every spine doc's visible text, so it runs once up
@@ -4406,6 +4597,11 @@ def _rewrite_opf(
         text, n = prune_invalid_guide_refs(text, profile.directory)
         if n:
             report.add({"invalid_guide_refs_pruned": n})
+            opf_changed = True
+    if census.flags.prune_stale_scripted and profile.major == 3:
+        text, n = prune_stale_scripted(text, profile.directory, zin)
+        if n:
+            report.add({"stale_scripted_pruned": n})
             opf_changed = True
     if census.flags.item_properties:
         # EPUB3 vocabulary: `properties` on a manifest item is
@@ -5004,6 +5200,7 @@ def repair_epub(
                 or flags.prune_guide_refs
                 or flags.dedupe_guides
                 or flags.item_properties
+                or flags.prune_stale_scripted
                 or flags.encode_ref_brackets
                 or flags.encode_ref_delims
                 or flags.prune_dead_spine
@@ -5060,6 +5257,7 @@ def repair_epub(
                     data = text.encode("utf-8")
             elif low.endswith(".svg") and (
                 flags.svg_dup_ids
+                or flags.fix_svg_xlink
                 or layout.renames
                 or flags.encode_ref_brackets
                 or flags.encode_ref_delims
@@ -5083,6 +5281,10 @@ def repair_epub(
                     write_member(item, out_item, data, files_before)
                     continue
                 svg_original = svg_text
+                if flags.fix_svg_xlink:
+                    svg_text, n = fix_svg_xlink(svg_text)
+                    if n:
+                        report.add({"svg_xlink_bound": n})
                 if flags.svg_dup_ids:
                     svg_text, n = fix_svg_dup_ids(svg_text)
                     if n:
