@@ -328,6 +328,24 @@ unfixed, and stylesheet files are not touched.
 
 ## Structural repairs: references and resources
 
+### `--prune-missing-css-imports`
+
+remove unresolved local stylesheet imports.
+
+Remove active local @import statements in standalone stylesheets when their
+CSS-relative target is absent. Quoted and url() targets resolve after CSS and
+URL escapes are decoded. Working imports, external URLs, comments, and the
+following stylesheet bytes are preserved. Imports that may establish cascade
+layers are left alone.
+
+### `--rename-case-collisions`
+
+separate case-colliding archive paths (OPF-060).
+
+Rename all but one file in an unambiguous case-collision group to unused paths.
+Update exact-case references and keep every payload and spine position. Refuse
+ambiguous routes, duplicate paths, and unsupported reference carriers.
+
 ### `--strip-dead-font-faces`
 
 drop @font-face blocks whose url() references all miss the archive (RSC-007).

@@ -19,7 +19,7 @@ it does not attempt to fix arbitrary schema (RSC-005) violations, which are usua
 harmless to readers and not safely mechanizable.
 
 The deliberate exceptions to "semantics-preserving" come in opt-in groups. The
-forty-eight **structural repairs** (`--fix-opf-scheme`, `--fix-empty-body`, `--fix-missing-title`,
+fifty **structural repairs** (`--fix-opf-scheme`, `--fix-empty-body`, `--fix-missing-title`,
 `--fix-id-colons`, `--fix-page-map`, `--strip-epub3-attrs`, `--downgrade-epub3-tags`,
 `--unwrap-block-in-inline`, `--strip-invalid-value`, `--unwrap-illegal-tags`,
 `--prune-missing-resources`, `--declare-missing-items`, `--strip-broken-anchors`,
@@ -34,6 +34,7 @@ forty-eight **structural repairs** (`--fix-opf-scheme`, `--fix-empty-body`, `--f
 `--rewire-package-uid`, `--prune-package-self-refs`,
 `--normalize-zip-compression`, `--transcode-xml-utf8`, `--fix-svg-xlink`, `--prune-stale-scripted`,
 `--strip-presentational-attrs`, `--encode-ref-brackets`, `--encode-ref-delims`,
+`--prune-missing-css-imports`, `--rename-case-collisions`,
 `--strip-dead-font-faces`, `--prune-dead-spine`) alter markup structure or fabricate
 minimal content; the four **lossy modes** (`--strip-pagination`,
 `--strip-broken-tags`, `--strip-watermarks`, `--strip-stub-docs`) remove content a
@@ -634,6 +635,15 @@ EPUB 2 declaration).
 - **`--prune-package-self-refs`** removes manifest items whose empty, fragment-only,
   or explicit href leads back to the OPF. The item must carry no references or
   role attributes. The actual package entry and container rootfile remain intact.
+- **`--prune-missing-css-imports`** removes active local `@import` statements
+  in standalone CSS when their relative target is absent. Quoted and `url()`
+  targets resolve with CSS and URL escapes decoded. Working imports, external
+  URLs, comments, imports that may establish layers, and following bytes stay.
+- **`--rename-case-collisions`** separates case-colliding archive paths when each
+  member and its exact-case reference routes are unambiguous. The new paths
+  avoid existing names case-insensitively. Each payload, manifest ID and
+  spine position stays. Unsupported reference carriers, conflicting paths,
+  and ambiguous spellings are left for manual review.
 - **`--normalize-zip-compression`** repacks readable non-OCF members into Deflate
   and adjusts the required ZIP extraction version. Member names, order, and
   uncompressed bytes are preserved. Stored and Deflated members keep their method.

@@ -297,6 +297,23 @@ _REPAIR_SPECS: dict[str, list[RepairSpec]] = {
     ],
     "structural repairs: references and resources": [
         RepairSpec(
+            "prune_missing_css_imports",
+            "remove unresolved local stylesheet imports",
+            "Remove active local @import statements in standalone stylesheets when "
+            "their CSS-relative target is absent. Quoted and url() targets resolve "
+            "after CSS and URL escapes are decoded. Working imports, external "
+            "URLs, comments, and the following stylesheet bytes are preserved. "
+            "Imports that may establish cascade layers are left alone.",
+        ),
+        RepairSpec(
+            "rename_case_collisions",
+            "separate case-colliding archive paths (OPF-060)",
+            "Rename all but one file in an unambiguous case-collision group to "
+            "unused paths. Update exact-case references and keep every payload "
+            "and spine position. Refuse ambiguous routes, duplicate paths, "
+            "and unsupported reference carriers.",
+        ),
+        RepairSpec(
             "strip_dead_font_faces",
             "drop @font-face blocks whose url() references all miss the archive (RSC-007)",
             "Drop every `@font-face` block in a stylesheet whose `url()` references "

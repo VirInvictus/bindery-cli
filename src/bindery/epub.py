@@ -410,6 +410,8 @@ class RepairFlags:
     encode_ref_brackets: bool = False
     encode_ref_delims: bool = False
     strip_dead_font_faces: bool = False
+    prune_missing_css_imports: bool = False
+    rename_case_collisions: bool = False
     prune_dead_spine: bool = False
 
 
@@ -2086,27 +2088,16 @@ def _resolve_rename_target(
 
 
 def _rewrite_rename_ref(
-    m: re.Match, lookup_dir: str, out_dir: str, resolved_map: dict[str, str]
+    value: str, lookup_dir: str, out_dir: str, resolved_map: dict[str, str], quote: str
 ) -> str:
-    hit = _resolve_rename_target(m.group(3), lookup_dir, resolved_map)
+    hit = _resolve_rename_target(value, lookup_dir, resolved_map)
     if hit is None:
-        return m.group(0)
+        return value
     resolved, fragment = hit
     target = resolved_map[resolved]
-    # The rebuilt path is the renamed entry's raw archive spelling, and a
-    # filename can carry a literal `&` (`Title B&W.png`). The author's
-    # original value escaped it (`&amp;`); writing the raw spelling back
-    # into an XML attribute manufactured the fatal the source never had:
-    # `&W.png` parses as an unterminated entity reference (RSC-016), and
-    # the gate rejected every such candidate (issue #74). The writer's
-    # side escapes what the attribute context forbids. The fragment is
-    # re-emitted as written, so it keeps the source's own escaping.
-    new_value = (
-        _encode_ref_path(posixpath.relpath(target, out_dir or "."))
-        .replace("&", "&amp;")
-        .replace("<", "&lt;")
-    ) + (f"#{fragment}" if fragment else "")
-    return m.group(1) + m.group(2) + new_value + m.group(4)
+    path = _encode_ref_path(posixpath.relpath(target, out_dir or "."))
+    escaped = _xml_escape(path, {quote: "&quot;" if quote == '"' else "&apos;"})
+    return escaped + (f"#{fragment}" if fragment else "")
 
 
 def rewrite_space_renames(
@@ -2131,31 +2122,35 @@ def rewrite_space_renames(
     never a reference."""
     count = 0
 
-    def ref_sub(m: re.Match) -> str:
+    def rewrite_tag(m: re.Match[str]) -> str:
         nonlocal count
-        out = _rewrite_rename_ref(m, lookup_dir, out_dir, resolved_map)
-        if out != m.group(0):
-            count += 1
-        return out
-
-    def rewrite_tag(m: re.Match) -> str:
-        nonlocal count
-        tag = _RENAME_REF_ATTR_RE.sub(ref_sub, m.group(0))
-        if inline_css:
-            for name, quote, value, _, _, start, end in walk_attrs(tag, 1):
-                if name.lower() == "style" and quote:
-                    decoded = _decode_numeric_refs(
-                        _xml_unescape(value, _XML_ATTR_ENTITIES)
+        tag = m[0]
+        start = 2 if tag.startswith("<?") else 1
+        edits = []
+        for name, quote, value, _, _, begin, end in walk_attrs(tag, start):
+            if not quote:
+                continue
+            local = name.lower().rsplit(":", 1)[-1]
+            if local in {"src", "href", "poster", "data"}:
+                new = _rewrite_rename_ref(
+                    value, lookup_dir, out_dir, resolved_map, quote
+                )
+                if new != value:
+                    edits.append((begin, end, new))
+                    count += 1
+            elif local == "style" and inline_css:
+                decoded = _decode_numeric_refs(_xml_unescape(value, _XML_ATTR_ENTITIES))
+                css, n = rewrite_space_renames_css(
+                    decoded, lookup_dir, out_dir, resolved_map
+                )
+                if n:
+                    escaped = _xml_escape(
+                        css, {quote: "&quot;" if quote == '"' else "&apos;"}
                     )
-                    css, n = rewrite_space_renames_css(
-                        decoded, lookup_dir, out_dir, resolved_map
-                    )
-                    if n:
-                        count += n
-                        escaped = _xml_escape(
-                            css, {quote: "&quot;" if quote == '"' else "&apos;"}
-                        )
-                        return tag[:start] + escaped + tag[end:]
+                    edits.append((begin, end, escaped))
+                    count += n
+        for begin, end, new in reversed(edits):
+            tag = tag[:begin] + new + tag[end:]
         return tag
 
     def rewrite_style_body(css: str) -> str:
@@ -2633,6 +2628,102 @@ _FONT_FACE_BLOCK_RE = re.compile(r"@font-face\b[^{}]*\{[^{}]*\}", re.IGNORECASE)
 # it is a byte change epubcheck cannot measure and other flags' gains would
 # carry into the applied candidate).
 _CSS_COMMENT_SPAN_RE = re.compile(r"/\*.*?\*/", re.DOTALL)
+
+
+# CSS Syntax escapes precede URL parsing. A hex escape includes at most one
+# following CSS whitespace character, with CRLF treated as a single newline.
+_CSS_ESCAPE = r"\\(?:[0-9a-fA-F]{1,6}(?:\r\n|[ \t\r\n\f])?|\r\n|[\s\S])"
+_CSS_ESCAPE_RE = re.compile(_CSS_ESCAPE)
+_CSS_STRING = (
+    rf"""(?:"(?:{_CSS_ESCAPE}|[^"\\\r\n\f])*+"|'(?:{_CSS_ESCAPE}|[^'\\\r\n\f])*+')"""
+)
+_CSS_TRIVIA = r"(?:[ \t\r\n\f]++|/\*[^*]*+(?:\*(?!/)[^*]*+)*+\*/)*+"
+_CSS_TRIVIA_RE = re.compile(_CSS_TRIVIA)
+_CSS_IMPORT_TARGET_RE = re.compile(
+    rf"""@import(?![\w\\-]){_CSS_TRIVIA}(?:(?P<string>{_CSS_STRING})|"""
+    rf"""url\({_CSS_TRIVIA}(?P<url>{_CSS_STRING}|(?:{_CSS_ESCAPE}|[^ \t\r\n\f()'"\\])*+){_CSS_TRIVIA}\))""",
+    re.IGNORECASE,
+)
+_CSS_PRELUDE_RE = re.compile(
+    rf"""@(?:charset{_CSS_TRIVIA}{_CSS_STRING}|layer(?![\w\\-])[-\w., \t\r\n\f]+){_CSS_TRIVIA};""",
+    re.IGNORECASE,
+)
+_CSS_IMPORT_TAIL_RE = re.compile(
+    rf"""{_CSS_TRIVIA}(?P<media>[a-zA-Z0-9_():.,/<>= \t\r\n\f-]*?);"""
+)
+
+
+def _unescape_css_url(value: str) -> str:
+    def replace(escape: re.Match[str]) -> str:
+        token = escape[0][1:]
+        hex_digits = token.rstrip(" \t\r\n\f")
+        if re.fullmatch(r"[0-9a-fA-F]{1,6}", hex_digits):
+            cp = int(hex_digits, 16)
+            return (
+                chr(cp)
+                if 0 < cp <= 0x10FFFF and not 0xD800 <= cp <= 0xDFFF
+                else "\ufffd"
+            )
+        return "" if token in ("\n", "\r", "\r\n", "\f") else token
+
+    return _CSS_ESCAPE_RE.sub(replace, value)
+
+
+def prune_missing_css_imports(
+    text: str, directory: str, present: frozenset[str]
+) -> tuple[str, int]:
+    """Remove missing local imports in the active prefix of a stylesheet."""
+    pos = 1 if text.startswith("\ufeff") else 0
+    kept = []
+    cursor = 0
+    folded_paths = {path.casefold() for path in present}
+    count = 0
+    while True:
+        # Imports following a rule block or another at-rule are inactive.
+        pos = _CSS_TRIVIA_RE.match(text, pos).end()
+        prelude = _CSS_PRELUDE_RE.match(text, pos)
+        if prelude:
+            pos = prelude.end()
+            continue
+        target = _CSS_IMPORT_TARGET_RE.match(text, pos)
+        if target is None:
+            break
+        tail = _CSS_IMPORT_TAIL_RE.match(text, target.end())
+        if tail is None:
+            break
+        media = tail["media"]
+        depth = 0
+        for char in media:
+            if char == "(":
+                depth += 1
+            elif char == ")":
+                depth -= 1
+                if depth < 0:
+                    break
+        if depth:
+            break
+        raw = target["string"] or target["url"]
+        value = _unescape_css_url(raw[1:-1] if raw.startswith(("'", '"')) else raw)
+        path = re.split(r"[?#]", value, maxsplit=1)[0]
+        if (
+            path
+            and not path.startswith(("/", "\\"))
+            and not _URL_SCHEME_RE.match(path)
+            and not any(c in path for c in ("\\", "\ufffd", "\x00"))
+            and not re.search(r"(^|[^-\w])layer(?:\W|$)", media, re.IGNORECASE)
+            and "/*" not in text[pos : tail.end()]
+        ):
+            location = _norm_path(posixpath.join(directory, path))
+            if (
+                not location.startswith("../")
+                and location.casefold() not in folded_paths
+            ):
+                kept.append(text[cursor:pos])
+                cursor = tail.end()
+                count += 1
+        pos = tail.end()
+    kept.append(text[cursor:])
+    return "".join(kept), count
 
 
 def strip_dead_font_faces(
@@ -4058,6 +4149,188 @@ class _ReferenceLayout:
     source: frozenset[str]
     output: frozenset[str]
     image_types: dict[str, str]
+    case_moves: dict[str, str]
+
+
+_CASE_PATH_RE = re.compile(r"(?:[a-zA-Z0-9_.-]+/)*[a-zA-Z0-9_-][a-zA-Z0-9_.-]*")
+_CASE_MARKUP_SUFFIXES = (".opf", ".ncx", ".svg")
+_CASE_PASSIVE_SUFFIXES = frozenset(
+    {
+        ".png",
+        ".jpg",
+        ".jpeg",
+        ".gif",
+        ".webp",
+        ".avif",
+        ".woff",
+        ".woff2",
+        ".ttf",
+        ".otf",
+        ".mp3",
+        ".m4a",
+        ".ogg",
+        ".mp4",
+        ".webm",
+    }
+)
+_CASE_CSS_TOKEN_RE = re.compile(
+    rf"""(?P<ref>(?<![\w\\-])url\({_CSS_TRIVIA}(?:{_CSS_STRING}|[^)'"\\]*+){_CSS_TRIVIA}\)|"""
+    rf"""@import{_CSS_TRIVIA}{_CSS_STRING})|(?P<comment>/\*.*?(?:\*/|\Z))|{_CSS_STRING}""",
+    re.IGNORECASE | re.DOTALL,
+)
+
+
+def _case_css_references_supported(
+    text: str, directory: str, probe: dict[str, str], names: re.Pattern[str]
+) -> bool:
+    for token in _CASE_CSS_TOKEN_RE.finditer(text):
+        if token["comment"]:
+            continue
+        if token["ref"]:
+            cooked, _ = rewrite_space_renames_css(token[0], directory, directory, probe)
+            if names.search(unquote(_unescape_css_url(cooked))):
+                return False
+        elif names.search(unquote(_unescape_css_url(token[0]))):
+            # Quoted display text is not a URL, including apparent url()
+            # or import text that a regexp-based rewriter would misread.
+            if re.search(r"url\(|@import", token[0], re.IGNORECASE):
+                return False
+    return not names.search(
+        unquote(_unescape_css_url(_CASE_CSS_TOKEN_RE.sub(" ", text)))
+    )
+
+
+def _case_references_supported(
+    zin: EpubArchive,
+    content: set[zipfile.ZipInfo],
+    probe: dict[str, str],
+    names: re.Pattern[str],
+) -> bool:
+    for entry in zin.infolist():
+        path = entry.filename
+        low = path.lower()
+        if (
+            entry.is_dir()
+            or path in ("mimetype", "META-INF/container.xml")
+            or posixpath.splitext(low)[1] in _CASE_PASSIVE_SUFFIXES
+        ):
+            continue
+        inline = entry in content or low.endswith(".svg")
+        css = low.endswith((".css", ".xpgt"))
+        if not (inline or css or low.endswith(_CASE_MARKUP_SUFFIXES)):
+            return False
+        try:
+            text = zin.read_text(entry)
+        except (UnicodeDecodeError, RuntimeError, zipfile.BadZipFile):
+            return False
+        directory = posixpath.dirname(path)
+        if css:
+            if not _case_css_references_supported(text, directory, probe, names):
+                return False
+            continue
+        masked = _mask_protected(text)
+        if re.search(r"<!ENTITY\b|<!DOCTYPE[^>\[]*\[", masked, re.IGNORECASE):
+            return False
+        try:
+            ET.fromstring(text)
+        except (ET.ParseError, ValueError):
+            return False
+        for tag, _, body in _iter_content_markup(text):
+            local = (tag["name"] or "").lower().rsplit(":", 1)[-1]
+            if local in {"base", "script"}:
+                return False
+            if local == "style" and inline:
+                cooked = _decode_numeric_refs(_xml_unescape(body, _XML_ATTR_ENTITIES))
+                if not _case_css_references_supported(cooked, directory, probe, names):
+                    return False
+        for tag in _START_TAG_OR_PI_RE.finditer(masked):
+            start = 2 if tag[0].startswith("<?") else 1
+            for name, quote, value, *_ in walk_attrs(tag[0], start):
+                attr = name.lower().rsplit(":", 1)[-1]
+                if name.lower() == "xml:base" or attr.startswith("on"):
+                    return False
+                if not quote or attr in {"id", "idref", "class", "title", "alt"}:
+                    continue
+                cooked = _decode_numeric_refs(_xml_unescape(value, _XML_ATTR_ENTITIES))
+                if attr == "style" and inline:
+                    if not _case_css_references_supported(
+                        cooked, directory, probe, names
+                    ):
+                        return False
+                    continue
+                if cooked.startswith(("//", "#")) or _URL_SCHEME_RE.match(cooked):
+                    continue
+                if names.search(unquote(cooked)) and (
+                    attr not in {"href", "src", "poster", "data"}
+                    or _resolve_href(directory, value) not in probe
+                    or "?" in cooked.partition("#")[0]
+                ):
+                    return False
+    return True
+
+
+def _plan_case_collisions(
+    zin: EpubArchive,
+    profile: _RepairProfile,
+    content: set[zipfile.ZipInfo],
+    planned: dict[str, str],
+) -> dict[str, str]:
+    if not profile.text:
+        return {}
+    package = _structural_package(profile.text)
+    if package is None or len(package.findall(f"./{_OPF_XML}manifest")) != 1:
+        return {}
+    counts = Counter(zin.namelist())
+    groups: dict[str, list[str]] = {}
+    taken = {_norm_path(path).casefold() for path in (*counts, *planned.values())}
+    for path in tuple(taken):
+        while (path := posixpath.dirname(path)) and path not in taken:
+            taken.add(path)
+    for path in counts:
+        if not path.endswith("/"):
+            groups.setdefault(_norm_path(path).casefold(), []).append(path)
+    collisions = [sorted(paths) for paths in groups.values() if len(paths) > 1]
+    if not collisions:
+        return {}
+    declared = Counter(
+        _resolve_href(profile.directory, item.get("href", "").replace("&", "&amp;"))
+        for item in package.findall(f"./{_OPF_XML}manifest/{_OPF_XML}item")
+    )
+    renames = {}
+    probe = {}
+    for paths in collisions:
+        if (
+            any(
+                counts[path] != 1
+                or declared[path] != 1
+                or not _CASE_PATH_RE.fullmatch(path)
+                or _norm_path(path) != path
+                or path.lower().startswith("meta-inf/")
+                or path.lower().endswith(".opf")
+                or path in planned
+                for path in paths
+            )
+            or len({posixpath.dirname(path) for path in paths}) != 1
+        ):
+            return {}
+        kept = next(
+            (path for path in paths if posixpath.basename(path).islower()), paths[0]
+        )
+        for path in paths:
+            probe[path] = f"bindery-case-probe/{len(probe)}"
+            if path == kept:
+                continue
+            stem, ext = posixpath.splitext(path)
+            serial = 2
+            while (new := f"{stem}-case-{serial}{ext}").casefold() in taken:
+                serial += 1
+            renames[path] = new
+            taken.add(new.casefold())
+    basenames = {re.escape(posixpath.basename(path)) for path in probe}
+    names = re.compile(
+        r"(?<![\w.-])(?:" + "|".join(sorted(basenames)) + r")(?![\w.-])", re.IGNORECASE
+    )
+    return renames if _case_references_supported(zin, content, probe, names) else {}
 
 
 def _plan_reference_layout(
@@ -4084,6 +4357,12 @@ def _plan_reference_layout(
                 zin, profile.text, profile.directory, space_renames
             )
             space_renames.update(image_renames)
+    case_moves = (
+        _plan_case_collisions(zin, profile, content_entries, space_renames)
+        if flags.rename_case_collisions
+        else {}
+    )
+    space_renames.update(case_moves)
     if space_renames:
         for i in zin.infolist():
             if (
@@ -4099,6 +4378,7 @@ def _plan_reference_layout(
                 except UnicodeDecodeError:
                     space_renames.clear()
                     image_media_types.clear()
+                    case_moves.clear()
                     break
     # resolved spelling -> new spelling, the lookup shape the rewrite
     # helpers take
@@ -4117,6 +4397,7 @@ def _plan_reference_layout(
         or flags.encode_ref_brackets
         or flags.encode_ref_delims
         or flags.strip_dead_font_faces
+        or flags.prune_missing_css_imports
         or flags.prune_dead_spine
     ):
         if space_renames:
@@ -4127,7 +4408,12 @@ def _plan_reference_layout(
         else:
             present_src = present = frozenset(zin.raw_names)
     return _ReferenceLayout(
-        space_renames, space_resolved, present_src, present, image_media_types
+        space_renames,
+        space_resolved,
+        present_src,
+        present,
+        image_media_types,
+        case_moves,
     )
 
 
@@ -5142,6 +5428,8 @@ def repair_epub(
                 out_item.external_attr = item.external_attr
                 out_item.compress_type = item.compress_type
                 report.add({"entries_renamed": 1})
+                if name in layout.case_moves:
+                    report.add({"case_collisions_renamed": 1})
                 report.renamed_entries[name] = out_item.filename
                 report.files_changed += 1
             else:
@@ -5196,6 +5484,7 @@ def repair_epub(
                 or flags.unique_identifier
                 or flags.rewire_package_uid
                 or flags.prune_package_self_refs
+                or layout.case_moves
                 or flags.package_version
                 or flags.prune_guide_refs
                 or flags.dedupe_guides
@@ -5327,7 +5616,10 @@ def repair_epub(
                 layout.renames
                 or flags.encode_ref_brackets
                 or flags.encode_ref_delims
-                or (flags.strip_dead_font_faces and low.endswith(".css"))
+                or (
+                    (flags.strip_dead_font_faces or flags.prune_missing_css_imports)
+                    and low.endswith(".css")
+                )
             ):
                 # Stylesheets pass through the rewrite too: a url() that
                 # resolved against a raw-space entry would dangle the
@@ -5348,6 +5640,12 @@ def repair_epub(
                     write_member(item, out_item, data, files_before)
                     continue
                 original_text = text
+                if flags.prune_missing_css_imports and low.endswith(".css"):
+                    text, n = prune_missing_css_imports(
+                        text, posixpath.dirname(name), layout.source
+                    )
+                    if n:
+                        report.add({"missing_css_imports_pruned": n})
                 if flags.strip_dead_font_faces and low.endswith(".css"):
                     # First in the branch: the references it judges are still
                     # in the SOURCE spelling, so the existence set is

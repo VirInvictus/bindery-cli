@@ -372,6 +372,24 @@ def _fixtures() -> dict:
         ),
         "--encode-ref-delims": (delim_entries, "refs_delim_encoded"),
         "--encode-ref-brackets": (bracket_entries, "bracket_refs_encoded"),
+        "--prune-missing-css-imports": (
+            {
+                "OEBPS/content.opf": _opf([c1], [r1]),
+                "OEBPS/c1.xhtml": plain,
+                "OEBPS/styles/main.css": '@import "gone.css";p{color:black}',
+            },
+            "missing_css_imports_pruned",
+        ),
+        "--rename-case-collisions": (
+            {
+                "OEBPS/content.opf": _opf(
+                    [c1, _item("two", "C1.xhtml")], [r1, _ref("two")]
+                ),
+                "OEBPS/c1.xhtml": plain,
+                "OEBPS/C1.xhtml": _doc("<p>second chapter</p>"),
+            },
+            "case_collisions_renamed",
+        ),
         "--strip-dead-font-faces": (
             {
                 "OEBPS/content.opf": _opf([c1], [r1]),
