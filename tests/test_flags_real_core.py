@@ -110,6 +110,8 @@ def _fixtures() -> dict:
         "OEBPS/c1.xhtml": plain,
         "OEBPS/k[1].htm": plain,
     }
+    compressed_chapter = zipfile.ZipInfo("OEBPS/c1.xhtml")
+    compressed_chapter.compress_type = zipfile.ZIP_BZIP2
     guide = '<guide><reference type="text" href="c1.xhtml"/></guide>'
     return {
         "--rewire-package-uid": (
@@ -132,6 +134,22 @@ def _fixtures() -> dict:
                 "OEBPS/c1.xhtml": plain,
             },
             "package_self_refs_pruned",
+        ),
+        "--normalize-zip-compression": (
+            {"OEBPS/content.opf": _opf([c1], [r1]), compressed_chapter: plain},
+            "zip_members_recompressed",
+        ),
+        "--transcode-xml-utf8": (
+            {
+                "OEBPS/content.opf": _opf([c1], [r1]),
+                "OEBPS/c1.xhtml": _doc("<p>café</p>")
+                .replace(
+                    '<?xml version="1.0"?>',
+                    '<?xml version="1.0" encoding="ISO-8859-1"?>',
+                )
+                .encode("iso-8859-1"),
+            },
+            "xml_documents_transcoded",
         ),
         "--fix-container-version": (
             {
@@ -714,6 +732,17 @@ class FlagEndToEndTests(unittest.TestCase):
     def test_prune_package_self_refs(self):
         self.assertEqual(
             self._fixes_for("--prune-package-self-refs")["package_self_refs_pruned"], 1
+        )
+
+    def test_normalize_zip_compression(self):
+        self.assertEqual(
+            self._fixes_for("--normalize-zip-compression")["zip_members_recompressed"],
+            1,
+        )
+
+    def test_transcode_xml_utf8(self):
+        self.assertEqual(
+            self._fixes_for("--transcode-xml-utf8")["xml_documents_transcoded"], 1
         )
 
     def test_fix_container_version(self):

@@ -562,6 +562,24 @@ container is missing or names a file the archive does not contain. This is the
 gateway defect: epubcheck stays fatal while the OPF is unfindable, so no repair
 can be gate-accepted on such a book until the container exists.
 
+### `--normalize-zip-compression`
+
+recompress readable ZIP members using non-OCF compression.
+
+Repack readable members that use a non-OCF method into Deflate, setting the
+required extraction version for the new method. Preserve names, order, and
+uncompressed bytes. Stored and Deflated members are kept.
+
+### `--transcode-xml-utf8`
+
+transcode explicitly declared legacy XHTML and package XML to UTF-8.
+
+Transcode XHTML and its EPUB package when the XML declaration specifies
+ISO-8859-1 or Windows-1252 and the bytes round-trip through that codec.
+Conflicting BOMs, unknown declarations, and non-ASCII input that also decodes
+as UTF-8 are left for review. Update only the declaration and encoding,
+preserving the XML characters.
+
 ### `--fix-container-version`
 
 normalize a missing or mistaken OCF container version.

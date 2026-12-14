@@ -6385,6 +6385,75 @@ class TestPackageIdentityRepairs(unittest.TestCase):
                 )
 
 
+class TestArchiveEncodingRepairs(unittest.TestCase):
+    def test_recompression_preserves_member_names_order_and_contents(self):
+        with tempfile.TemporaryDirectory() as td:
+            source, target = Path(td) / "source.epub", Path(td) / "target.epub"
+            with zipfile.ZipFile(source, "w") as archive:
+                archive.writestr("mimetype", epub.MIMETYPE)
+                archive.writestr(
+                    "page.xhtml", "<html/>", compress_type=zipfile.ZIP_BZIP2
+                )
+                archive.writestr(
+                    "font.bin", b"font", compress_type=zipfile.ZIP_DEFLATED
+                )
+            report = repair_epub(
+                source, target, RepairFlags(normalize_zip_compression=True)
+            )
+            self.assertEqual(report.fixes["zip_members_recompressed"], 1)
+            self.assertEqual(report.files_changed, 1)
+            with zipfile.ZipFile(source) as original, zipfile.ZipFile(target) as output:
+                self.assertEqual(original.namelist(), output.namelist())
+                self.assertEqual(
+                    [original.read(n) for n in original.namelist()],
+                    [output.read(n) for n in output.namelist()],
+                )
+                chapter = output.getinfo("page.xhtml")
+                self.assertEqual(
+                    (chapter.compress_type, chapter.extract_version),
+                    (zipfile.ZIP_DEFLATED, 20),
+                )
+            report = repair_epub(
+                target, source, RepairFlags(normalize_zip_compression=True)
+            )
+            self.assertFalse(report)
+
+    def test_transcoding_covers_package_and_content_preserving_other_members(self):
+        xml = '<?xml version="1.0" encoding="Windows-1252"?>'
+        opf = xml + "<package><metadata><title>Café</title></metadata></package>"
+        body = xml + "<html><body><p>£ café</p></body></html>"
+        sidecar = b"<vendor>caf\xe9</vendor>"
+        with tempfile.TemporaryDirectory() as td:
+            source, target = Path(td) / "source.epub", Path(td) / "target.epub"
+            write_zip(
+                source,
+                [
+                    ("mimetype", epub.MIMETYPE),
+                    ("content.opf", opf.encode("cp1252")),
+                    ("chapter.xhtml", body.encode("cp1252")),
+                    ("vendor.xml", sidecar),
+                ],
+            )
+            result = repair_epub(source, target, RepairFlags(transcode_xml_utf8=True))
+            self.assertEqual(result.fixes["xml_documents_transcoded"], 2)
+            with zipfile.ZipFile(target) as archive:
+                for member, old in (("content.opf", opf), ("chapter.xhtml", body)):
+                    self.assertEqual(
+                        archive.read(member),
+                        old.replace("Windows-1252", "UTF-8").encode(),
+                    )
+                self.assertEqual(archive.read("vendor.xml"), sidecar)
+
+    def test_transcoding_refuses_ambiguity_and_conflicting_boms(self):
+        markup = '<?xml version="1.0" encoding="ISO-8859-1"?><html><p>Café</p></html>'
+        for data in (
+            markup.encode(),
+            b"\xef\xbb\xbf" + markup.encode("iso-8859-1"),
+            markup.replace("ISO-8859-1", "unknown").encode("iso-8859-1"),
+        ):
+            self.assertIsNone(epub._transcode_declared_xml(data, "html"))
+
+
 class TestWatermarkRefusalReport(unittest.TestCase):
     def test_refusal_is_reported_without_rewriting_the_document(self):
         text = (

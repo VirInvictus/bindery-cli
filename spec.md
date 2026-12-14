@@ -14,12 +14,12 @@ bindery-cli repairs well-formedness and a few specific validity defects in EPUBs
 deliberately narrow: every transform is deterministic and semantics-preserving, and the
 result is kept when it passes the selected validator's gate. Deterministic is meant at the
 byte level: repairing the same book twice, in separate processes, produces identical
-archives. bindery-cli does not reflow, restyle, re-compress, or restructure content, and
+archives. The default pass preserves layout, content structure, and ZIP compression, and
 it does not attempt to fix arbitrary schema (RSC-005) violations, which are usually
 harmless to readers and not safely mechanizable.
 
 The deliberate exceptions to "semantics-preserving" come in opt-in groups. The
-forty-four **structural repairs** (`--fix-opf-scheme`, `--fix-empty-body`, `--fix-missing-title`,
+forty-six **structural repairs** (`--fix-opf-scheme`, `--fix-empty-body`, `--fix-missing-title`,
 `--fix-id-colons`, `--fix-page-map`, `--strip-epub3-attrs`, `--downgrade-epub3-tags`,
 `--unwrap-block-in-inline`, `--strip-invalid-value`, `--unwrap-illegal-tags`,
 `--prune-missing-resources`, `--declare-missing-items`, `--strip-broken-anchors`,
@@ -32,6 +32,7 @@ forty-four **structural repairs** (`--fix-opf-scheme`, `--fix-empty-body`, `--fi
 `--fix-spine-mimes`,
 `--prune-invalid-guide-refs`, `--fix-item-properties`, `--fix-container-version`, `--dedupe-guides`,
 `--rewire-package-uid`, `--prune-package-self-refs`,
+`--normalize-zip-compression`, `--transcode-xml-utf8`,
 `--strip-presentational-attrs`, `--encode-ref-brackets`, `--encode-ref-delims`,
 `--strip-dead-font-faces`, `--prune-dead-spine`) alter markup structure or fabricate
 minimal content; the four **lossy modes** (`--strip-pagination`,
@@ -212,7 +213,7 @@ applies.
 
 ### Opt-in: structural repairs
 
-Forty-four repairs go past well-formedness and therefore require their own flag; none is ever
+Forty-six repairs go past well-formedness and therefore require their own flag; none is ever
 part of the default pipeline:
 
 - **`--fix-empty-body`**: `<p>&#160;</p>` inside a strictly empty `<body></body>` ("body
@@ -633,6 +634,13 @@ EPUB 2 declaration).
 - **`--prune-package-self-refs`** removes manifest items whose empty, fragment-only,
   or explicit href leads back to the OPF. The item must carry no references or
   role attributes. The actual package entry and container rootfile remain intact.
+- **`--normalize-zip-compression`** repacks readable non-OCF members into Deflate
+  and adjusts the required ZIP extraction version. Member names, order, and
+  uncompressed bytes are preserved. Stored and Deflated members keep their method.
+- **`--transcode-xml-utf8`** converts the selected OPF or XHTML content from an
+  explicit ISO-8859-1 or Windows-1252 declaration to UTF-8 when decoding round-trips.
+  It preserves the decoded characters and updates the declaration. Conflicting
+  BOMs and non-ASCII data that also decodes as UTF-8 are left for review.
 - **`--fix-doctype`**: replace a content document's DOCTYPE when it differs
   from the form its package profile expects. EPUB 3 expects `<!DOCTYPE html>`
   (an XHTML 1.x public doctype is a spec violation); EPUB 2's OPS content
