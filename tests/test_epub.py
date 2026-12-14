@@ -4540,6 +4540,75 @@ class TestFlagItemPropertiesEndToEnd(unittest.TestCase):
         self.assertNotIn("scripted", out)
 
 
+class TestPathAndCssResourceRepairs(unittest.TestCase):
+    def test_css_imports_preserve_css_escapes_comments_and_inactive_rules(self):
+        text = (
+            '/* @import "comment.css"; */\n'
+            "@layer foundation;\n"
+            '@import "missing.css";\n'
+            r'@import "keep\20 me.css";'
+            "\n"
+            r"@import url(\6b eep.css);"
+            "\n"
+            '@import url("https://example.com/no.css");\n'
+            "@import url(//example.com/no.css);\n"
+            '@import "layer.css" layer(book);\n'
+            "@import URL(gone.css) screen;\n"
+            'p::after { content: "@import not-css"; }\n'
+            '@import "inactive.css";\n'
+        )
+        after, count = epub.prune_missing_css_imports(
+            text, "book", frozenset({"book/keep me.css", "book/keep.css"})
+        )
+        expected = text.replace('@import "missing.css";', "").replace(
+            "@import URL(gone.css) screen;", ""
+        )
+        self.assertEqual((after, count), (expected, 2))
+
+    def _case_book(self, link):
+        opf = _flag_book_opf(
+            version="3.0",
+            extra_items=(
+                '<item id="upper" href="C1.xhtml" media-type="application/xhtml+xml"/>'
+                '<item id="taken" href="C1-case-2.xhtml" media-type="application/xhtml+xml"/>'
+            ),
+        ).replace("</spine>", '<itemref idref="upper"/></spine>')
+        docs = {
+            "OEBPS/c1.xhtml": _PLAIN_DOC.replace(
+                "<p>x</p>",
+                f'<p><a href="{link}">C1.xhtml</a><a href="c1.xhtml">lower</a></p>',
+            ),
+            "OEBPS/C1.xhtml": _PLAIN_DOC.replace("<p>x</p>", "<p>Upper</p>"),
+            "OEBPS/C1-case-2.xhtml": _PLAIN_DOC,
+        }
+        return _run_flag_repair(RepairFlags(rename_case_collisions=True), opf, docs)
+
+    def test_case_rename_updates_exact_manifest_and_link_routes(self):
+        report, changed = self._case_book("C1.xhtml")
+        self.assertEqual(
+            report.renamed_entries, {"OEBPS/C1.xhtml": "OEBPS/C1-case-3.xhtml"}
+        )
+        opf = ET.fromstring(changed["OEBPS/content.opf"])
+        self.assertEqual(
+            [(el.get("id"), el.get("href")) for el in opf.findall(".//{*}item")],
+            [
+                ("c1", "c1.xhtml"),
+                ("upper", "C1-case-3.xhtml"),
+                ("taken", "C1-case-2.xhtml"),
+            ],
+        )
+        self.assertEqual(
+            [el.get("idref") for el in opf.findall(".//{*}itemref")], ["c1", "upper"]
+        )
+        self.assertIn('href="C1-case-3.xhtml">C1.xhtml</a>', changed["OEBPS/c1.xhtml"])
+        self.assertIn('href="c1.xhtml">lower</a>', changed["OEBPS/c1.xhtml"])
+
+    def test_case_rename_refuses_nonexact_link(self):
+        report, changed = self._case_book("c1.XHTML")
+        self.assertEqual(report.renamed_entries, {})
+        self.assertIn('href="c1.XHTML"', changed["OEBPS/c1.xhtml"])
+
+
 class TestScriptedAndXlinkRepairs(unittest.TestCase):
     def test_real_handlers_and_declared_svg_get_only_their_properties(self):
         opf = _flag_book_opf(

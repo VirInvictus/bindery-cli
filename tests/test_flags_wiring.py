@@ -74,6 +74,8 @@ DEST_TO_FIELD = {
     "encode_ref_brackets": "encode_ref_brackets",
     "encode_ref_delims": "encode_ref_delims",
     "strip_dead_font_faces": "strip_dead_font_faces",
+    "prune_missing_css_imports": "prune_missing_css_imports",
+    "rename_case_collisions": "rename_case_collisions",
     "prune_dead_spine": "prune_dead_spine",
     "strip_pagination": "strip_pagination",
     "strip_broken_tags": "strip_brokentags",

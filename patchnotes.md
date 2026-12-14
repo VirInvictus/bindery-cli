@@ -1,5 +1,16 @@
 # bindery-cli Patch Notes
 
+## v1.15.0 (2026-12-13)
+
+### Repair case-colliding paths and missing local CSS imports
+
+Rename unambiguous case-colliding resources and follow their exact-case
+references without losing either payload or changing spine positions. The
+separate stylesheet repair prunes missing local imports while keeping
+working imports, comments, and following rules.
+
+Suite: 1365 tests.
+
 ## v1.14.0 (2026-12-13)
 
 ### Repair SVG XLink and scripted properties
