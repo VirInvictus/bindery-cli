@@ -723,6 +723,23 @@ def _fixtures() -> dict:
             },
             "svg_xlink_bound",
         ),
+        "--recover-auxiliary-spine": (
+            {
+                "OEBPS/content.opf": _opf([c1], [r1]),
+                "OEBPS/c1.xhtml": _doc(
+                    '<p><a href="extra.xhtml#note">Read note</a></p>'
+                ),
+                "OEBPS/extra.xhtml": _doc('<p id="note">Footnote</p>'),
+            },
+            "auxiliary_spine_items_recovered",
+        ),
+        "--prune-orphaned-spine": (
+            {
+                "OEBPS/content.opf": _opf([c1], [r1, _ref("unmatched")]),
+                "OEBPS/c1.xhtml": plain,
+            },
+            "orphaned_spine_items_pruned",
+        ),
         "--prune-dead-spine": (
             {
                 "OEBPS/content.opf": _opf(

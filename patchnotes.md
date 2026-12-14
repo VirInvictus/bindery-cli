@@ -1,5 +1,16 @@
 # bindery-cli Patch Notes
 
+## v1.16.0 (2026-12-13)
+
+### Repair unambiguous spine references and verify the EPUB corpus
+
+Recover linked XHTML as an auxiliary spine item without moving any linear
+chapter. Remove extra spine references only when no plausible document
+matches and the original readable spine survives. Record both gated
+results for the 948 pinned EPUB test books.
+
+Suite: 1370 tests.
+
 ## v1.15.0 (2026-12-13)
 
 ### Repair case-colliding paths and missing local CSS imports

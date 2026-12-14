@@ -4609,6 +4609,125 @@ class TestPathAndCssResourceRepairs(unittest.TestCase):
         self.assertIn('href="c1.XHTML"', changed["OEBPS/c1.xhtml"])
 
 
+class TestUnambiguousSpineRepairs(unittest.TestCase):
+    def test_recovery_appends_only_proved_auxiliaries_in_epub2_and_epub3(self):
+        for version in ("2.0", "3.0"):
+            for declared in (False, True):
+                with self.subTest(version=version, declared=declared):
+                    item = '<item id="extra" href="note.xhtml" media-type="application/xhtml+xml"/>'
+                    opf = _flag_book_opf(
+                        version=version, extra_items=item if declared else ""
+                    )
+                    chapter = _PLAIN_DOC.replace(
+                        "<p>x</p>", '<a href="note.xhtml#note">Read note</a>'
+                    )
+                    docs = {
+                        "OEBPS/c1.xhtml": chapter,
+                        "OEBPS/note.xhtml": _PLAIN_DOC.replace("<p>", '<p id="note">'),
+                    }
+                    report, materials = _run_flag_repair(
+                        RepairFlags(recover_auxiliary_spine=True), opf, docs
+                    )
+                    self.assertEqual(
+                        report.fixes.get("auxiliary_spine_items_recovered"), 1
+                    )
+                    self.assertEqual(materials["OEBPS/c1.xhtml"], chapter)
+                    tree = ET.fromstring(materials["OEBPS/content.opf"])
+                    refs = tree.findall(".//{*}itemref")
+                    self.assertEqual(refs[0].attrib, {"idref": "c1"})
+                    key = "extra" if declared else "bindery-aux-1"
+                    self.assertEqual(refs[1].attrib, {"idref": key, "linear": "no"})
+                    items = {
+                        el.get("id"): el.get("href")
+                        for el in tree.findall(".//{*}item")
+                    }
+                    self.assertEqual(items, {"c1": "c1.xhtml", key: "note.xhtml"})
+
+    def test_recovery_refuses_missing_or_nonunique_fragments(self):
+        main = _PLAIN_DOC.replace("<p>x</p>", '<a href="note.xhtml#note">Read note</a>')
+        for body in ("<p>x</p>", '<p id="note"/><p id="note"/>'):
+            with self.subTest(body=body):
+                docs = {
+                    "OEBPS/c1.xhtml": main,
+                    "OEBPS/note.xhtml": _PLAIN_DOC.replace("<p>x</p>", body),
+                }
+                report, _ = _run_flag_repair(
+                    RepairFlags(recover_auxiliary_spine=True), _flag_book_opf(), docs
+                )
+                self.assertNotIn("auxiliary_spine_items_recovered", report.fixes)
+
+    def test_recovery_uses_epub3_toc_for_a_fragmentless_declared_target(self):
+        opf = _flag_book_opf(
+            version="3.0",
+            extra_items=(
+                '<item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/>'
+                '<item id="note" href="note.xhtml" media-type="application/xhtml+xml"/>'
+            ),
+        )
+        docs = {
+            "OEBPS/c1.xhtml": _PLAIN_DOC,
+            "OEBPS/nav.xhtml": _PLAIN_DOC.replace(
+                "<p>x</p>",
+                '<nav xmlns:epub="http://www.idpf.org/2007/ops" epub:type="toc">'
+                '<a href="note.xhtml">Note</a></nav>',
+            ),
+            "OEBPS/note.xhtml": _PLAIN_DOC,
+        }
+        report, members = _run_flag_repair(
+            RepairFlags(recover_auxiliary_spine=True), opf, docs
+        )
+        self.assertEqual(report.fixes.get("auxiliary_spine_items_recovered"), 1)
+        self.assertIn(
+            '<itemref idref="note" linear="no"/>', members["OEBPS/content.opf"]
+        )
+
+    def test_recovery_leaves_empty_spine_without_an_inferred_reading_order(self):
+        opf = _flag_book_opf(
+            version="3.0",
+            extra_items=(
+                '<item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/>'
+            ),
+        ).replace("<itemref idref='c1'/>", "")
+        docs = {
+            "OEBPS/c1.xhtml": _PLAIN_DOC,
+            "OEBPS/nav.xhtml": _PLAIN_DOC.replace(
+                "<p>x</p>",
+                '<nav xmlns:epub="http://www.idpf.org/2007/ops" epub:type="toc">'
+                '<a href="c1.xhtml">Chapter</a></nav>',
+            ),
+        }
+        report, members = _run_flag_repair(
+            RepairFlags(recover_auxiliary_spine=True), opf, docs
+        )
+        self.assertNotIn("auxiliary_spine_items_recovered", report.fixes)
+        self.assertIn("<spine></spine>", members["OEBPS/content.opf"])
+
+    def test_orphan_prune_needs_no_plausible_target_and_retains_live_spine(self):
+        opf = _flag_book_opf().replace(
+            "</spine>", '<itemref idref="unknown"></itemref></spine>'
+        )
+        for docs, expected in (
+            ({"OEBPS/c1.xhtml": _PLAIN_DOC}, True),
+            ({"OEBPS/c1.xhtml": _PLAIN_DOC, "OEBPS/unknown": _PLAIN_DOC}, False),
+            ({"OEBPS/c1.xhtml": _PLAIN_DOC, "OEBPS/note.xhtml": _PLAIN_DOC}, False),
+            ({}, False),
+        ):
+            with self.subTest(docs=tuple(docs)):
+                report, members = _run_flag_repair(
+                    RepairFlags(prune_orphaned_spine=True), opf, docs
+                )
+                self.assertEqual(
+                    bool(report.fixes.get("orphaned_spine_items_pruned")), expected
+                )
+                refs = ET.fromstring(members["OEBPS/content.opf"]).findall(
+                    ".//{*}itemref"
+                )
+                self.assertEqual(
+                    [ref.get("idref") for ref in refs],
+                    ["c1"] if expected else ["c1", "unknown"],
+                )
+
+
 class TestScriptedAndXlinkRepairs(unittest.TestCase):
     def test_real_handlers_and_declared_svg_get_only_their_properties(self):
         opf = _flag_book_opf(

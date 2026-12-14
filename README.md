@@ -69,7 +69,7 @@ conversions) trip over. Nothing else changes without an explicit flag:
 
 ### Opt-in repairs
 
-The remaining 60 fixes are opt-in: off until their flag is passed, or all at once via
+The remaining 62 fixes are opt-in: off until their flag is passed, or all at once via
 `--all`. They go further than well-formedness (altering structure or adding minimal
 content), so they never run by default. They group the way the CLI help groups them:
 
@@ -83,7 +83,7 @@ content), so they never run by default. They group the way the CLI help groups t
   encode family, from `--prune-missing-resources` and `--encode-url-spaces` to
   `--prune-missing-css-imports`, `--rename-case-collisions`,
   `--strip-dead-font-faces` and the `--prune-dead-spine` shell repair.
-- **Structural repairs: package wiring** (24): `--fix-container` (the gateway
+- **Structural repairs: package wiring** (26): `--fix-container` (the gateway
   defect), `--fix-media-types`, `--declare-missing-items`, `--fix-cover`,
   `--fix-unique-identifier`, the OPF version, doctype, and guide family, and
   `--fix-opf-scheme` (the EPUB 2 identifier attribute on an EPUB 3 package).
@@ -441,6 +441,8 @@ is applied unless the gate accepts it.
 | RSC-020 / PKG-010: invalid URL (spaces, brackets) | `--encode-url-spaces`, `--encode-ref-brackets` |
 | RSC-020 / RSC-012: broken fragment link | `--strip-broken-anchors` |
 | OPF-001: unparsable EPUB version | `--fix-package-version` |
+| OPF-049: extra spine reference without a possible target | `--prune-orphaned-spine` |
+| RSC-011: linked XHTML missing from the spine | `--recover-auxiliary-spine` |
 | OPF-060: case-colliding archive paths | `--rename-case-collisions` |
 | OPF-029: wrong media type | `--fix-media-types` |
 | RSC-032: JPEG, PNG, or GIF stored as an unknown binary | `--fix-media-types` |

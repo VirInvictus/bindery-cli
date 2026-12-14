@@ -538,6 +538,24 @@ _REPAIR_SPECS: dict[str, list[RepairSpec]] = {
     ],
     "structural repairs: package wiring": [
         RepairSpec(
+            "recover_auxiliary_spine",
+            "recover linked XHTML as auxiliary reading-order entries (RSC-008, RSC-011)",
+            "Append an XHTML document as a non-linear spine item when an authored "
+            "hyperlink from a linear chapter resolves to that one document and "
+            "one real fragment. Declare the document if necessary. Also recover "
+            "already declared XHTML named by an EPUB 3 navigation TOC link "
+            "without a fragment. A readable linear XHTML entry must already exist. "
+            "Existing links and linear reading order stay.",
+        ),
+        RepairSpec(
+            "prune_orphaned_spine",
+            "remove extra spine itemrefs with no possible archive target (OPF-049)",
+            "Remove an extra spine itemref whose ID has no declaration when "
+            "no undeclared content document could be its target and a readable "
+            "linear XHTML entry survives. Ambiguous and recoverable positions "
+            "stay. The spine veto continues to apply.",
+        ),
+        RepairSpec(
             "fix_opf_scheme",
             "drop the EPUB 2 `opf:scheme` attribute from dc:identifier (EPUB 3 RSC-005)",
             "Drop the `opf:scheme` attribute from every `<dc:identifier>` on an EPUB "
