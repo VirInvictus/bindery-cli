@@ -542,6 +542,22 @@ _REPAIR_SPECS: dict[str, list[RepairSpec]] = {
             "container exists.",
         ),
         RepairSpec(
+            "normalize_zip_compression",
+            "recompress readable ZIP members using non-OCF compression",
+            "Repack readable members that use a non-OCF method into Deflate, setting "
+            "the required extraction version for the new method. Preserve names, "
+            "order, and uncompressed bytes. Stored and Deflated members are kept.",
+        ),
+        RepairSpec(
+            "transcode_xml_utf8",
+            "transcode explicitly declared legacy XHTML and package XML to UTF-8",
+            "Transcode XHTML and its EPUB package when the XML declaration specifies "
+            "ISO-8859-1 or Windows-1252 and the bytes round-trip through that codec. "
+            "Conflicting BOMs, unknown declarations, and non-ASCII input that also "
+            "decodes as UTF-8 are left for review. Update only the declaration and "
+            "encoding, preserving the XML characters.",
+        ),
+        RepairSpec(
             "fix_container_version",
             "normalize a missing or mistaken OCF container version",
             "Set the root version to `1.0` in a readable container that names an "

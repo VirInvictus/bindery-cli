@@ -41,6 +41,8 @@ DEST_TO_FIELD = {
     "prune_dangling_ncx_targets": "prune_ncx_targets",
     "encode_url_spaces": "url_spaces",
     "fix_container": "fix_container",
+    "normalize_zip_compression": "normalize_zip_compression",
+    "transcode_xml_utf8": "transcode_xml_utf8",
     "fix_container_version": "fix_container_version",
     "dedupe_guides": "dedupe_guides",
     "fix_media_types": "fix_media_types",

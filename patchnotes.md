@@ -1,5 +1,19 @@
 # bindery-cli Patch Notes
 
+## v1.13.0 (2026-12-13)
+
+### Normalize EPUB encodings and ZIP compression
+
+`--normalize-zip-compression` repacks readable non-OCF members with
+Deflate and sets the required extraction version. Every entry keeps its
+name, order, and uncompressed bytes.
+
+`--transcode-xml-utf8` converts reliably declared ISO-8859-1 and
+Windows-1252 package and XHTML documents to UTF-8. It preserves their
+characters and refuses conflicting or ambiguous encodings.
+
+Suite: 1359 tests.
+
 ## v1.12.0 (2026-12-13)
 
 ### Repair package identifiers and remove unused package self-references

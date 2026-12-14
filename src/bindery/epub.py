@@ -379,6 +379,8 @@ class RepairFlags:
     fix_container: bool = False
     fix_container_version: bool = False
     dedupe_guides: bool = False
+    normalize_zip_compression: bool = False
+    transcode_xml_utf8: bool = False
     fix_media_types: bool = False
     fix_opf_scheme: bool = False
     fix_cover: bool = False
@@ -586,6 +588,96 @@ def fix_container_version(text: str) -> tuple[str, int]:
         if quote and value == "2.0":
             return text[: root.start() + start] + "1.0" + text[root.start() + end :], 1
     return text, 0
+
+
+_XML_DECLARATION = re.compile(rb"<\?xml(?=\s)[^?]*\?>")
+_LEGACY_XML_ENCODINGS = {"iso-8859-1": "iso-8859-1", "windows-1252": "cp1252"}
+
+
+def _transcode_declared_xml(data: bytes, root_name: str) -> bytes | None:
+    declaration = _XML_DECLARATION.match(data)
+    if declaration is None:
+        return None
+    try:
+        ascii_declaration = declaration[0].decode("ascii")
+    except UnicodeDecodeError:
+        return None
+    encodings = [
+        (quote, value, start, end)
+        for attr, quote, value, _, _, start, end in walk_attrs(ascii_declaration, 2)
+        if attr == "encoding"
+    ]
+    if len(encodings) != 1:
+        return None
+    quote, value, start, end = encodings[0]
+    codec = _LEGACY_XML_ENCODINGS.get(value.lower())
+    if not quote or codec is None:
+        return None
+    if not data.isascii():
+        try:
+            data.decode("utf-8")
+        except UnicodeDecodeError:
+            pass  # The file cannot be UTF-8 with a stale legacy declaration.
+        else:
+            return None
+    try:
+        original = data.decode(codec)
+    except UnicodeDecodeError:
+        return None
+    if original.encode(codec) != data or _root_markup(original, root_name) is None:
+        return None
+    return (original[:start] + "UTF-8" + original[end:]).encode("utf-8")
+
+
+class _LegacyXmlArchive(EpubArchive):
+    """Expose normalized XML to the normal package and content passes."""
+
+    def __init__(self, path: Path, *, cache_bytes: int):
+        self.package: str | None = None
+        self.transcoded: set[zipfile.ZipInfo] = set()
+        super().__init__(path, cache_bytes=cache_bytes)
+
+    def read(self, name: str | zipfile.ZipInfo, pwd: bytes | None = None) -> bytes:
+        data = super().read(name, pwd)
+        item = self.getinfo(name) if isinstance(name, str) else name
+        if item.filename == self.package:
+            root = "package"
+        elif item.filename.lower().endswith(
+            CONTENT_SUFFIXES
+        ) and not item.filename.upper().startswith("META-INF/"):
+            root = "html"
+        else:
+            return data
+        normalized = _transcode_declared_xml(data, root)
+        if normalized is None:
+            return data
+        self.transcoded.add(item)
+        return normalized
+
+
+def _write_repaired_member(
+    archive: zipfile.ZipFile,
+    item: zipfile.ZipInfo,
+    data: bytes,
+    report: RepairReport,
+    *,
+    normalize_compression: bool,
+    transcoded: bool,
+    files_before: int,
+) -> None:
+    recompressed = normalize_compression and item.compress_type not in (
+        zipfile.ZIP_STORED,
+        zipfile.ZIP_DEFLATED,
+    )
+    if recompressed:
+        item.compress_type = zipfile.ZIP_DEFLATED
+        item.extract_version = 20
+        report.add({"zip_members_recompressed": 1})
+    if transcoded:
+        report.add({"xml_documents_transcoded": 1})
+    if (transcoded or recompressed) and report.files_changed == files_before:
+        report.files_changed += 1
+    archive.writestr(item, data)
 
 
 def dedupe_guides(opf_text: str) -> tuple[str, int]:
@@ -4576,13 +4668,16 @@ def repair_epub(
     )
     # Open the source first so opening a broken archive never creates a candidate.
     cache_limit = TEXT_CACHE_BYTES if needs_cache else 0
+    reader = _LegacyXmlArchive if flags.transcode_xml_utf8 else EpubArchive
     with (
-        EpubArchive(src, cache_bytes=cache_limit) as zin,
+        reader(src, cache_bytes=cache_limit) as zin,
         zipfile.ZipFile(dst, "w") as zout,
         ExitStack() as resources,
     ):
         zout.comment = zin.comment
         report.entry_count = len(zin.namelist())
+        if isinstance(zin, _LegacyXmlArchive):
+            zin.package = _locate_opf(zin)
         profile = _read_repair_profile(zin, flags)
         flags = profile.flags
         content_entries, doc_index_by_name = _index_content_entries(zin, profile)
@@ -4785,8 +4880,21 @@ def repair_epub(
         # An entry is re-encoded only when a fix actually fired; an untouched entry is
         # copied byte-for-byte. Re-encoding the decode("utf-8", "replace") round-trip
         # of an unchanged file would silently swap any non-UTF-8 bytes for U+FFFD.
+        def write_member(source, output, data, files_before):
+            _write_repaired_member(
+                zout,
+                output,
+                data,
+                report,
+                normalize_compression=flags.normalize_zip_compression,
+                transcoded=isinstance(zin, _LegacyXmlArchive)
+                and source in zin.transcoded,
+                files_before=files_before,
+            )
+
         for item in zin.infolist():
             name = item.filename
+            files_before = report.files_changed
             if name == "mimetype":
                 continue
             has_prepared_text = prepared is not None and item in prepared
@@ -4807,9 +4915,6 @@ def repair_epub(
             # that is not in the archive); written before the generated
             # insertion could not fire, since the entry exists here.
             if container_bytes is not None and name == "META-INF/container.xml":
-                zout.writestr(
-                    copy.copy(item), container_bytes, compress_type=item.compress_type
-                )
                 if rebuilt_container:
                     report.add({"container_generated": 1})
                 elif rootfile_renames:
@@ -4817,6 +4922,7 @@ def repair_epub(
                 if normalized_version:
                     report.add({"container_version_fixed": normalized_version})
                 report.files_changed += 1
+                write_member(item, copy.copy(item), container_bytes, files_before)
                 continue
             # The rename half: a space-bearing entry is written under its
             # underscore spelling. A fresh ZipInfo, not a bare-string
@@ -4861,7 +4967,7 @@ def repair_epub(
                     text = zin.read_text(item, data=data)
                 except UnicodeDecodeError:
                     report.add({"non_utf8_docs_skipped": 1})
-                    zout.writestr(out_item, data, compress_type=item.compress_type)
+                    write_member(item, out_item, data, files_before)
                     continue
 
             if low.endswith(".ncx"):
@@ -4974,7 +5080,7 @@ def repair_epub(
                     svg_text = zin.read_text(item, data=data)
                 except UnicodeDecodeError:
                     report.add({"non_utf8_docs_skipped": 1})
-                    zout.writestr(out_item, data, compress_type=item.compress_type)
+                    write_member(item, out_item, data, files_before)
                     continue
                 svg_original = svg_text
                 if flags.svg_dup_ids:
@@ -5037,7 +5143,7 @@ def repair_epub(
                     text = zin.read_text(item, data=data)
                 except UnicodeDecodeError:
                     report.add({"non_utf8_docs_skipped": 1})
-                    zout.writestr(out_item, data, compress_type=item.compress_type)
+                    write_member(item, out_item, data, files_before)
                     continue
                 original_text = text
                 if flags.strip_dead_font_faces and low.endswith(".css"):
@@ -5081,7 +5187,7 @@ def repair_epub(
                     report.files_changed += 1
                     data = text.encode("utf-8")
 
-            zout.writestr(out_item, data, compress_type=item.compress_type)
+            write_member(item, out_item, data, files_before)
 
         report.out_entry_count = len(zout.namelist())
     return report
