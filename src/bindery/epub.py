@@ -25,6 +25,7 @@ from dataclasses import dataclass, field, replace
 from html import unescape
 from pathlib import Path
 from typing import BinaryIO, NamedTuple
+from urllib.parse import quote as url_quote
 from urllib.parse import unquote
 from xml.etree import ElementTree as ET
 from xml.sax.saxutils import escape as _xml_escape
@@ -413,6 +414,8 @@ class RepairFlags:
     prune_missing_css_imports: bool = False
     rename_case_collisions: bool = False
     prune_dead_spine: bool = False
+    recover_auxiliary_spine: bool = False
+    prune_orphaned_spine: bool = False
 
 
 @dataclass
@@ -3701,6 +3704,297 @@ def prune_package_self_refs(text: str, package: str) -> tuple[str, int]:
     return "".join(pieces), len(patches)
 
 
+_XHTML_XML = "{http://www.w3.org/1999/xhtml}"
+_EPUB_TYPE = "{http://www.idpf.org/2007/ops}type"
+
+
+@dataclass(frozen=True)
+class _SpinePackage:
+    ids: Counter[str]
+    paths: dict[str, list[ET.Element]]
+    items: dict[str, str]
+    refs: list[ET.Element]
+    manifest_end: re.Match[str]
+    spine_end: re.Match[str]
+    ref_spans: list[tuple[re.Match[str], int]]
+
+
+def _local_archive_path(directory: str, href: str) -> str | None:
+    """Resolve a parsed XML attribute whose URL must name a local member."""
+    path = href.partition("#")[0]
+    if (
+        not path
+        or path.startswith(("/", "\\"))
+        or "?" in path
+        or _URL_SCHEME_RE.match(path)
+    ):
+        return None
+    resolved = _norm_path(posixpath.join(directory, path))
+    return resolved if not resolved.startswith(("/", "../")) else None
+
+
+def _spine_package(text: str, directory: str) -> _SpinePackage | None:
+    root = _structural_package(text)
+    if (
+        root is None
+        or root.get("version") not in {"2.0", "3.0"}
+        or any(_XML_BASE in node.attrib for node in root.iter())
+    ):
+        return None
+    manifests = root.findall(f"./{_OPF_XML}manifest")
+    spines = root.findall(f"./{_OPF_XML}spine")
+    if len(manifests) != 1 or len(spines) != 1:
+        return None
+    refs = list(spines[0])
+    if any(ref.tag != _OPF_XML + "itemref" or not ref.get("idref") for ref in refs):
+        return None
+    ids = _package_ids(root)
+    if any(count != 1 for count in ids.values()):
+        return None
+    paths: dict[str, list[ET.Element]] = {}
+    items = {}
+    for item in manifests[0].findall(f"./{_OPF_XML}item"):
+        key = item.get("id", "")
+        path = _local_archive_path(directory, item.get("href", ""))
+        if not key or path is None:
+            continue
+        paths.setdefault(path, []).append(item)
+        items[key] = path
+
+    # Match original spans of the direct manifest, spine and spine rows.
+    # The parsed structure above determines what the repair may touch.
+    opening = _root_markup(text, "package")
+    if opening is None:
+        return None
+    prefix = opening["name"][: -len("package")]
+    stack: list[re.Match[str]] = []
+    ends = {}
+    ref_spans = []
+    for token, end, _ in _iter_content_markup(text):
+        name = token["name"]
+        if name is None:
+            continue
+        spine_row = len(stack) == 2 and stack[-1]["name"] == prefix + "spine"
+        if token["close"]:
+            if not stack or stack[-1]["name"] != name:
+                return None
+            start = stack.pop()
+            if len(stack) == 1 and name in {prefix + "manifest", prefix + "spine"}:
+                ends[name] = token
+            elif (
+                len(stack) == 2
+                and stack[-1]["name"] == prefix + "spine"
+                and name == prefix + "itemref"
+            ):
+                ref_spans.append((start, end))
+        elif token[0].endswith("/>") or end > token.end():
+            if spine_row and name == prefix + "itemref":
+                ref_spans.append((token, end))
+        else:
+            stack.append(token)
+    manifest_end = ends.get(prefix + "manifest")
+    spine_end = ends.get(prefix + "spine")
+    raw_refs = [
+        _decode_numeric_refs(
+            _xml_unescape(_quoted_attrs(tag[0]).get("idref", ""), _XML_ATTR_ENTITIES)
+        )
+        for tag, _ in ref_spans
+    ]
+    if (
+        stack
+        or manifest_end is None
+        or spine_end is None
+        or raw_refs != [ref.get("idref") for ref in refs]
+    ):
+        return None
+    return _SpinePackage(ids, paths, items, refs, manifest_end, spine_end, ref_spans)
+
+
+def _read_static_xhtml(zin: EpubArchive, raw: str | None) -> ET.Element | None:
+    if raw is None:
+        return None
+    try:
+        text = zin.read_text(raw)
+        if re.search(
+            r"<!ENTITY\b|<!DOCTYPE[^>\[]*\[", _mask_protected(text), re.IGNORECASE
+        ):
+            return None
+        root = ET.fromstring(text)
+    except (
+        ET.ParseError,
+        ValueError,
+        UnicodeDecodeError,
+        RuntimeError,
+        zipfile.BadZipFile,
+    ):
+        return None
+    if root.tag != _XHTML_XML + "html" or any(
+        node.tag == _XHTML_XML + "base" or _XML_BASE in node.attrib
+        for node in root.iter()
+    ):
+        return None
+    return root
+
+
+def recover_auxiliary_spine(
+    text: str, directory: str, zin: EpubArchive
+) -> tuple[str, int]:
+    """Append targets of proved XHTML links as non-linear spine items."""
+    package = _spine_package(text, directory)
+    if package is None:
+        return text, 0
+    listed = {ref.get("idref") for ref in package.refs}
+    linear = {ref.get("idref") for ref in package.refs if ref.get("linear") != "no"}
+    members = Counter(_norm_path(name) for name in zin.namelist())
+    readable: dict[str, ET.Element | None] = {}
+
+    def document(path: str) -> ET.Element | None:
+        if path not in readable:
+            raw = zin.raw_names.get(path) if members[path] == 1 else None
+            readable[path] = _read_static_xhtml(zin, raw)
+        return readable[path]
+
+    if not any(
+        len(package.paths[path]) == 1 and document(path) is not None
+        for key in linear
+        if (path := package.items.get(key)) is not None
+    ):
+        return text, 0
+
+    targets = set()
+    for path, owners in package.paths.items():
+        if len(owners) != 1 or owners[0].get("media-type") != "application/xhtml+xml":
+            continue
+        owner = owners[0]
+        nav = "nav" in owner.get("properties", "").split()
+        if owner.get("id") not in linear and not nav:
+            continue
+        source = document(path)
+        if source is None:
+            continue
+        toc = {
+            link
+            for nav_el in source.iter(_XHTML_XML + "nav")
+            if nav and "toc" in nav_el.get(_EPUB_TYPE, "").split()
+            for link in nav_el.iter(_XHTML_XML + "a")
+        }
+        for link in source.iter(_XHTML_XML + "a"):
+            href = link.get("href", "")
+            target = _local_archive_path(posixpath.dirname(path), href)
+            if target is None or target == path or target in targets:
+                continue
+            owners = package.paths.get(target, [])
+            fragment = unquote(href.partition("#")[2])
+            if owners:
+                if (
+                    len(owners) != 1
+                    or owners[0].get("media-type") != "application/xhtml+xml"
+                    or owners[0].get("id") in listed
+                    or "nav" in owners[0].get("properties", "").split()
+                    or (not fragment and link not in toc)
+                ):
+                    continue
+            elif not fragment or not target.lower().endswith(
+                (".xhtml", ".html", ".htm")
+            ):
+                continue
+            target_doc = document(target)
+            if target_doc is None or (
+                fragment
+                and sum(
+                    fragment in (node.get("id"), node.get(_XML_ID))
+                    for node in target_doc.iter()
+                )
+                != 1
+            ):
+                continue
+            targets.add(target)
+
+    if not targets:
+        return text, 0
+    prefix = package.manifest_end["name"][: -len("manifest")]
+    used = set(package.ids) | listed
+    new_items = []
+    new_refs = []
+    serial = 1
+    for path in sorted(targets):
+        owners = package.paths.get(path)
+        if owners:
+            key = owners[0].get("id", "")
+            if _is_invalid_ncname(key):
+                continue
+        else:
+            while (key := f"bindery-aux-{serial}") in used:
+                serial += 1
+            serial += 1
+            href = url_quote(posixpath.relpath(path, directory or "."), safe="/")
+            new_items.append(
+                f'<{prefix}item id="{key}" href="{href}" media-type="application/xhtml+xml"/>\n'
+            )
+        new_refs.append(f'<{prefix}itemref idref="{key}" linear="no"/>\n')
+    for end, lines in sorted(
+        ((package.manifest_end, new_items), (package.spine_end, new_refs)),
+        key=lambda edit: edit[0].start(),
+        reverse=True,
+    ):
+        at = end.start()
+        text = text[:at] + "".join(lines) + text[at:]
+    return text, len(new_refs)
+
+
+def prune_orphaned_spine(
+    text: str, directory: str, zin: EpubArchive
+) -> tuple[str, int]:
+    """Remove extra itemrefs only when no archive document could belong to them."""
+    package = _spine_package(text, directory)
+    if package is None:
+        return text, 0
+    removals = [
+        (tag.start(), end)
+        for ref, (tag, end) in zip(package.refs, package.ref_spans, strict=True)
+        if (
+            ref.get("idref") not in package.ids
+            and ref.attrib.keys() <= {"idref", "linear"}
+            and not len(ref)
+            and not (ref.text or "").strip()
+            and (
+                tag[0].endswith("/>")
+                or re.fullmatch(r"\s*</[\w:.-]+\s*>", text[tag.end() : end])
+            )
+        )
+    ]
+    if not removals:
+        return text, 0
+    # A document outside the manifest could be the intended spine entry.
+    for name in zin.namelist():
+        path = _norm_path(name)
+        if (
+            not name.upper().startswith("META-INF/")
+            and name != "mimetype"
+            and not name.endswith("/")
+            and path not in package.paths
+            and (
+                name.lower().endswith((*CONTENT_SUFFIXES, ".svg"))
+                or not posixpath.splitext(name)[1]
+            )
+        ):
+            return text, 0
+    member_counts = Counter(_norm_path(name) for name in zin.namelist())
+    for ref in package.refs:
+        path = package.items.get(ref.get("idref", ""))
+        if (
+            path is not None
+            and ref.get("linear") != "no"
+            and member_counts[path] == 1
+            and len(package.paths[path]) == 1
+            and _read_static_xhtml(zin, zin.raw_names.get(path)) is not None
+        ):
+            for start, end in reversed(removals):
+                text = text[:start] + text[end:]
+            return text, len(removals)
+    return text, 0
+
+
 def sync_ncx_uid(ncx_text: str, uid: str) -> tuple[str, bool]:
     """Set the NCX dtb:uid meta to `uid`. Returns (text, changed)."""
     cur = _DTB_UID_RE.search(ncx_text) or _DTB_UID_RE_REV.search(ncx_text)
@@ -4746,6 +5040,16 @@ def _rewrite_opf(
         if n:
             report.add({"package_uid_rewired": n})
             opf_changed = True
+    if name == profile.name and census.flags.prune_orphaned_spine:
+        text, n = prune_orphaned_spine(text, profile.directory, zin)
+        if n:
+            report.add({"orphaned_spine_items_pruned": n})
+            opf_changed = True
+    if name == profile.name and census.flags.recover_auxiliary_spine:
+        text, n = recover_auxiliary_spine(text, profile.directory, zin)
+        if n:
+            report.add({"auxiliary_spine_items_recovered": n})
+            opf_changed = True
     if census.flags.prune_package_self_refs:
         text, n = prune_package_self_refs(text, name)
         if n:
@@ -5493,6 +5797,8 @@ def repair_epub(
                 or flags.encode_ref_brackets
                 or flags.encode_ref_delims
                 or flags.prune_dead_spine
+                or flags.recover_auxiliary_spine
+                or flags.prune_orphaned_spine
                 or flags.fix_ncx_ref
                 or flags.dedupe_opf_entries
                 or flags.strip_empty_identifiers

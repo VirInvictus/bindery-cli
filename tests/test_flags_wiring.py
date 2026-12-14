@@ -77,6 +77,8 @@ DEST_TO_FIELD = {
     "prune_missing_css_imports": "prune_missing_css_imports",
     "rename_case_collisions": "rename_case_collisions",
     "prune_dead_spine": "prune_dead_spine",
+    "recover_auxiliary_spine": "recover_auxiliary_spine",
+    "prune_orphaned_spine": "prune_orphaned_spine",
     "strip_pagination": "strip_pagination",
     "strip_broken_tags": "strip_brokentags",
     "strip_watermarks": "strip_watermarks",

@@ -63,6 +63,8 @@ The plugin vendors the core and never gates (the epubcheck latency ruling).
   finds files whose count or name pattern provably pairs with the dangling idrefs,
   declaring the item under the referenced id answers exactly what the itemref meant.
   Spine position never changes; the veto and the gate guard the outcome.
+  `--prune-orphaned-spine` handles the confirmed extra-row case and preserves
+  those potentially recoverable positions for this work.
 - **Dead-font magic predicate** (found 2026-11-20). The CSS-007 census splits 47
   books three ways. 28 are an apply gap: real fonts whose manifest declares
   `text/plain`, which `--fix-media-types` clears. 11 hit files that are not fonts at

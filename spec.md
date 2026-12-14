@@ -19,7 +19,7 @@ it does not attempt to fix arbitrary schema (RSC-005) violations, which are usua
 harmless to readers and not safely mechanizable.
 
 The deliberate exceptions to "semantics-preserving" come in opt-in groups. The
-fifty **structural repairs** (`--fix-opf-scheme`, `--fix-empty-body`, `--fix-missing-title`,
+fifty-two **structural repairs** (`--fix-opf-scheme`, `--fix-empty-body`, `--fix-missing-title`,
 `--fix-id-colons`, `--fix-page-map`, `--strip-epub3-attrs`, `--downgrade-epub3-tags`,
 `--unwrap-block-in-inline`, `--strip-invalid-value`, `--unwrap-illegal-tags`,
 `--prune-missing-resources`, `--declare-missing-items`, `--strip-broken-anchors`,
@@ -35,7 +35,8 @@ fifty **structural repairs** (`--fix-opf-scheme`, `--fix-empty-body`, `--fix-mis
 `--normalize-zip-compression`, `--transcode-xml-utf8`, `--fix-svg-xlink`, `--prune-stale-scripted`,
 `--strip-presentational-attrs`, `--encode-ref-brackets`, `--encode-ref-delims`,
 `--prune-missing-css-imports`, `--rename-case-collisions`,
-`--strip-dead-font-faces`, `--prune-dead-spine`) alter markup structure or fabricate
+`--strip-dead-font-faces`, `--prune-dead-spine`, `--recover-auxiliary-spine`,
+`--prune-orphaned-spine`) alter markup structure or fabricate
 minimal content; the four **lossy modes** (`--strip-pagination`,
 `--strip-broken-tags`, `--strip-watermarks`, `--strip-stub-docs`) remove content a
 converter injected rather than content the author wrote. A third group, the **safe
@@ -748,6 +749,18 @@ EPUB 2 declaration).
   byte-for-byte and reported `non_utf8_docs_skipped`; the reference encodes
   alone select that branch too). The flag rides the delimiter bar (see The
   epubcheck gate).
+- **`--recover-auxiliary-spine`** appends a non-linear spine item when an
+  authored link from a linear XHTML chapter resolves to one existing XHTML
+  document and a unique fragment. It declares a missing manifest item when
+  needed. An EPUB 3 TOC link can recover a declared XHTML document without a
+  fragment. A readable linear XHTML spine entry must already exist. The
+  repair preserves existing links and linear reading order.
+  `--declare-missing-items` keeps its manifest-only scope.
+- **`--prune-orphaned-spine`** drops an extra unresolved itemref when its ID
+  has no declaration, no plausible undeclared document could be its target,
+  and a readable linear XHTML spine entry survives. Remaining rows keep their
+  positions relative to each other. The normal validator gate and spine veto
+  apply.
 - **`--prune-dead-spine`**: the shell repair. It fires ONLY when half or
   more of the manifest's content hrefs name files the archive does not
   carry (the audit battery's `shell` analyzer names the same shape). Drops

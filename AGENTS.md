@@ -37,7 +37,7 @@ runs `python -m oceanstrip` is dead.
   core is exactly five well-formedness fixes (prolog junk, duplicate `xmlns`, bare
   `&`, named entities, void self-closing), the NCX pipeline, and the mimetype fix.
   Every core fix must render identically to the author's intent: never add, remove,
-  or reorder visible content. Everything else is opt-in (50 structural repairs, four
+  or reorder visible content. Everything else is opt-in (52 structural repairs, four
   lossy strips, five safe opt-ins, plus `--reserialize`; the inventory is `_REPAIR_FLAG_TABLE`
   and spec.md). A new fix never touches content without its own flag. If a candidate
   repair cannot be made deterministically safe, it does not belong here: report it
