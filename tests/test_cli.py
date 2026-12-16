@@ -611,6 +611,131 @@ class TestRepairWritesGatedBytes(unittest.TestCase):
         ET.fromstring(out)  # reserialize ran: the document is now well-formed
 
 
+class TestRetryRejectedRepair(unittest.TestCase):
+    def _run(self, *, accepted_initially=False, bisect=True):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            source, output, report = (
+                root / name for name in ("in.epub", "out.epub", "r.json")
+            )
+            write_zip(
+                source,
+                (
+                    ("mimetype", "application/epub+zip"),
+                    (
+                        "chapter.xhtml",
+                        "<html><head><title/></head><body></body></html>",
+                    ),
+                ),
+            )
+
+            def measure(candidate, *_args, **_kw):
+                if candidate == source:
+                    return CheckResult(0, 2, 0)
+                with zipfile.ZipFile(candidate) as archive:
+                    content = archive.read("chapter.xhtml")
+                if not accepted_initially and b"&#160;" in content:
+                    return CheckResult(0, 3, 0)
+                if b"<title>Unknown</title>" in content:
+                    return CheckResult(0, 1, 0)
+                return CheckResult(0, 2, 0)
+
+            args = [
+                "repair",
+                str(source),
+                str(output),
+                "--fix-empty-body",
+                "--fix-missing-title",
+                "--json",
+                str(report),
+            ]
+            if bisect:
+                args.append("--bisect-on-reject")
+            with (
+                mock.patch.object(cli, "epubcheck_available", return_value=True),
+                mock.patch.object(cli, "_measure", side_effect=measure) as oracle,
+                redirect_stdout(io.StringIO()),
+            ):
+                rc = cli.main(args)
+            content = None
+            if output.exists():
+                with zipfile.ZipFile(output) as archive:
+                    content = archive.read("chapter.xhtml")
+            return (
+                rc,
+                json.loads(report.read_text()),
+                content,
+                oracle.call_args_list,
+                source,
+            )
+
+    def test_retries_reuse_the_original_measurement_and_write_the_accepted_bytes(self):
+        rc, record, content, calls, source = self._run()
+        self.assertEqual(rc, 0)
+        self.assertEqual(record["status"], "accept")
+        self.assertEqual(record["reverted_flags"], ["--fix-empty-body"])
+        self.assertEqual(record["fixes"], {"fix_missing_title": 1})
+        self.assertIn(b"<title>Unknown</title>", content)
+        self.assertIn(b"<body></body>", content)
+        self.assertEqual(len(calls), 3)
+        self.assertEqual(sum(call.args[0] == source for call in calls), 1)
+
+    def test_accepted_repairs_pay_no_extra_validation_cost(self):
+        rc, record, _, calls, _ = self._run(accepted_initially=True)
+        self.assertEqual(rc, 0)
+        self.assertNotIn("reverted_flags", record)
+        self.assertEqual(len(calls), 2)
+
+    def test_retry_is_opt_in(self):
+        rc, record, content, calls, _ = self._run(bisect=False)
+        self.assertEqual(
+            (rc, record["status"], content, len(calls)), (1, "reject", None, 2)
+        )
+        self.assertNotIn("reverted_flags", record)
+
+    def test_replay_cap_does_not_promote_failed_candidates(self):
+        from bindery._repair_options import _REPAIRS
+
+        flags = cli._flags_from_args(
+            build_parser().parse_args(["repair", "in", "--all"])
+        )
+        fixes = {key: 1 for spec in _REPAIRS for key in spec.counters}
+        rejected = cli.Outcome(
+            Path("in.epub"),
+            "reject",
+            CheckResult(0, 2, 0),
+            CheckResult(0, 3, 0),
+            "",
+            fixes=fixes,
+        )
+        partial = cli.Outcome(
+            rejected.epub, "partial", rejected.before, rejected.after, ""
+        )
+        with (
+            tempfile.TemporaryDirectory() as td,
+            mock.patch.object(cli, "process_book", return_value=partial) as replay,
+        ):
+            root = Path(td)
+            candidate = root / "repaired.epub"
+            candidate.write_bytes(b"original candidate")
+            outcome, reverted = cli._retry_rejected_repair(rejected, root, flags, None)
+            self.assertEqual(candidate.read_bytes(), b"original candidate")
+        self.assertIs(outcome, rejected)
+        self.assertIsNone(reverted)
+        self.assertEqual(replay.call_count, 6)
+
+    def test_retry_requires_validation(self):
+        with tempfile.TemporaryDirectory() as td:
+            source = Path(td) / "in.epub"
+            source.touch()
+            with redirect_stderr(io.StringIO()) as stderr:
+                rc = cli.main(
+                    ["repair", str(source), "--bisect-on-reject", "--no-validate"]
+                )
+        self.assertEqual(rc, 1)
+        self.assertIn("--bisect-on-reject requires validation", stderr.getvalue())
+
+
 class TestRepairJson(unittest.TestCase):
     """repair --json: the one machine-readable gap in the four-verb CLI. The
     record speaks the library --json per-book vocabulary (status, applied,

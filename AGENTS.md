@@ -112,8 +112,9 @@ written last, after the final count is known.
 
 1. Add the transform and its `RepairFlags` field, and thread it through
    `repair_epub`.
-2. Add the `RepairSpec` row, with its field mapping and any acceptance or consent
-   counters, then run
+2. Add the `RepairSpec` row with its field mapping and report counters.
+   Single-book retries use those counters to identify which opt-ins fired.
+   Then run
    `.venv/bin/python scripts/render_repairs_doc.py`.
 3. Add the spec.md entry and a test in the module that owns the behavior, plus a
    row and fixture in `test_flags_real_core.py` when the flag changes bytes.

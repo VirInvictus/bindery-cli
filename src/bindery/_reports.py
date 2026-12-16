@@ -56,6 +56,7 @@ class RepairRecord(LibraryBookRecord):
     output: str | None
     error: NotRequired[str]
     oracle: NotRequired[Literal["epubveri"]]
+    reverted_flags: NotRequired[list[str]]
 
 
 def _counts(result: CheckResult | None) -> CheckCounts | None:

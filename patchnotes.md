@@ -1,5 +1,15 @@
 # bindery-cli Patch Notes
 
+## v1.20.0 (2026-12-15): Retry rejected single-book repairs with fewer flags
+
+`repair --bisect-on-reject` tries up to six alternatives after the gate
+rejects a candidate with more than one opt-in fix. Each attempt omits one
+flag and reuses the original validator measurement. The first candidate
+that passes the same gate is reported with the omitted flag. The JSON
+record includes it in `reverted_flags`.
+
+Suite: 1389 tests.
+
 ## v1.19.1 (2026-12-15): Share validator discovery and census code
 
 The EPUBCheck census commands share the Java validation runner and report

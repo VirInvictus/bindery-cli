@@ -962,6 +962,17 @@ work on a book that still will not open is `partial`, never a silent
 `equal`: partial lands the book on the manual list. Application behavior is
 unchanged (still-fatal candidates are never auto-applied).
 
+Single-file `repair --bisect-on-reject` requires validation. After a
+`reject` with at least two enabled opt-in repairs identified in the fix
+report, it replays the original source with one of those flags disabled at
+a time, in repair flag table order, for at most six attempts. The original
+measurement is reused with the same validator and the same gate and spine
+veto. The first `accept` supplies the bytes, counts, and fix breakdown
+reported by `repair`. The summary and optional JSON `reverted_flags` field
+identify the omitted flag. An oracle error stops the retries. If no
+alternative is accepted, the original rejection stands. The core repairs
+remain enabled in every attempt.
+
 ### The structural veto
 
 One veto rides above the count gate: the spine-resolution check. The
