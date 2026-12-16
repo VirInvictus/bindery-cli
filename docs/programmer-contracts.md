@@ -121,7 +121,7 @@ The rules that bite. Each states the rule and the one reason behind it.
   archive entries, manifest, spine, NCX navPoints, nav toc entries, and the OPF
   guide references (`prune_guide_refs_to`, wired on all three prune cascades).
 
-### The gate (validate.py, cli.py `process_book`)
+### The gate (validate.py `repair_verdict`)
 
 - The spine-resolution veto rides above every verdict path, promotions included.
   Arm one: a candidate whose dangle count rises is `reject` with `(spine collapse)`.

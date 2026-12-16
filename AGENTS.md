@@ -181,7 +181,7 @@ implement.
 | `src/bindery/_config.py` | The saved per-user repair oracle |
 | `src/bindery/_archive.py` | Archive access and bounded source text caching |
 | `src/bindery/_checks.py` | Validator counts and the shared acceptance comparison |
-| `src/bindery/_oracle_launcher.py` | Resolve the validator launcher and Java paths |
+| `src/bindery/_oracle_launcher.py` | Discover validators and share the Java census runner and report parsing |
 | `src/bindery/_reports.py` | Repair outcomes and structured records |
 | `src/bindery/_ui.py` | Terminal palette, theme selection, and progress import |
 | `src/bindery/library.py` | The Calibre walk, `atomic_replace`, `make_backup`, `CalibreIdResolver`, `install_format` |

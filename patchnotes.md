@@ -1,5 +1,14 @@
 # bindery-cli Patch Notes
 
+## v1.19.1 (2026-12-15): Share validator discovery and census code
+
+The EPUBCheck census commands share the Java validation runner and report
+parser. Validator discovery and library traversal use the same helpers
+across commands. Repair verdicts and spine vetoes live in the validator
+module. The commands keep their output formats and acceptance rules.
+
+Suite: 1383 tests.
+
 ## v1.19.0 (2026-12-15): Recover document titles and broken local links
 
 Fill missing titles from the TOC, document heading, or package title.

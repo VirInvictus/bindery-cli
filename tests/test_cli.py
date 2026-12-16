@@ -350,7 +350,7 @@ class TestWorkflowSetupAndReports(unittest.TestCase):
         with (
             mock.patch.object(cli, "epubcheck_available", return_value=True),
             mock.patch.object(cli.subprocess, "run", return_value=aborted),
-            mock.patch.object(cli.fastsweep, "probe_epubveri", return_value=None),
+            mock.patch.object(cli, "probe_epubveri", return_value=None),
             redirect_stdout(io.StringIO()) as out,
         ):
             self.assertEqual(main(["doctor"]), 0)
@@ -454,7 +454,7 @@ class TestWorkflowSetupAndReports(unittest.TestCase):
     def test_failed_epubveri_report_exposes_exit_status(self):
         with (
             tempfile.TemporaryDirectory() as td,
-            mock.patch.object(cli.fastsweep, "find_epubveri", return_value="epubveri"),
+            mock.patch.object(cli, "find_epubveri", return_value="epubveri"),
             mock.patch.object(
                 cli.subprocess,
                 "run",
@@ -899,9 +899,7 @@ class TestConfiguredOracle(unittest.TestCase):
             _phase1_book(src, broken=False, real_fix=True)
             with (
                 mock.patch.dict(os.environ, {"XDG_CONFIG_HOME": str(root)}),
-                mock.patch(
-                    "bindery.cli.fastsweep.find_epubveri", return_value="epubveri-test"
-                ),
+                mock.patch("bindery.cli.find_epubveri", return_value="epubveri-test"),
                 mock.patch(
                     "bindery.cli.run_epubveri",
                     side_effect=[CheckResult(0, 1, 0), CheckResult(0, 0, 0)],
@@ -938,9 +936,7 @@ class TestConfiguredOracle(unittest.TestCase):
             original = src.read_bytes()
             verdicts = [CheckResult(0, 1, 0), CheckResult(0, 0, 0)]
             with (
-                mock.patch(
-                    "bindery.cli.fastsweep.find_epubveri", return_value="epubveri-test"
-                ),
+                mock.patch("bindery.cli.find_epubveri", return_value="epubveri-test"),
                 mock.patch(
                     "bindery.cli.run_epubveri", side_effect=verdicts
                 ) as alternate,
@@ -975,7 +971,7 @@ class TestConfiguredOracle(unittest.TestCase):
             src, dst = Path(td) / "in.epub", Path(td) / "out.epub"
             _phase1_book(src, broken=False, real_fix=True)
             with (
-                mock.patch("bindery.cli.fastsweep.find_epubveri", return_value=None),
+                mock.patch("bindery.cli.find_epubveri", return_value=None),
                 redirect_stderr(io.StringIO()) as err,
             ):
                 self.assertEqual(

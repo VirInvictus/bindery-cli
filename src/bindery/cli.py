@@ -20,6 +20,12 @@ from pathlib import Path
 from . import __version__, fastsweep
 from ._archive import norm_path
 from ._config import ORACLES, ConfigError, config_path, configured_oracle, save_oracle
+from ._oracle_launcher import (
+    MIN_EPUBVERI_VERSION_TEXT,
+    OracleSetupError,
+    find_epubveri,
+    probe_epubveri,
+)
 from ._phase_reports import (
     _phase1_decisions,
     _phase1_status,
@@ -28,8 +34,6 @@ from ._phase_reports import (
 )
 from ._repair_options import (
     _REPAIR_FLAG_TABLE,
-    DELIMITER_COUNTER,
-    NO_WORSE_COUNTERS,
     _add_repair_flags,
     _flags_from_args,
 )
@@ -74,8 +78,7 @@ from .validate import (
     OracleFailure,
     OracleTimeout,
     epubcheck_available,
-    gate,
-    no_worse,
+    repair_verdict,
     run_epubcheck,
     run_epubveri,
     set_daemon_pool_size,
@@ -104,8 +107,8 @@ def _epubveri_for_gate(args) -> str | None:
             "--audit uses epubcheck counts; use --oracle epubcheck or replace --audit with --sweep"
         )
     try:
-        binary = fastsweep.find_epubveri()
-    except fastsweep.FastSweepError as exc:
+        binary = find_epubveri()
+    except OracleSetupError as exc:
         raise ConfigError(str(exc)) from exc
     if binary is None:
         raise ConfigError(
@@ -221,105 +224,9 @@ def process_book(
             watermark_refusals=report.watermark_refusals,
             renamed_entries=report.renamed_entries,
         )
-    verdict = gate(before, after)
-    if verdict == "noop" and before.fatals > 0:
-        # The masked-axis rule. v0.51.0 (issue #9) named it for the NCX uid
-        # sync; v0.57.0 (issue #22) generalizes it to every fired fix. A
-        # still-fatal package keeps epubcheck's per-file halt, so any gain
-        # living below the halt — the dtb:uid comparison, a cleared error
-        # axis, a second latent fatal unmasked by the fix that cleared the
-        # first (the Hackers dc:date scar: unbound_prefixes_bound fired,
-        # 1f/1e -> 1f/0e, fatals read 1 -> 1) — measures as no gain. The
-        # honest verdict for real, unmeasurable work on a book that still
-        # will not open is partial, never equal: partial lands the book on
-        # the manual list (the sweep's still_fatal set) instead of vanishing
-        # into a silent skip. Application behavior is unchanged: still-fatal
-        # books are never auto-applied, and the gate's own partial/reject
-        # answers (fatals reduced, or a regression) never enter this branch
-        # (gate noop with fatals before implies fatals after).
-        verdict = "partial"
-    # A no-worse rejection stays in force if a delimiter repair also fired.
-    no_worse_rejected = False
-    if any(report.fixes.get(counter) for counter in NO_WORSE_COUNTERS):
-        if not no_worse(before, after):
-            verdict = "reject"
-            no_worse_rejected = True
-        elif after.fatals > 0:
-            verdict = "partial"
-        else:
-            verdict = "accept"
-    if report.fixes.get(DELIMITER_COUNTER):
-        # The missing-file mask (issue #26, the Elminster shape). A manifest
-        # item whose file the archive lacks is never parsed by epubcheck, so
-        # that document's own schema errors stay invisible -- the fatal
-        # branch's masking, one class over: a fatal halts its file's
-        # remaining checks, a missing file skips the file entirely. The
-        # error-cleanup branch demands a strict error decrease, and here the
-        # encode LOSES that comparison (0f/3e -> 0f/6e: the RSC-001 mass
-        # clears while the newly parsed documents surface their latent
-        # damage) while the spine-amputating prune wins it (0f/3e -> 0f/1e
-        # by deleting the documents). The encode's own gates bound the risk:
-        # it only rewrites references whose encoded spelling provably
-        # matches an archive entry and never touches a reference that
-        # already resolves, so it cannot damage a resolving reference --
-        # the rise is the mask lifting, not new damage. Bar: the fatal
-        # branch's, one class over -- net-new fatals still reject, a
-        # still-fatal candidate stays partial (never auto-applied), a
-        # fatal-free candidate accepts whatever the unmasking did to the
-        # error count. The spine veto below still overrides everything.
-        if after.fatals > before.fatals:
-            verdict = "reject"
-        elif no_worse_rejected:
-            # A fired no_worse bar's rejection stands; see the flag above.
-            pass
-        elif after.fatals > 0:
-            verdict = "partial"
-        else:
-            verdict = "accept"
-    # The spine-resolution veto (issue #10). The epubcheck count is not
-    # spine-aware: a repair that orphans live itemrefs (manifest items pruned
-    # whose files the archive still carries, idrefs rewritten to forms that
-    # match nothing) removes the broken documents' errors from the
-    # measurement, so a destroyed book can read as an error reduction. A
-    # spine that resolved before the repair and dangles after it is a
-    # regression no message count can buy back: reject, regardless of the
-    # counts or the bar any fix class promotes under. The probe runs on both
-    # real files; a probe failure (unreadable package, no locatable OPF)
-    # carries no evidence and vetoes nothing.
-    res_before = spine_resolution(epub)
-    res_after = spine_resolution(repaired)
-    spine_collapse = (
-        res_before is not None
-        and res_after is not None
-        and res_after.dangles > res_before.dangles
+    verdict, spine_collapse, spine_halved = repair_verdict(
+        before, after, report.fixes, spine_resolution(epub), spine_resolution(repaired)
     )
-    if spine_collapse:
-        verdict = "reject"
-    # The half-spine veto (issue #35, the Flux specimen). The dangle-count
-    # veto above is blind to a prune: pruning removes the dangling
-    # declarations along with the rest, so an amputation can LOWER the
-    # dangle count to zero while epubcheck measures an error win on the
-    # smaller book (Flux measured 0f/38e/31w -> 0f/30e/0w with 31 of 32
-    # spine documents pruned). The prune's contract says it drops only
-    # never-resolving positions, so its candidate's resolved-spine count
-    # cannot be lower than the source's: a drop is the census having
-    # disagreed with the rename/rewrite passes about the same items. A
-    # dead_spine_items_pruned candidate whose spine resolves to less than
-    # half of what resolved before the repair is an amputation no message
-    # count can buy back: reject, regardless of the counts or the
-    # promotion that produced it. The comparison counts documents that
-    # RESOLVE on both sides, so the genuine shell keeps its v0.64.0
-    # contract (the Wandering Inn prune drops only never-resolving
-    # positions: the same documents resolve before and after, no veto);
-    # only orphaned live documents fire this.
-    spine_halved = (
-        report.fixes.get("dead_spine_items_pruned", 0) > 0
-        and res_before is not None
-        and res_after is not None
-        and res_after.resolved * 2 < res_before.resolved
-    )
-    if spine_halved:
-        verdict = "reject"
     if verdict == "reject":
         summary += " (REGRESSION)"
     elif verdict == "noop":
@@ -1540,15 +1447,15 @@ def run_doctor(args) -> int:
     else:
         print("epubcheck:   NOT FOUND (required for fast-sweep and epubcheck runs)")
     try:
-        verifier = fastsweep.probe_epubveri()
-    except fastsweep.FastSweepError as exc:
+        verifier = probe_epubveri()
+    except OracleSetupError as exc:
         print(f"epubveri:    unavailable ({exc})")
         if selected == "epubveri":
             problems.append(str(exc))
     else:
         if verifier is None:
             print(
-                f"epubveri:    not found (optional, requires {fastsweep.MIN_EPUBVERI_VERSION_TEXT}+)"
+                f"epubveri:    not found (optional, requires {MIN_EPUBVERI_VERSION_TEXT}+)"
             )
             if selected == "epubveri":
                 problems.append(

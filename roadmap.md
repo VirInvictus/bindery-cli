@@ -186,6 +186,12 @@ the first flag:
 
 ### 2.0-A Groundwork (decision-independent)
 
+- Review the `fast-sweep` census modes and the `--non-interactive` flag as
+  part of the 2.0 interface decision (#117). Both stay supported in 1.x.
+  The census commands share their EPUBCheck runner. Keep the staged
+  `upgrade.py` helpers for the planned conversion flags below.
+
+
 A sample-library observe under the 3.4 rules mode, to measure what actually fires
 (OBS_001 outdated classes, deprecation reports) instead of assuming; the version
 census promoted into a first-class audit analyzer; the annotations presence scan

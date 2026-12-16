@@ -39,7 +39,18 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import NamedTuple
 
-from bindery._oracle_launcher import JAVA_REPORT_FIELDS, jar_from_launcher
+from bindery._oracle_launcher import (
+    JAVA_PARALLEL_REPORT,
+    JAVA_REPORT_FIELDS,
+    OracleSetupError,
+    find_epubcheck_jar,
+)
+from bindery._oracle_launcher import MIN_EPUBVERI_VERSION as MIN_EPUBVERI_VERSION
+from bindery._oracle_launcher import (
+    MIN_EPUBVERI_VERSION_TEXT as MIN_EPUBVERI_VERSION_TEXT,
+)
+from bindery._oracle_launcher import classpath as classpath
+from bindery._oracle_launcher import probe_epubveri as _probe_epubveri
 from bindery.library import iter_epubs
 
 
@@ -85,8 +96,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
  *                   error-code profile the candidate REPORT aggregates.
  */
 public class FastSweep {
-    private static String comparisonRow(String path, String json) throws Exception {
-        JsonNode report = REPORT_JSON.readTree(json);
+    private static String comparisonRow(String path, JsonNode report) throws Exception {
         JsonNode checker = report.path("checker");
         JsonNode messages = report.path("messages");
         int f = checker.path("nFatal").asInt(-1);
@@ -95,7 +105,7 @@ public class FastSweep {
         if (f < 0 || e < 0 || w < 0 || !messages.isArray()) return null;
         Map<String, Integer> codes = new TreeMap<>();
         for (JsonNode message : messages) {
-            String id = message.path("ID").asText("");
+            String id = messageID(message);
             if (id.isEmpty()) return null;
             codes.merge(id, messageOccurrences(message), Integer::sum);
         }
@@ -109,12 +119,13 @@ public class FastSweep {
     // messages. Same scan shape the embedded FastDaemon uses (validate.py).
 """
     + JAVA_REPORT_FIELDS
+    + JAVA_PARALLEL_REPORT
     + """
 
     static List<String> extractCodes(JsonNode messages) {
         List<String> codes = new ArrayList<>();
         for (JsonNode message : messages) {
-            String id = message.path("ID").asText("");
+            String id = messageID(message);
             if (!id.isEmpty()) {
                 for (int count = messageOccurrences(message); count > 0; count--) codes.add(id);
             }
@@ -134,13 +145,7 @@ public class FastSweep {
         final boolean extract = mode.equals("extract");
         final boolean compare = mode.equals("compare");
 
-        List<String> paths = new ArrayList<>();
-        try (Scanner scanner = new Scanner(System.in)) {
-            while (scanner.hasNextLine()) {
-                String path = scanner.nextLine().trim();
-                if (!path.isEmpty()) paths.add(path);
-            }
-        }
+        List<String> paths = readPaths();
         if (mode.equals("audit")) {
             System.out.println("fatals,errors,warnings,path");
         }
@@ -149,29 +154,14 @@ public class FastSweep {
             File epub = new File(path);
             if (!epub.exists()) return;
             try {
-                StringWriter sw = new StringWriter();
-                PrintWriter out = new PrintWriter(sw);
-                CheckingReport report = new CheckingReport(out, epub.getName());
-                // The CLI's own lifecycle (EpubChecker): initialize before
-                // validation, generate after. Without initialize, generate()
-                // NPEs on the unset start date; without generate, the report
-                // buffers its messages and the writer stays empty -- the failure
-                // the original prototype shipped with (every code list came
-                // back empty).
-                report.initialize();
-                EpubCheck check = new EpubCheck(epub, report);
-                check.doValidate();
+                JsonNode result = validateBook(epub, false);
                 if (compare) {
-                    report.generate();
-                    out.flush();
-                    String row = comparisonRow(epub.getCanonicalPath(), sw.toString());
+                    String row = comparisonRow(epub.getCanonicalPath(), result);
                     if (row != null) {
                         synchronized (System.out) { System.out.println(row); }
                     }
                 } else if (extract) {
-                    report.generate();
-                    out.flush();
-                    List<String> codes = extractCodes(REPORT_JSON.readTree(sw.toString()).path("messages"));
+                    List<String> codes = extractCodes(result.path("messages"));
                     if (codes.isEmpty()) return;
                     synchronized (System.out) {
                         System.out.println(epub.getCanonicalPath() + " ||| "
@@ -183,9 +173,7 @@ public class FastSweep {
                     // alone answer in raw occurrences, which would feed
                     // `bindery library --audit` a different count scale
                     // than the gate measures (the 2026-09-15 pin).
-                    report.generate();
-                    out.flush();
-                    JsonNode checker = REPORT_JSON.readTree(sw.toString()).path("checker");
+                    JsonNode checker = result.path("checker");
                     int f = countField(checker, "nFatal");
                     int e = countField(checker, "nError");
                     int w = countField(checker, "nWarning");
@@ -211,32 +199,11 @@ public class FastSweep {
 
 
 def find_jar(explicit: str | None = None) -> Path:
-    """Locate epubcheck.jar: the explicit path, EPUBCHECK_JAR, or the epubcheck
-    launcher's own java line. Raises FastSweepError with the one-line reason."""
-    jar: Path
-    if explicit:
-        jar = Path(explicit).expanduser()
-    elif env := os.environ.get("EPUBCHECK_JAR"):
-        jar = Path(env).expanduser()
-    elif launcher := shutil.which("epubcheck"):
-        jar_path = jar_from_launcher(Path(launcher).read_text())
-        if jar_path is None:
-            raise FastSweepError(
-                f"cannot find a jar path in the epubcheck launcher {launcher}"
-            )
-        jar = Path(jar_path).expanduser()
-    else:
-        raise FastSweepError("epubcheck not found; install it or pass --jar")
-    if not jar.is_file():
-        raise FastSweepError(f"no such epubcheck jar: {jar}")
-    return jar
-
-
-def classpath(jar: Path) -> str:
-    """epubcheck.jar resolves its own lib/ dependencies when launched via -jar,
-    but a straight classpath invocation needs them spelled out."""
-    lib = jar.parent / "lib" / "*"
-    return os.pathsep.join((str(jar), str(lib)))
+    """Locate epubcheck for fast-sweep, preserving its setup exception."""
+    try:
+        return find_epubcheck_jar(explicit)
+    except OracleSetupError as exc:
+        raise FastSweepError(str(exc)) from exc
 
 
 def collect_paths(root: Path | None, from_file: str | None) -> list[str]:
@@ -305,43 +272,11 @@ def run(paths: list[str], mode: str, jar: Path) -> list[str]:
         shutil.rmtree(workdir, ignore_errors=True)
 
 
-MIN_EPUBVERI_VERSION = (0, 55, 0)
-MIN_EPUBVERI_VERSION_TEXT = ".".join(map(str, MIN_EPUBVERI_VERSION))
-
-
 def probe_epubveri() -> tuple[str, str] | None:
-    """Return the executable and version line for a supported epubveri install."""
-    configured = os.environ.get("EPUBVERI_BIN")
-    binary = shutil.which(configured or "epubveri")
-    if binary is None and configured and Path(configured).exists():
-        binary = str(Path(configured).absolute())
-    if binary is None:
-        return None
     try:
-        probe = subprocess.run(
-            [binary, "--version"],
-            capture_output=True,
-            text=True,
-            timeout=10,
-            check=False,
-        )
-    except (OSError, subprocess.TimeoutExpired, UnicodeError) as exc:
-        raise FastSweepError("epubveri --version could not run") from exc
-    version = probe.stdout.strip()
-    match = re.fullmatch(
-        r"epubveri[ \t]+(\d+\.\d+\.\d+)(-[a-zA-Z0-9.-]+)?(?:\+[a-zA-Z0-9.-]+)?",
-        version,
-    )
-    if probe.returncode != 0 or match is None:
-        raise FastSweepError(
-            "epubveri --version failed or returned an unrecognized version"
-        )
-    release = tuple(map(int, match[1].split(".")))
-    if release < MIN_EPUBVERI_VERSION or (release == MIN_EPUBVERI_VERSION and match[2]):
-        raise FastSweepError(
-            f"epubveri {MIN_EPUBVERI_VERSION_TEXT} or newer is required (found {version})"
-        )
-    return binary, version
+        return _probe_epubveri()
+    except OracleSetupError as exc:
+        raise FastSweepError(str(exc)) from exc
 
 
 def find_epubveri() -> str | None:
