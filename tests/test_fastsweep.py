@@ -153,6 +153,22 @@ class TestFindJar(unittest.TestCase):
         with self.assertRaises(fastsweep.FastSweepError):
             fastsweep.find_jar("/nonexistent/epubcheck.jar")
 
+    def test_sweep_and_observe_share_jar_discovery(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            default_jar = root / "configured.jar"
+            explicit_jar = root / "explicit.jar"
+            default_jar.touch()
+            explicit_jar.touch()
+            with patch.dict(os.environ, {"EPUBCHECK_JAR": str(default_jar)}):
+                self.assertEqual(fastsweep.find_jar(), default_jar)
+                self.assertEqual(observe._find_epubcheck_jar(), default_jar)
+                self.assertEqual(fastsweep.find_jar(str(explicit_jar)), explicit_jar)
+            self.assertEqual(
+                fastsweep.classpath(default_jar).split(os.pathsep),
+                [str(default_jar), str(root / "lib" / "*")],
+            )
+
     def test_bad_mode_is_a_clean_error(self):
         with self.assertRaises(fastsweep.FastSweepError):
             fastsweep.run([], "nope", Path("/dev/null"))

@@ -12,7 +12,7 @@ stray files there are a session regression).
 
 The census harness embeds its Java like validate.py's FastDaemon does (JEP
 330 single-file launcher, no javac, compiled in memory at start): the wheel
-ships the harness alongside the separate fast-sweep command.
+ships one validation runner for observe and fast-sweep.
 Counting matches the subprocess oracle by construction,
 never by imitation: the live report getters count message occurrences while
 the JSON document generate() serializes (what epubcheck --json emits and what
@@ -37,10 +37,18 @@ from datetime import UTC, datetime
 from itertools import batched
 from pathlib import Path
 
-from . import __version__, fastsweep
+from . import __version__
 from ._config import configured_oracle
-from ._oracle_launcher import JAVA_REPORT_FIELDS, jar_from_launcher
+from ._oracle_launcher import (
+    JAVA_PARALLEL_REPORT,
+    JAVA_REPORT_FIELDS,
+    OracleSetupError,
+    classpath,
+    find_epubcheck_jar,
+    probe_epubveri,
+)
 from ._reports import write_json
+from .library import iter_epubs
 from .validate import OracleTimeout, run_epubveri_report
 
 SCHEMA = "bindery-observe-v2"
@@ -70,13 +78,14 @@ public class ObserveSweep {
 
 """
     + JAVA_REPORT_FIELDS
+    + JAVA_PARALLEL_REPORT
     + """
 
     // Keep message counts separate from their summed occurrences in schema v2.
     static String codesToken(JsonNode messages) {
         Map<String, int[]> counts = new LinkedHashMap<>();
         for (JsonNode message : messages) {
-            String id = message.path("ID").asText("");
+            String id = messageID(message);
             if (id.isEmpty()) continue;
             int[] count = counts.computeIfAbsent(id, key -> new int[2]);
             count[0]++;
@@ -92,13 +101,7 @@ public class ObserveSweep {
     }
 
     public static void main(String[] args) throws Exception {
-        List<String> paths = new ArrayList<>();
-        try (Scanner scanner = new Scanner(System.in)) {
-            while (scanner.hasNextLine()) {
-                String p = scanner.nextLine().trim();
-                if (!p.isEmpty()) paths.add(p);
-            }
-        }
+        List<String> paths = readPaths();
         paths.parallelStream().forEach(path -> {
             File epub = new File(path);
             String line;
@@ -106,34 +109,7 @@ public class ObserveSweep {
                 line = "-1,-1,-1 |||  ||| " + epub.getAbsolutePath();
             } else {
                 try {
-                    StringWriter sw = new StringWriter();
-                    CheckingReport report = new CheckingReport(new PrintWriter(sw),
-                            epub.getName());
-                    report.initialize();
-                    // epubcheck 5.4.0 caps serialized message entries at 25 per
-                    // ID-and-text combination by default (--maxOfEachMessage).
-                    // The census counts entries and summed locations, so the
-                    // cap would silently shrink repetitive-code books and
-                    // poison --against trend diffs against 5.3.0-era
-                    // artifacts (which had no cap). Pin the uncapped scale --
-                    // via REFLECTION, deliberately: the harness compiles
-                    // against the resolved jar's classpath, and a direct call
-                    // to the 5.4-only setter fails compilation outright on a
-                    // pre-5.4 classpath, killing the whole census JVM (every
-                    // book died as "unreadable"; live-replicated against the
-                    // 5.3.0 jar). Reflection compiles everywhere and resolves
-                    // at run time: found on 5.4+, NoSuchMethodException (a
-                    // no-op) on older oracles, which are uncapped by nature.
-                    try {
-                        report.getClass()
-                              .getMethod("setMaxOfEachMessage", int.class)
-                              .invoke(report, Integer.MAX_VALUE);
-                    } catch (Throwable t) {
-                        // pre-5.4 oracle: uncapped by nature
-                    }
-                    new EpubCheck(epub, report).doValidate();
-                    report.generate();
-                    JsonNode reportJson = REPORT_JSON.readTree(sw.toString());
+                    JsonNode reportJson = validateBook(epub, true);
                     JsonNode checker = reportJson.path("checker");
                     int f = countField(checker, "nFatal");
                     int e = countField(checker, "nError");
@@ -172,17 +148,10 @@ class CensusRecord:
 
 
 def _find_epubcheck_jar() -> Path | None:
-    if env := os.environ.get("EPUBCHECK_JAR"):
-        jar = Path(env).expanduser()
-        return jar if jar.is_file() else None
-    launcher = shutil.which("epubcheck")
-    if not launcher:
+    try:
+        return find_epubcheck_jar()
+    except (OracleSetupError, OSError, UnicodeError):
         return None
-    jar_path = jar_from_launcher(Path(launcher).read_text())
-    if jar_path is None:
-        return None
-    jar = Path(jar_path).expanduser()
-    return jar if jar.is_file() else None
 
 
 def parse_census_line(line: str) -> CensusRecord | None:
@@ -259,7 +228,7 @@ def run_census(paths: list[str], timeout_s: int = 3600) -> list[CensusRecord]:
     with tempfile.TemporaryDirectory(prefix="bindery-observe-") as td:
         java_file = Path(td) / "ObserveSweep.java"
         java_file.write_text(_OBSERVE_JAVA)
-        cp = f".:{jar}:{jar.parent / 'lib' / '*'}"
+        cp = os.pathsep.join((".", classpath(jar)))
         # stderr goes to a temp file (a PIPE would deadlock on a chatty JVM)
         # so a harness failure can carry the JVM's own diagnostic tail.
         with tempfile.TemporaryFile(mode="w+", suffix=".stderr") as errf:
@@ -635,11 +604,7 @@ def run_observe(args) -> int:
         if value is not None and value < 1:
             print(f"error: {option} must be at least 1", file=sys.stderr)
             return 1
-    paths = sorted(
-        str(p)
-        for p in root.rglob("*.epub", case_sensitive=False)
-        if p.is_file() and ".caltrash" not in p.parts
-    )
+    paths = [str(path) for path in iter_epubs(root)]
     if not paths:
         print(f"error: no .epub files under {root}", file=sys.stderr)
         return 1
@@ -651,8 +616,8 @@ def run_observe(args) -> int:
     binary = version = None
     if oracle == "epubveri":
         try:
-            install = fastsweep.probe_epubveri()
-        except fastsweep.FastSweepError as exc:
+            install = probe_epubveri()
+        except OracleSetupError as exc:
             print(f"error: {exc}", file=sys.stderr)
             return 1
         if install is None:

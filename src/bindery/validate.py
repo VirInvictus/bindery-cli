@@ -25,12 +25,17 @@ import time
 import zipfile
 from contextlib import suppress
 from pathlib import Path
+from typing import TYPE_CHECKING, NamedTuple
 
 from ._checks import CheckResult as CheckResult
 from ._checks import counts_from_json as _counts_from_json
 from ._checks import first_error
 from ._checks import no_worse as no_worse
-from ._oracle_launcher import JAVA_REPORT_FIELDS, jar_from_launcher
+from ._oracle_launcher import JAVA_REPORT_FIELDS, classpath, find_epubcheck_jar
+from ._repair_options import DELIMITER_COUNTER, NO_WORSE_COUNTERS
+
+if TYPE_CHECKING:
+    from .epub import SpineResolution
 
 _SUMMARY_RE = re.compile(
     r"Messages:\s*(\d+)\s+fatals?\s*/\s*(\d+)\s+errors?\s*/\s*(\d+)\s+warnings?"
@@ -344,20 +349,9 @@ class _EpubcheckDaemon:
         self.workdir = None
 
     def _start(self):
-        epubcheck_bin = shutil.which("epubcheck")
-        if not epubcheck_bin:
-            return False
-
         _sweep_stale_daemon_dirs()
         try:
-            with open(epubcheck_bin) as f:
-                script = f.read()
-            jar_path = jar_from_launcher(script)
-            if jar_path is None:
-                return False
-            if not os.path.exists(jar_path):
-                return False
-
+            jar = find_epubcheck_jar()
             self.workdir = tempfile.mkdtemp(prefix="bindery-daemon-")
             java_file = os.path.join(self.workdir, "FastDaemon.java")
             with open(java_file, "w") as f:
@@ -368,7 +362,7 @@ class _EpubcheckDaemon:
                 # daemon in memory with its own compiler, so there is no
                 # javac step and no javac/java version skew (which kept the
                 # daemon dead on machines where javac is newer than java).
-                ["java", "-cp", f".:{jar_path}", java_file],
+                ["java", "-cp", os.pathsep.join((".", classpath(jar))), java_file],
                 cwd=self.workdir,
                 stdin=subprocess.PIPE,
                 stdout=subprocess.PIPE,
@@ -665,3 +659,117 @@ def gate(before: CheckResult, after: CheckResult) -> str:
     if after.errors > before.errors:
         return "reject"
     return "accept" if after.errors < before.errors else "noop"
+
+
+class RepairVerdict(NamedTuple):
+    status: str
+    spine_collapse: bool
+    spine_halved: bool
+
+
+def repair_verdict(
+    before: CheckResult,
+    after: CheckResult,
+    fixes: dict[str, int],
+    res_before: SpineResolution | None,
+    res_after: SpineResolution | None,
+) -> RepairVerdict:
+    """Apply the acceptance bars and both spine vetoes to one measured candidate."""
+    verdict = gate(before, after)
+    if verdict == "noop" and before.fatals > 0:
+        # The masked-axis rule. v0.51.0 (issue #9) named it for the NCX uid
+        # sync; v0.57.0 (issue #22) generalizes it to every fired fix. A
+        # still-fatal package keeps epubcheck's per-file halt, so any gain
+        # living below the halt — the dtb:uid comparison, a cleared error
+        # axis, a second latent fatal unmasked by the fix that cleared the
+        # first (the Hackers dc:date scar: unbound_prefixes_bound fired,
+        # 1f/1e -> 1f/0e, fatals read 1 -> 1) — measures as no gain. The
+        # honest verdict for real, unmeasurable work on a book that still
+        # will not open is partial, never equal: partial lands the book on
+        # the manual list (the sweep's still_fatal set) instead of vanishing
+        # into a silent skip. Application behavior is unchanged: still-fatal
+        # books are never auto-applied, and the gate's own partial/reject
+        # answers (fatals reduced, or a regression) never enter this branch
+        # (gate noop with fatals before implies fatals after).
+        verdict = "partial"
+    # A no-worse rejection stays in force if a delimiter repair also fired.
+    no_worse_rejected = False
+    if any(fixes.get(counter) for counter in NO_WORSE_COUNTERS):
+        if not no_worse(before, after):
+            verdict = "reject"
+            no_worse_rejected = True
+        elif after.fatals > 0:
+            verdict = "partial"
+        else:
+            verdict = "accept"
+    if fixes.get(DELIMITER_COUNTER):
+        # The missing-file mask (issue #26, the Elminster shape). A manifest
+        # item whose file the archive lacks is never parsed by epubcheck, so
+        # that document's own schema errors stay invisible -- the fatal
+        # branch's masking, one class over: a fatal halts its file's
+        # remaining checks, a missing file skips the file entirely. The
+        # error-cleanup branch demands a strict error decrease, and here the
+        # encode LOSES that comparison (0f/3e -> 0f/6e: the RSC-001 mass
+        # clears while the newly parsed documents surface their latent
+        # damage) while the spine-amputating prune wins it (0f/3e -> 0f/1e
+        # by deleting the documents). The encode's own gates bound the risk:
+        # it only rewrites references whose encoded spelling provably
+        # matches an archive entry and never touches a reference that
+        # already resolves, so it cannot damage a resolving reference --
+        # the rise is the mask lifting, not new damage. Bar: the fatal
+        # branch's, one class over -- net-new fatals still reject, a
+        # still-fatal candidate stays partial (never auto-applied), a
+        # fatal-free candidate accepts whatever the unmasking did to the
+        # error count. The spine veto below still overrides everything.
+        if after.fatals > before.fatals:
+            verdict = "reject"
+        elif no_worse_rejected:
+            # A fired no_worse bar's rejection stands; see the flag above.
+            pass
+        elif after.fatals > 0:
+            verdict = "partial"
+        else:
+            verdict = "accept"
+    # The spine-resolution veto (issue #10). The epubcheck count is not
+    # spine-aware: a repair that orphans live itemrefs (manifest items pruned
+    # whose files the archive still carries, idrefs rewritten to forms that
+    # match nothing) removes the broken documents' errors from the
+    # measurement, so a destroyed book can read as an error reduction. A
+    # spine that resolved before the repair and dangles after it is a
+    # regression no message count can buy back: reject, regardless of the
+    # counts or the bar any fix class promotes under. The probe runs on both
+    # real files; a probe failure (unreadable package, no locatable OPF)
+    # carries no evidence and vetoes nothing.
+    spine_collapse = (
+        res_before is not None
+        and res_after is not None
+        and res_after.dangles > res_before.dangles
+    )
+    if spine_collapse:
+        verdict = "reject"
+    # The half-spine veto (issue #35, the Flux specimen). The dangle-count
+    # veto above is blind to a prune: pruning removes the dangling
+    # declarations along with the rest, so an amputation can LOWER the
+    # dangle count to zero while epubcheck measures an error win on the
+    # smaller book (Flux measured 0f/38e/31w -> 0f/30e/0w with 31 of 32
+    # spine documents pruned). The prune's contract says it drops only
+    # never-resolving positions, so its candidate's resolved-spine count
+    # cannot be lower than the source's: a drop is the census having
+    # disagreed with the rename/rewrite passes about the same items. A
+    # dead_spine_items_pruned candidate whose spine resolves to less than
+    # half of what resolved before the repair is an amputation no message
+    # count can buy back: reject, regardless of the counts or the
+    # promotion that produced it. The comparison counts documents that
+    # RESOLVE on both sides, so the genuine shell keeps its v0.64.0
+    # contract (the Wandering Inn prune drops only never-resolving
+    # positions: the same documents resolve before and after, no veto);
+    # only orphaned live documents fire this.
+    spine_halved = (
+        fixes.get("dead_spine_items_pruned", 0) > 0
+        and res_before is not None
+        and res_after is not None
+        and res_after.resolved * 2 < res_before.resolved
+    )
+    if spine_halved:
+        verdict = "reject"
+    return RepairVerdict(verdict, spine_collapse, spine_halved)

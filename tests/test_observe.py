@@ -335,7 +335,7 @@ class TestRunObserve(unittest.TestCase):
         self.assertEqual(main(["config", "--oracle", "epubveri"]), 0)
         with (
             mock.patch(
-                "bindery.observe.fastsweep.probe_epubveri",
+                "bindery.observe.probe_epubveri",
                 return_value=("veri", "epubveri 0.55.0"),
             ),
             mock.patch("bindery.observe.run_epubveri_census", return_value=records),
