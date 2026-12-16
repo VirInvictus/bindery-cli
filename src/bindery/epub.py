@@ -2454,8 +2454,6 @@ _DECLARE_MEDIA_TYPES = {
     ".xpgt": "application/vnd.adobe-page-template+xml",
 }
 
-_CSS_URL_RES = (_RENAME_CSS_URL_QUOTED_RE, _RENAME_CSS_URL_BARE_RE)
-
 
 def _iter_css_imports(css: str) -> list[str]:
     """The bare-string `@import "sheet.css";` targets of a CSS fragment. The
@@ -2752,9 +2750,6 @@ def strip_dead_font_faces(
             if "/*" in part
             else []
         )
-
-        def in_css_comment(pos: int) -> bool:
-            return any(a <= pos < b for a, b in css_comments)
 
         def repl(m: re.Match) -> str:
             nonlocal n

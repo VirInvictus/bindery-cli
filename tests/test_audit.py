@@ -1817,6 +1817,32 @@ class TestAuditJson(unittest.TestCase):
                 if expected == 2:
                     book_path.write_bytes(b"Unreadable EPUB archive")
 
+    def test_all_registered_analyzers_report_in_every_audit_mode(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = TestRunSingle._library(self, pathlib.Path(td))
+            report = root / "report.json"
+            modes = list(audit.ALL)
+            with mock.patch.object(audit, "resolve_library_root", return_value=root):
+                for runner, args in (
+                    (audit.run_library, (modes, 40, 60)),
+                    (audit.run_directory, (root, modes, 40, 60)),
+                    (audit.run_single, (1, modes, 40, 60)),
+                ):
+                    with (
+                        self.subTest(mode=runner.__name__),
+                        contextlib.redirect_stdout(io.StringIO()) as stdout,
+                    ):
+                        self.assertEqual(runner(*args, json_path=report), 0)
+                        (book,) = json.loads(report.read_text())["books"]
+                        self.assertEqual(
+                            set(book["verdicts"]), {*modes, "archive", "spine"}
+                        )
+                        if runner is audit.run_library:
+                            sections = [
+                                stdout.getvalue().index(f"== {key} ==") for key in modes
+                            ]
+                            self.assertEqual(sections, sorted(sections))
+
     def test_library_a11y_dispatch_records_an_advisory_without_ocr(self):
         with tempfile.TemporaryDirectory() as td:
             root = TestRunSingle._library(self, pathlib.Path(td))
