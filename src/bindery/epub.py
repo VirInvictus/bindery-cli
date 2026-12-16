@@ -42,7 +42,11 @@ from .pagination import (
 )
 from .reserialize import reserialize_if_broken
 from .transforms import (
+    _CSS_BARE_IMPORT_RE,
+    _CSS_COMMENT_OR_STRING_RE,
     _PROTECTED_RE,
+    _RENAME_CSS_URL_BARE_RE,
+    _RENAME_CSS_URL_QUOTED_RE,
     _START_TAG_OR_PI_RE,
     _START_TAG_RE,
     _STYLE_BLOCK_RE,
@@ -75,6 +79,8 @@ from .transforms import (
     fix_unterminated_attr,
     has_image_element,
     outside_protected_map,
+    rewrite_css_references,
+    rewrite_markup_references,
     strip_attrs_in_start_tags,
     strip_broken_tags,
     strip_invalid_attributes,
@@ -2042,19 +2048,8 @@ def space_rename_map(names) -> dict[str, str]:
     return renames
 
 
-# Reference attributes (src/href/poster/data) with a quoted, tempered value
-# (apostrophes inside double quotes
-# are ordinary filenames; see transforms._SRC_HREF_ATTR_RE), and CSS url()
-# in its quoted and bare forms. The bare form can never carry a raw space,
-# so only its percent-encoded spelling can resolve.
-_RENAME_REF_ATTR_RE = re.compile(
-    r"""((?:^|\s)(?:[\w.-]+:)?(?:src|href|poster|data)\s*=\s*)(["'])((?:(?!\2)[\s\S])*+)(\2)""",
-    re.IGNORECASE,
-)
-_RENAME_CSS_URL_QUOTED_RE = re.compile(
-    r"""(url\(\s*)(["'])((?:(?!\2)[\s\S])*+)(\2)(\s*\))""", re.IGNORECASE
-)
-_RENAME_CSS_URL_BARE_RE = re.compile(r"""(url\(\s*)([^()'"]*?)(\s*\))""", re.IGNORECASE)
+# Removes the href attribute (with its leading whitespace) from a tag body.
+_DROP_HREF_ATTR_RE = re.compile(r"""\s+href\s*=\s*(?:"[^"]*"|'[^']*')""", re.IGNORECASE)
 
 
 def _encode_ref_path(path: str) -> str:
@@ -2129,36 +2124,12 @@ def rewrite_space_renames(
     never a reference."""
     count = 0
 
-    def rewrite_tag(m: re.Match[str]) -> str:
-        nonlocal count
-        tag = m[0]
-        start = 2 if tag.startswith("<?") else 1
-        edits = []
-        for name, quote, value, _, _, begin, end in walk_attrs(tag, start):
-            if not quote:
-                continue
-            local = name.lower().rsplit(":", 1)[-1]
-            if local in {"src", "href", "poster", "data"}:
-                new = _rewrite_rename_ref(
-                    value, lookup_dir, out_dir, resolved_map, quote
-                )
-                if new != value:
-                    edits.append((begin, end, new))
-                    count += 1
-            elif local == "style" and inline_css:
-                decoded = _decode_numeric_refs(_xml_unescape(value, _XML_ATTR_ENTITIES))
-                css, n = rewrite_space_renames_css(
-                    decoded, lookup_dir, out_dir, resolved_map
-                )
-                if n:
-                    escaped = _xml_escape(
-                        css, {quote: "&quot;" if quote == '"' else "&apos;"}
-                    )
-                    edits.append((begin, end, escaped))
-                    count += n
-        for begin, end, new in reversed(edits):
-            tag = tag[:begin] + new + tag[end:]
-        return tag
+    def rewrite_style_attr(value: str, quote: str) -> tuple[str, int]:
+        decoded = _decode_numeric_refs(_xml_unescape(value, _XML_ATTR_ENTITIES))
+        css, edits = rewrite_space_renames_css(
+            decoded, lookup_dir, out_dir, resolved_map
+        )
+        return _xml_escape(css, {quote: "&quot;" if quote == '"' else "&apos;"}), edits
 
     def rewrite_style_body(css: str) -> str:
         nonlocal count
@@ -2201,18 +2172,14 @@ def rewrite_space_renames(
         if parts:
             text = "".join(parts) + text[last:]
 
-    def run(t: str) -> tuple[str, int]:
-        before = count
-        return _START_TAG_OR_PI_RE.sub(rewrite_tag, t), count - before
-
-    out, _ = outside_protected_map(text, run)
-    return out, count
-
-
-_CSS_COMMENT_OR_STRING_RE = re.compile(
-    r"""(/\*.*?(?:\*/|\Z))|"(?:\\.|[^"\\])*+"|'(?:\\.|[^'\\])*+'""",
-    re.DOTALL,
-)
+    text, attrs_changed = rewrite_markup_references(
+        text,
+        lambda value, quote: _rewrite_rename_ref(
+            value, lookup_dir, out_dir, resolved_map, quote
+        ),
+        style=rewrite_style_attr if inline_css else None,
+    )
+    return text, count + attrs_changed
 
 
 _REMOTE_CSS_TOKEN_RE = re.compile(
@@ -2238,9 +2205,11 @@ def rewrite_space_renames_css(
     xml: bool = False,
 ) -> tuple[str, int]:
     """The same rewrite for stylesheet url() tokens (quoted and bare)."""
-    count = 0
 
-    def replacement(hit: tuple[str, str]) -> str:
+    def replacement(value: str) -> str | None:
+        hit = _resolve_rename_target(value, lookup_dir, resolved_map)
+        if hit is None:
+            return None
         resolved, fragment = hit
         path = _encode_ref_path(
             posixpath.relpath(resolved_map[resolved], out_dir or ".")
@@ -2249,47 +2218,7 @@ def rewrite_space_renames_css(
             path = _xml_escape(path)
         return path + (f"#{fragment}" if fragment else "")
 
-    def sub_quoted(m: re.Match) -> str:
-        nonlocal count
-        hit = _resolve_rename_target(m.group(3), lookup_dir, resolved_map)
-        if hit is None:
-            return m.group(0)
-        count += 1
-        return m.group(1) + m.group(2) + replacement(hit) + m.group(4) + m.group(5)
-
-    def sub_bare(m: re.Match) -> str:
-        nonlocal count
-        hit = _resolve_rename_target(m.group(2), lookup_dir, resolved_map)
-        if hit is None:
-            return m.group(0)
-        count += 1
-        return m.group(1) + replacement(hit) + m.group(3)
-
-    def sub_import(m: re.Match) -> str:
-        # the bare-string import rides the same rename map as url(): its
-        # target is a stylesheet the renamed layout may have moved
-        nonlocal count
-        hit = _resolve_rename_target(m.group(3), lookup_dir, resolved_map)
-        if hit is None:
-            return m.group(0)
-        count += 1
-        return m.group(1) + m.group(2) + replacement(hit) + m.group(2)
-
-    def rewrite(part: str) -> str:
-        part = _RENAME_CSS_URL_QUOTED_RE.sub(sub_quoted, part)
-        part = _RENAME_CSS_URL_BARE_RE.sub(sub_bare, part)
-        return _CSS_BARE_IMPORT_RE.sub(sub_import, part)
-
-    if "/*" not in text:
-        return rewrite(text), count
-    out: list[str] = []
-    last = 0
-    for token in _CSS_COMMENT_OR_STRING_RE.finditer(text):
-        if token[1] is not None:
-            out.extend((rewrite(text[last : token.start()]), token[0]))
-            last = token.end()
-    out.append(rewrite(text[last:]))
-    return "".join(out), count
+    return rewrite_css_references(text, replacement)
 
 
 # Attribute accessors for the reference repairs. Whitespace-anchored (not \b)
@@ -2343,10 +2272,6 @@ _XLINK_HREF_ATTR_RE = re.compile(
 )
 # Bare-string `@import "sheet.css";` (no url() wrapper): the quoted form of
 # the CSS import, distinct from the url() iterator the dead-font rule reads.
-_CSS_BARE_IMPORT_RE = re.compile(r"""(@import\s+)(["'])([^"']+?)\2""", re.IGNORECASE)
-# Removes the href attribute (with its leading whitespace) from a tag body.
-_DROP_HREF_ATTR_RE = re.compile(r"""\s+href\s*=\s*(?:"[^"]*"|'[^']*')""", re.IGNORECASE)
-
 # Quote-aware start-tag matchers for the elements the prune touches — same
 # shape as transforms._VOID_RE, so a '>' inside an attribute value cannot end
 # the tag early.
@@ -5311,6 +5236,101 @@ def _rewrite_opf(
     return None
 
 
+def _rewrite_svg(
+    text: str,
+    src_dir: str,
+    out_dir: str,
+    flags: RepairFlags,
+    layout: _ReferenceLayout,
+    report: RepairReport,
+) -> str:
+    """Repair SVG markup and rewrite references in output-layout order."""
+    if flags.fix_svg_xlink:
+        text, n = fix_svg_xlink(text)
+        if n:
+            report.add({"svg_xlink_bound": n})
+    if flags.svg_dup_ids:
+        text, n = fix_svg_dup_ids(text)
+        if n:
+            report.add({"fix_svg_dup_ids": n})
+    if layout.renames:
+        text, n = rewrite_space_renames(
+            text,
+            src_dir,
+            out_dir,
+            layout.resolved,
+            inline_css=True,
+        )
+        if n:
+            report.add({"renamed_refs_rewritten": n})
+    # the encodes after the rewrite, the content pipeline's
+    # order (issue #49): their existence checks read the
+    # renamed layout
+    if flags.encode_ref_brackets:
+        text, n = encode_bracket_refs(text, out_dir, layout.output)
+        if n:
+            report.add({"bracket_refs_encoded": n})
+    if flags.encode_ref_delims:
+        text, n = encode_delim_refs(text, out_dir, layout.output)
+        if n:
+            report.add({"refs_delim_encoded": n})
+    if flags.prune_missing:
+        text, n = strip_missing_media_refs(text, out_dir, layout.output)
+        if n:
+            report.add({"missing_media_refs_stripped": n})
+    return text
+
+
+def _rewrite_css(
+    text: str,
+    src_dir: str,
+    out_dir: str,
+    is_css: bool,
+    flags: RepairFlags,
+    layout: _ReferenceLayout,
+    report: RepairReport,
+) -> str:
+    """Prune against the source layout, then rewrite and encode output paths."""
+    if flags.prune_missing_css_imports and is_css:
+        text, n = prune_missing_css_imports(text, src_dir, layout.source)
+        if n:
+            report.add({"missing_css_imports_pruned": n})
+    if flags.strip_dead_font_faces and is_css:
+        # First in the branch: the references it judges are still
+        # in the SOURCE spelling, so the existence set is
+        # present_src when renames are licensed (the OPF prune's
+        # layout rule -- a live font under a raw-space name must
+        # not read as dead before its references are rewritten).
+        text, n = strip_dead_font_faces(
+            text,
+            src_dir,
+            layout.source,
+        )
+        if n:
+            report.add({"dead_font_faces_stripped": n})
+    if layout.renames:
+        text, n = rewrite_space_renames_css(
+            text,
+            src_dir,
+            out_dir,
+            layout.resolved,
+        )
+        if n:
+            report.add({"renamed_refs_rewritten": n})
+    # The encodes run after the rewrite (issue #49), on the
+    # output-layout spellings with the output directory: see the
+    # NCX branch note.
+    if flags.encode_ref_brackets:
+        text, n = encode_bracket_refs_css(text, out_dir, layout.output)
+        if n:
+            report.add({"bracket_refs_encoded": n})
+    if flags.encode_ref_delims:
+        text, n = encode_delim_refs_css(text, out_dir, layout.output)
+        if n:
+            report.add({"refs_delim_encoded": n})
+    return text
+
+
 def repair_epub(
     src: Path,
     dst: Path,
@@ -5757,7 +5777,28 @@ def repair_epub(
             # the result is usually well-formed, so the gate cannot see the
             # damage. The entry is copied byte-for-byte and reported for
             # manual repair instead.
-            if low.endswith(".ncx") or low.endswith(".opf") or item in content_entries:
+            reference_edits = (
+                layout.renames or flags.encode_ref_brackets or flags.encode_ref_delims
+            )
+            rewrite_svg = low.endswith(".svg") and (
+                reference_edits
+                or flags.svg_dup_ids
+                or flags.fix_svg_xlink
+                or flags.prune_missing
+            )
+            rewrite_css = low.endswith((".css", ".xpgt")) and (
+                reference_edits
+                or (
+                    low.endswith(".css")
+                    and (flags.strip_dead_font_faces or flags.prune_missing_css_imports)
+                )
+            )
+            if (
+                low.endswith((".ncx", ".opf"))
+                or item in content_entries
+                or rewrite_svg
+                or rewrite_css
+            ):
                 try:
                     text = zin.read_text(item, data=data)
                 except UnicodeDecodeError:
@@ -5778,39 +5819,7 @@ def repair_epub(
                 )
                 if changed is not None:
                     data = changed.encode("utf-8")
-            elif low.endswith(".opf") and (
-                flags.fix_opf_scheme
-                or flags.fix_ids
-                or flags.page_map
-                or flags.strip_epub3_attrs
-                or flags.prune_missing
-                or flags.declare_missing
-                or flags.url_spaces
-                or flags.fix_media_types
-                or flags.fix_cover
-                or flags.comment_double_hyphens
-                or flags.strip_stub_docs
-                or flags.strip_anchors
-                or flags.unbound_prefix
-                or flags.unique_identifier
-                or flags.rewire_package_uid
-                or flags.prune_package_self_refs
-                or layout.case_moves
-                or flags.package_version
-                or flags.prune_guide_refs
-                or flags.dedupe_guides
-                or flags.item_properties
-                or flags.prune_stale_scripted
-                or flags.encode_ref_brackets
-                or flags.encode_ref_delims
-                or flags.prune_dead_spine
-                or flags.recover_auxiliary_spine
-                or flags.prune_orphaned_spine
-                or flags.fix_ncx_ref
-                or flags.dedupe_opf_entries
-                or flags.strip_empty_identifiers
-                or flags.fix_spine_mimes
-            ):
+            elif low.endswith(".opf"):
                 changed = _rewrite_opf(
                     text,
                     name,
@@ -5857,146 +5866,23 @@ def repair_epub(
                     report.add(counts)
                     report.files_changed += 1
                     data = text.encode("utf-8")
-            elif low.endswith(".svg") and (
-                flags.svg_dup_ids
-                or flags.fix_svg_xlink
-                or layout.renames
-                or flags.encode_ref_brackets
-                or flags.encode_ref_delims
-                or flags.prune_missing
-            ):
-                # SVG joins the reference passes (issue #70's complete
-                # resource graph): an `<image xlink:href>` targets an
-                # archive file exactly like an img src, so the rename
-                # rewrite, the encodes, and the missing-reference prune
-                # run over it. The HTML transforms stay off: svg is XML
-                # the content pipeline's doc dispatch never claims. Old
-                # calibre SVG page renders also repeat glyph ids within
-                # one document (hundreds of RSC-005s); the first
-                # occurrence keeps its name, later ones are suffixed, and
-                # references still resolve (they always hit the first
-                # definition).
-                try:
-                    svg_text = zin.read_text(item, data=data)
-                except UnicodeDecodeError:
-                    report.add({"non_utf8_docs_skipped": 1})
-                    write_member(item, out_item, data, files_before)
-                    continue
-                svg_original = svg_text
-                if flags.fix_svg_xlink:
-                    svg_text, n = fix_svg_xlink(svg_text)
-                    if n:
-                        report.add({"svg_xlink_bound": n})
-                if flags.svg_dup_ids:
-                    svg_text, n = fix_svg_dup_ids(svg_text)
-                    if n:
-                        report.add({"fix_svg_dup_ids": n})
-                if layout.renames:
-                    svg_text, n = rewrite_space_renames(
-                        svg_text,
-                        posixpath.dirname(name),
-                        posixpath.dirname(out_item.filename),
-                        layout.resolved,
-                        inline_css=True,
-                    )
-                    if n:
-                        report.add({"renamed_refs_rewritten": n})
-                # the encodes after the rewrite, the content pipeline's
-                # order (issue #49): their existence checks read the
-                # renamed layout
-                if flags.encode_ref_brackets:
-                    svg_text, n = encode_bracket_refs(
-                        svg_text, posixpath.dirname(out_item.filename), layout.output
-                    )
-                    if n:
-                        report.add({"bracket_refs_encoded": n})
-                if flags.encode_ref_delims:
-                    svg_text, n = encode_delim_refs(
-                        svg_text, posixpath.dirname(out_item.filename), layout.output
-                    )
-                    if n:
-                        report.add({"refs_delim_encoded": n})
-                if flags.prune_missing:
-                    svg_text, n = strip_missing_media_refs(
-                        svg_text, posixpath.dirname(out_item.filename), layout.output
-                    )
-                    if n:
-                        report.add({"missing_media_refs_stripped": n})
-                if svg_text != svg_original:
-                    report.files_changed += 1
-                    data = svg_text.encode("utf-8")
-            elif low.endswith((".css", ".xpgt")) and (
-                layout.renames
-                or flags.encode_ref_brackets
-                or flags.encode_ref_delims
-                or (
-                    (flags.strip_dead_font_faces or flags.prune_missing_css_imports)
-                    and low.endswith(".css")
-                )
-            ):
-                # Stylesheets pass through the rewrite too: a url() that
-                # resolved against a raw-space entry would dangle the
-                # moment that entry is written under its new spelling,
-                # and the bracket encode covers the path-segment brackets
-                # the attribute-level pass covers in markup. UTF-8 was
-                # verified for every document when the renames were
-                # licensed; the bracket encode decodes no entities, so it
-                # runs on the decoded text only. The reference encodes
-                # alone select this branch too, so the decode carries the
-                # same non-UTF-8 guard as the markup branches: a
-                # windows-1252 stylesheet is copied byte-for-byte, never
-                # decoded with replacement and re-encoded.
-                try:
-                    text = zin.read_text(item, data=data)
-                except UnicodeDecodeError:
-                    report.add({"non_utf8_docs_skipped": 1})
-                    write_member(item, out_item, data, files_before)
-                    continue
-                original_text = text
-                if flags.prune_missing_css_imports and low.endswith(".css"):
-                    text, n = prune_missing_css_imports(
-                        text, posixpath.dirname(name), layout.source
-                    )
-                    if n:
-                        report.add({"missing_css_imports_pruned": n})
-                if flags.strip_dead_font_faces and low.endswith(".css"):
-                    # First in the branch: the references it judges are still
-                    # in the SOURCE spelling, so the existence set is
-                    # present_src when renames are licensed (the OPF prune's
-                    # layout rule -- a live font under a raw-space name must
-                    # not read as dead before its references are rewritten).
-                    text, n = strip_dead_font_faces(
+            elif rewrite_svg or rewrite_css:
+                original = text
+                src_dir = posixpath.dirname(name)
+                out_dir = posixpath.dirname(out_item.filename)
+                if rewrite_svg:
+                    text = _rewrite_svg(text, src_dir, out_dir, flags, layout, report)
+                else:
+                    text = _rewrite_css(
                         text,
-                        posixpath.dirname(name),
-                        layout.source,
+                        src_dir,
+                        out_dir,
+                        low.endswith(".css"),
+                        flags,
+                        layout,
+                        report,
                     )
-                    if n:
-                        report.add({"dead_font_faces_stripped": n})
-                if layout.renames:
-                    text, n = rewrite_space_renames_css(
-                        text,
-                        posixpath.dirname(name),
-                        posixpath.dirname(out_item.filename),
-                        layout.resolved,
-                    )
-                    if n:
-                        report.add({"renamed_refs_rewritten": n})
-                # The encodes run after the rewrite (issue #49), on the
-                # output-layout spellings with the output directory: see the
-                # NCX branch note.
-                if flags.encode_ref_brackets:
-                    text, n = encode_bracket_refs_css(
-                        text, posixpath.dirname(out_item.filename), layout.output
-                    )
-                    if n:
-                        report.add({"bracket_refs_encoded": n})
-                if flags.encode_ref_delims:
-                    text, n = encode_delim_refs_css(
-                        text, posixpath.dirname(out_item.filename), layout.output
-                    )
-                    if n:
-                        report.add({"refs_delim_encoded": n})
-                if text != original_text:
+                if text != original:
                     report.files_changed += 1
                     data = text.encode("utf-8")
 
@@ -6021,88 +5907,31 @@ def encode_bracket_refs(
     target cannot be resolved stay as written. The anchor is the same
     start-tag/processing-instruction matcher the space renames use:
     display text carrying href="..." is never rewritten."""
-    count = 0
+    return rewrite_markup_references(
+        text, lambda value, _: _bracket_ref(value, lookup_dir, present) or value
+    )
 
-    def ref_sub(m: re.Match) -> str:
-        nonlocal count
-        value = m.group(3)
-        split_at = re.search(r"[?#]", value)
-        path = value[: split_at.start()] if split_at else value
-        if "[" not in path and "]" not in path:
-            return m.group(0)
-        resolved = _resolve_href(lookup_dir, value)
-        if resolved is None or resolved not in present:
-            return m.group(0)
-        count += 1
-        new_value = path.replace("[", "%5B").replace("]", "%5D") + value[len(path) :]
-        return m.group(1) + m.group(2) + new_value + m.group(4)
 
-    def rewrite_tag(m: re.Match) -> str:
-        return _RENAME_REF_ATTR_RE.sub(ref_sub, m.group(0))
-
-    def run(t: str) -> tuple[str, int]:
-        before = count
-        # the delta, not the cumulative: outside_protected_map sums every
-        # segment's return
-        return _START_TAG_OR_PI_RE.sub(rewrite_tag, t), count - before
-
-    return outside_protected_map(text, run)
+def _bracket_ref(
+    value: str, lookup_dir: str, present: frozenset[str] | set[str]
+) -> str | None:
+    split = re.search(r"[?#]", value)
+    path = value[: split.start()] if split else value
+    if "[" not in path and "]" not in path:
+        return None
+    resolved = _resolve_href(lookup_dir, value)
+    if resolved is None or resolved not in present:
+        return None
+    return _encode_ref_path(path) + value[len(path) :]
 
 
 def encode_bracket_refs_css(
     text: str, lookup_dir: str, present: frozenset[str] | set[str]
 ) -> tuple[str, int]:
-    """The same bracket encode for stylesheet url() tokens (quoted and
-    bare): path-segment brackets only, targets must exist, entry names
-    stay raw."""
-    count = 0
-
-    def sub_quoted(m: re.Match) -> str:
-        nonlocal count
-        value = m.group(3)
-        split_at = re.search(r"[?#]", value)
-        path = value[: split_at.start()] if split_at else value
-        if "[" not in path and "]" not in path:
-            return m.group(0)
-        resolved = _resolve_href(lookup_dir, value)
-        if resolved is None or resolved not in present:
-            return m.group(0)
-        count += 1
-        new_value = path.replace("[", "%5B").replace("]", "%5D") + value[len(path) :]
-        return m.group(1) + m.group(2) + new_value + m.group(4) + m.group(5)
-
-    def sub_bare(m: re.Match) -> str:
-        nonlocal count
-        value = m.group(2)
-        split_at = re.search(r"[?#]", value)
-        path = value[: split_at.start()] if split_at else value
-        if "[" not in path and "]" not in path:
-            return m.group(0)
-        resolved = _resolve_href(lookup_dir, value)
-        if resolved is None or resolved not in present:
-            return m.group(0)
-        count += 1
-        new_value = path.replace("[", "%5B").replace("]", "%5D") + value[len(path) :]
-        return m.group(1) + new_value + m.group(3)
-
-    def sub_import(m: re.Match) -> str:
-        nonlocal count
-        value = m.group(3)
-        split_at = re.search(r"[?#]", value)
-        path = value[: split_at.start()] if split_at else value
-        if "[" not in path and "]" not in path:
-            return m.group(0)
-        resolved = _resolve_href(lookup_dir, value)
-        if resolved is None or resolved not in present:
-            return m.group(0)
-        count += 1
-        new_value = path.replace("[", "%5B").replace("]", "%5D") + value[len(path) :]
-        return m.group(1) + m.group(2) + new_value + m.group(2)
-
-    text = _RENAME_CSS_URL_QUOTED_RE.sub(sub_quoted, text)
-    text = _RENAME_CSS_URL_BARE_RE.sub(sub_bare, text)
-    text = _CSS_BARE_IMPORT_RE.sub(sub_import, text)
-    return text, count
+    """Apply the bracket encode to stylesheet references."""
+    return rewrite_css_references(
+        text, lambda value: _bracket_ref(value, lookup_dir, present)
+    )
 
 
 def _delim_variant_target(base_dir: str, href: str) -> str | None:
@@ -6171,90 +6000,31 @@ def encode_delim_refs(
     names are never renamed. The anchor is the same start-tag/PI matcher
     the space renames and the bracket encode use: display text carrying
     href="..." is never rewritten, comments and CDATA are skipped."""
-    count = 0
+    return rewrite_markup_references(
+        text, lambda value, _: _delim_ref(value, lookup_dir, present) or value
+    )
 
-    def ref_sub(m: re.Match) -> str:
-        nonlocal count
-        value = m.group(3)
-        # The resolves-as-written gate reads the PATH PORTION the way the
-        # oracle and every reader parse the reference: the first # or ?
-        # starts fragment/query. (bindery's own _resolve_href keeps a raw
-        # ? in the path -- the spine probe and the shell census read a
-        # ?-bearing name as present; epubcheck does not. The pass follows
-        # the oracle.) Resolving the pre-split path also covers the #
-        # case, where _resolve_href splits there itself.
-        split_at = re.search(r"[?#]", value)
-        path_value = value[: split_at.start()] if split_at else value
-        resolved = _resolve_href(lookup_dir, path_value)
-        if resolved is not None and resolved in present:
-            return m.group(0)
-        target = _delim_variant_target(lookup_dir, value)
-        if target is None or target not in present:
-            return m.group(0)
-        count += 1
-        new_value = _encode_delim_value(value)
-        return m.group(1) + m.group(2) + new_value + m.group(4)
 
-    def rewrite_tag(m: re.Match) -> str:
-        return _RENAME_REF_ATTR_RE.sub(ref_sub, m.group(0))
-
-    def run(t: str) -> tuple[str, int]:
-        before = count
-        # the delta, not the cumulative: outside_protected_map sums every
-        # segment's return
-        return _START_TAG_OR_PI_RE.sub(rewrite_tag, t), count - before
-
-    return outside_protected_map(text, run)
+def _delim_ref(
+    value: str, lookup_dir: str, present: frozenset[str] | set[str]
+) -> str | None:
+    # Test the RFC path first. _resolve_href itself keeps a raw question
+    # mark in a path so other passes can recognize such archive entries.
+    split = re.search(r"[?#]", value)
+    path = value[: split.start()] if split else value
+    resolved = _resolve_href(lookup_dir, path)
+    if resolved is not None and resolved in present:
+        return None
+    target = _delim_variant_target(lookup_dir, value)
+    if target is None or target not in present:
+        return None
+    return _encode_delim_value(value)
 
 
 def encode_delim_refs_css(
     text: str, lookup_dir: str, present: frozenset[str] | set[str]
 ) -> tuple[str, int]:
-    """The same delim encode for stylesheet url() tokens (quoted and
-    bare): unresolvable-as-written references only, the encoded spelling
-    must exist, entry names stay raw."""
-    count = 0
-
-    def gate(value: str) -> bool:
-        """True when the delim encode may rewrite `value`: the path portion
-        the oracle reads misses the archive and the delimiter-encoded
-        spelling hits it."""
-        split_at = re.search(r"[?#]", value)
-        path_value = value[: split_at.start()] if split_at else value
-        resolved = _resolve_href(lookup_dir, path_value)
-        if resolved is not None and resolved in present:
-            return False
-        target = _delim_variant_target(lookup_dir, value)
-        return target is not None and target in present
-
-    def sub_quoted(m: re.Match) -> str:
-        nonlocal count
-        if not gate(m.group(3)):
-            return m.group(0)
-        count += 1
-        return (
-            m.group(1)
-            + m.group(2)
-            + _encode_delim_value(m.group(3))
-            + m.group(4)
-            + m.group(5)
-        )
-
-    def sub_bare(m: re.Match) -> str:
-        nonlocal count
-        if not gate(m.group(2)):
-            return m.group(0)
-        count += 1
-        return m.group(1) + _encode_delim_value(m.group(2)) + m.group(3)
-
-    def sub_import(m: re.Match) -> str:
-        nonlocal count
-        if not gate(m.group(3)):
-            return m.group(0)
-        count += 1
-        return m.group(1) + m.group(2) + _encode_delim_value(m.group(3)) + m.group(2)
-
-    text = _RENAME_CSS_URL_QUOTED_RE.sub(sub_quoted, text)
-    text = _RENAME_CSS_URL_BARE_RE.sub(sub_bare, text)
-    text = _CSS_BARE_IMPORT_RE.sub(sub_import, text)
-    return text, count
+    """Apply the delimiter encode to stylesheet references."""
+    return rewrite_css_references(
+        text, lambda value: _delim_ref(value, lookup_dir, present)
+    )

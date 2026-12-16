@@ -1,5 +1,15 @@
 # bindery-cli Patch Notes
 
+## v1.18.2 (2026-12-15): Share reference rewriting across repair passes
+
+Use the same reference scanner for path renames and URL encodes. Bracket
+and delimiter encodes now skip CSS comments, and markup rewrites leave
+attribute-like text inside other attribute values alone. Package, SVG,
+and stylesheet repairs use their own rewrite stages and count changes
+once per archive entry.
+
+Suite: 1378 tests.
+
 ## v1.18.1 (2026-12-15): Use one registry for audit analyzers
 
 The audit command uses one registry for its choices, verdicts, and report

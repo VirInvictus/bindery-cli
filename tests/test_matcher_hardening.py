@@ -287,14 +287,12 @@ class ReferenceMatcherBoundaries(unittest.TestCase):
     def test_completed_tokens_match_but_truncated_tokens_do_not(self):
         for matcher, complete, truncated in (
             (transforms._STRAY_TOKEN_RE, '<p title="a > b">', '<p title="a'),
-            (transforms._SRC_HREF_ATTR_RE, ' href="a > b"', ' href="a'),
             (
                 transforms._START_TAG_OR_PI_RE,
                 '<?xml-stylesheet href="a > b"?>',
                 '<?xml-stylesheet href="a',
             ),
             (epub._NCXP_TOKEN_RE, '<navPoint id="a > b">', '<navPoint id="a'),
-            (epub._RENAME_REF_ATTR_RE, ' href="a > b"', ' href="a'),
             (epub._RENAME_CSS_URL_QUOTED_RE, 'url("a > b")', 'url("a'),
         ):
             with self.subTest(pattern=matcher.pattern):

@@ -1121,21 +1121,6 @@ def _rewrite_src_attrs(s: str, count: int, repl_value) -> tuple[str, int]:
     return out, count
 
 
-# A reference attribute (src/href/poster/data) with a quoted value. A raw space can
-# only survive inside
-# quotes (an unquoted value ends at the first space). The optional namespaced
-# prefix must end in a colon, so `xlink:href` is covered while `data-href` and
-# friends are not. The value is the tempered-quote idiom (possessive, so a
-# failing candidate cannot re-partition) rather than a [^"'] class: a
-# double-quoted value may legitimately carry an apostrophe, and the class
-# shape silently skipped every href that had one (the Theaetetus OPF,
-# 2026-09-16: 270 raw-space hrefs survived the encode pass because their
-# filenames carried apostrophes).
-_SRC_HREF_ATTR_RE = re.compile(
-    r"""((?:^|\s)(?:[\w.-]+:)?(?:src|href|poster|data)\s*=\s*)(["'])((?:(?!\2)[\s\S])*+)(\2)""",
-    re.IGNORECASE,
-)
-
 # The reference-rewriting walks (encode_url_spaces here, the space-rename
 # rewrite in epub.py) anchor on this instead of _START_TAG_RE alone: an
 # xml-stylesheet processing instruction can carry an href to a stylesheet
@@ -1201,6 +1186,99 @@ def walk_attrs(tag: str, start: int):
         i = m.end()
 
 
+_RENAME_CSS_URL_QUOTED_RE = re.compile(
+    r"""(url\(\s*)(["'])((?:(?!\2)[\s\S])*+)(\2)(\s*\))""", re.IGNORECASE
+)
+_RENAME_CSS_URL_BARE_RE = re.compile(r"""(url\(\s*)([^()'"]*?)(\s*\))""", re.IGNORECASE)
+
+_CSS_COMMENT_OR_STRING_RE = re.compile(
+    r"""(/\*.*?(?:\*/|\Z))|"(?:\\.|[^"\\])*+"|'(?:\\.|[^'\\])*+'""",
+    re.DOTALL,
+)
+
+_CSS_BARE_IMPORT_RE = re.compile(r"""(@import\s+)(["'])([^"']+?)\2""", re.IGNORECASE)
+
+
+def rewrite_css_references(
+    text: str, transform: Callable[[str], str | None]
+) -> tuple[str, int]:
+    """Rewrite CSS url() and quoted imports while leaving comments untouched."""
+    count = 0
+
+    def rewrite(part: str) -> str:
+        for pattern, value_group in (
+            (_RENAME_CSS_URL_QUOTED_RE, 3),
+            (_RENAME_CSS_URL_BARE_RE, 2),
+            (_CSS_BARE_IMPORT_RE, 3),
+        ):
+
+            def replace(match: re.Match[str], group: int = value_group) -> str:
+                nonlocal count
+                value = transform(match[group])
+                if value is None:
+                    return match[0]
+                count += 1
+                start, end = match.span(group)
+                return (
+                    match[0][: start - match.start()]
+                    + value
+                    + match[0][end - match.start() :]
+                )
+
+            part = pattern.sub(replace, part)
+        return part
+
+    if "/*" not in text:
+        return rewrite(text), count
+    out: list[str] = []
+    last = 0
+    for token in _CSS_COMMENT_OR_STRING_RE.finditer(text):
+        if token[1] is not None:
+            out.extend((rewrite(text[last : token.start()]), token[0]))
+            last = token.end()
+    out.append(rewrite(text[last:]))
+    return "".join(out), count
+
+
+def rewrite_markup_references(
+    text: str,
+    transform: Callable[[str, str], str],
+    *,
+    style: Callable[[str, str], tuple[str, int]] | None = None,
+) -> tuple[str, int]:
+    """Rewrite quoted reference attributes in actual tags and processing instructions."""
+
+    def rewrite(part: str) -> tuple[str, int]:
+        count = 0
+
+        def rewrite_tag(match: re.Match[str]) -> str:
+            nonlocal count
+            tag = match[0]
+            offset = 2 if tag.startswith("<?") else 1
+            edits = []
+            for name, quote, value, _, _, begin, end in walk_attrs(tag, offset):
+                if not quote:
+                    continue
+                local = name.lower().rsplit(":", 1)[-1]
+                if local in {"src", "href", "poster", "data"}:
+                    replacement = transform(value, quote)
+                    if replacement != value:
+                        edits.append((begin, end, replacement))
+                        count += 1
+                elif local == "style" and style is not None:
+                    replacement, edits_made = style(value, quote)
+                    if edits_made:
+                        edits.append((begin, end, replacement))
+                        count += edits_made
+            for begin, end, replacement in reversed(edits):
+                tag = tag[:begin] + replacement + tag[end:]
+            return tag
+
+        return _START_TAG_OR_PI_RE.sub(rewrite_tag, part), count
+
+    return outside_protected_map(text, rewrite)
+
+
 def encode_url_spaces(s: str) -> tuple[str, int]:
     """Percent-encode raw spaces in reference attribute values
     (`href="a b.htm"` -> `href="a%20b.htm"`; `poster` and `data` encode
@@ -1222,26 +1300,7 @@ def encode_url_spaces(s: str) -> tuple[str, int]:
     and breaking the document's parse (issue #19: two RSC-016 parse fatals on
     a web-exploitation handbook).
     """
-    count = 0
-
-    def repl(m: re.Match) -> str:
-        nonlocal count
-        if " " not in m.group(3):
-            return m.group(0)
-        count += 1
-        return m.group(1) + m.group(2) + m.group(3).replace(" ", "%20") + m.group(4)
-
-    def encode_tag(m: re.Match) -> str:
-        return _SRC_HREF_ATTR_RE.sub(repl, m.group(0))
-
-    def run(text: str) -> tuple[str, int]:
-        before = count
-        # the delta, not the cumulative: outside_protected_map sums every
-        # segment's return, so a document with a comment between matched
-        # attributes would report one count per segment
-        return _START_TAG_OR_PI_RE.sub(encode_tag, text), count - before
-
-    return outside_protected_map(s, run)
+    return rewrite_markup_references(s, lambda value, _: value.replace(" ", "%20"))
 
 
 # XML comments end at the first `-->`; CDATA sections do not contain comments
