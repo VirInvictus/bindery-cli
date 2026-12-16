@@ -77,7 +77,8 @@ content), so they never run by default. They group the way the CLI help groups t
   `--strip-bad-attrs`, `--escape-unknown-entities`, `--fix-double-colon-tags`.
 - **Structural repairs: markup and nesting** (13): from `--fix-empty-body`,
   `--fix-missing-title`, and `--fix-id-colons` to the mis-nest, stray-close, and
-  unterminated-attribute family, the EPUB 2 downgrades, and
+  unterminated-attribute family, the EPUB 2 downgrades that preserve caption paragraphs and remove
+  unsupported EPUB 3 attributes, and
   `--strip-presentational-attrs`.
 - **Structural repairs: references and resources** (13): the prune, declare, and
   encode family, from `--prune-missing-resources` and `--encode-url-spaces` to

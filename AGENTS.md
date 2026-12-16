@@ -131,8 +131,8 @@ commit, with that release's patchnotes entry verbatim as the message
 `publish.yml`: the PyPI push and the Bindery Repair plugin zip attached to the
 GitHub release.
 
-The patchnotes entry pattern is `## vX.Y.Z (YYYY-MM-DD)`, then one `###` headline
-naming the change, then prose on what changed and why, ending with
+The patchnotes heading is `## vX.Y.Z (YYYY-MM-DD): Title`. The title names
+the change. Prose on what changed and why follows, ending with
 `Suite: N tests.` Older entries that predate the pattern are frozen with their tags.
 
 ## Docs layout (decided 2026-11-24)

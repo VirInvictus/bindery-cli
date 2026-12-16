@@ -2445,16 +2445,21 @@ def _norm_key(s: str) -> str:
     return re.sub(r"[^a-z0-9]+", " ", s.lower()).strip()
 
 
-def _own_names(book: Book) -> set[str]:
-    """Normalized title-ish strings that belong to the book itself: titles,
-    creator, publisher, and series metadata. A shell book has none."""
-    if book.opf is None:
-        return set()
+def _own_names(book: Book) -> tuple[set[str], set[str]]:
+    """Return normalized package names and short titles for head-title suffixes."""
     names: set[str] = set()
+    short_titles: set[str] = set()
+    if book.opf is None:
+        return names, short_titles
     for el in book.opf.iter():
         local = el.tag.split("}")[-1]
         if local in ("title", "creator", "publisher") and el.text:
             names.add(_norm_key(el.text))
+            if local == "title":
+                short, colon, subtitle = el.text.partition(":")
+                short_title = _norm_key(short)
+                if colon and subtitle.strip() and len(short_title) >= 6:
+                    short_titles.add(short_title)
         elif local == "meta":
             name = (el.get("name") or "").lower()
             prop = (el.get("property") or "").lower()
@@ -2462,7 +2467,7 @@ def _own_names(book: Book) -> set[str]:
                 names.add(_norm_key(el.get("content")))
             elif prop == "belongs-to-collection" and el.text:
                 names.add(_norm_key(el.text))
-    return names
+    return names, short_titles
 
 
 def _is_foreign(text: str, own: set[str]) -> bool:
@@ -2539,7 +2544,7 @@ def analyze_contamination(book: Book) -> dict:
     out: dict = {"foreign_titles": [], "ads": [], "reviews": []}
     if book.opf is None:
         return out
-    own = _own_names(book)
+    own, short_titles = _own_names(book)
     # spine first in reading order, then the archive's extras in namelist
     # order: the review-paste window ("first few docs") lands on real front
     # matter for a healthy book and on the archive head for a broken one
@@ -2577,6 +2582,11 @@ def analyze_contamination(book: Book) -> dict:
 
     for norm, n in head_counts.items():
         t0 = head_first_text[norm]
+        # Publisher templates use "Section, Short Title". Match the whole
+        # suffix so a different title containing those words still reports.
+        section, comma, suffix = t0.rpartition(",")
+        if comma and section.strip() and _norm_key(suffix) in short_titles:
+            continue
         marked = _marked_foreign_title(t0, own)
         repeated = (
             n >= CONTAM_TITLE_REPEAT

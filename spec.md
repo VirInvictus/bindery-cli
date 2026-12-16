@@ -286,18 +286,16 @@ part of the default pipeline:
   metadata, not content. On an EPUB 2 package the attribute is legal and
   the flag removes nothing; an unknown package version licenses nothing.
 - **`--strip-epub3-attrs`**: scrub the EPUB3-only attributes epubcheck rejects on an
-  EPUB2 package: `page-progression-direction`, `epub:type`, `aria-label`, `role`,
-  `aria-hidden` (a fixed, documented set; extend only with a named epubcheck
-  finding). `role` and `aria-hidden` carry EPUB 3 semantics that have no visual
-  default either way. `hidden` stays out on purpose: stripping it would REVEAL
-  content the author hid, a rendering change. Rendering is unchanged for
-  everything in the set, and lookalikes (`type`, `aria-labelledby`) survive. The
+  EPUB 2 package. The fixed set is `page-progression-direction`, `epub:type`,
+  `aria-label`, `role`, `aria-hidden`, `aria-labelledby`, and `aria-describedby`.
+  Extend it only with a named epubcheck finding. Keep `type`, other ARIA
+  attributes, and `hidden`, which preserves the author's hidden content. The
   edit is anchored to real start tags and never touches CDATA sections or
   comments, so prose that merely mentions `epub:type="chapter"` is preserved.
 - **`--downgrade-epub3-tags`**: downgrade EPUB3/HTML5 semantic elements to their EPUB2
-  equivalents (`figure`/`section`/`nav`/`header` to `div`, `figcaption` to `p`),
-  keeping existing classes and appending the semantic name (`class="figure"`) as
-  the styling hook. Names a stylesheet styles as an element selector are protected
+  equivalents (`figure`, `figcaption`, `section`, `nav`, and `header` to `div`).
+  The repair preserves caption paragraphs and other children, keeps existing
+  classes, and adds the semantic name (`class="figure"`) as the styling hook. Names a stylesheet styles as an element selector are protected
   book-wide (`css_protected_tags`/`style_block_tags` are parameterized over the tag
   set), so styled formatting can never be silently destroyed; a protected book keeps
   its RSC-005 findings, which is the correct outcome. Comments and CDATA are never
@@ -1251,7 +1249,10 @@ The loader retains non-spine content in archive order up to 64 MiB.
 - **Foreign titles.** A repeated head `<title>` or a volume or book marker
   with a title in front of it can identify a different work. The matcher
   compares against the package title, creator, publisher, and series, including
-  a form with the volume marker removed. The Calibre placeholder `Unknown`
+  a form with the volume marker removed. A publisher's head title of the
+  form `Section, Short Title` is treated as the book's own when the entire
+  suffix matches its title before the subtitle colon after normalization, and
+  the normalized short title is at least six characters. The placeholder `Unknown`
   and part labels beginning with a marker are skipped.
 - **Ad signatures.** Recognized fan-bundle download plugs are matched against
   visible body text. A signature that agrees with the package metadata is skipped.

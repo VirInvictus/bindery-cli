@@ -65,7 +65,8 @@ broken manifest can strand):
 - Another series' name where the book's own identity belongs, judged against the
   package's own metadata. It catches a head `<title>` template stamped on every
   doc, a volume marker with named words in front of it, and a repeated foreign
-  running header.
+  running header. Publisher head titles such as `Notes, Short Title` count
+  as the book's own when the suffix matches the book title before its subtitle.
 - Known fan-bundle ad signatures (jnovels, kokoro connect, zerobooks,
   light-novel download plugs).
 - Pasted review-site text in the first few content docs (helpful counts, "was

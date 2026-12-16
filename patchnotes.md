@@ -1,5 +1,17 @@
 # bindery-cli Patch Notes
 
+## v1.16.1 (2026-12-15): Fix EPUB 2 captions and contamination advisories
+
+Downgrade EPUB 2 figure captions to divs so the paragraphs inside them
+stay valid. The EPUB 2 attribute scrub also removes unsupported ARIA
+label and description references. EPUB 3 packages retain them.
+
+Recognize the book's short title in publisher headers such as
+`Notes, Beyond Belief`. Match the full suffix so other works that
+share words with the book title still appear in the advisory.
+
+Suite: 1371 tests.
+
 ## v1.16.0 (2026-12-13)
 
 ### Repair unambiguous spine references and verify the EPUB corpus
