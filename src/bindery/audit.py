@@ -85,6 +85,9 @@ import os
 import re
 import zipfile
 from collections import Counter
+from collections.abc import Callable, Iterator
+from dataclasses import dataclass
+from functools import partial
 from pathlib import Path
 from urllib.parse import unquote as _pct_decode
 from xml.etree import ElementTree as ET
@@ -1162,11 +1165,6 @@ def findings(r: dict) -> list[tuple[str, str]]:
     return out
 
 
-def scan_content(path: Path) -> dict:
-    """Convenience: load + analyze a single file (used by tests / ad-hoc runs)."""
-    return analyze_content(load_book(path))
-
-
 # ----------------------------------------------------------------------------
 # Analyzer: pagenumbers (print page numbers baked into body text)
 # ----------------------------------------------------------------------------
@@ -1847,10 +1845,6 @@ def analyze_shell(book: Book) -> dict:
         "genuine_missing": genuine,
         "genuine_frac": (genuine / total) if total else 0.0,
     }
-
-
-def scan_a11y(path: Path) -> dict:
-    return analyze_a11y(load_book(path))
 
 
 def _completeness_dir(r: dict) -> tuple[bool, str, list[str]]:
@@ -3033,56 +3027,6 @@ def _obfuscated_sections(hits) -> int:
 # Runner
 # ----------------------------------------------------------------------------
 
-ALL: tuple[str, ...] = (
-    "content",
-    "pagenumbers",
-    "emptytext",
-    "ocr",
-    "monolithic",
-    "completeness",
-    "cover",
-    "tocdrift",
-    "contamination",
-    "shell",
-    "imagescan",
-    "a11y",
-)
-
-
-def _dir_dispatch(
-    min_chars: int, thin_chars: int, max_doc_chars: int
-) -> dict[str, object]:
-    """The per-key verdict dispatch shared by run_directory and run_single.
-
-    Every ALL key must appear here exactly once. run_directory's old if/elif
-    chain fell through to the ocr analyzer on any key it did not name, which
-    silently reported ocr verdicts under the cover and tocdrift keys in
-    directory/single mode ever since v0.44.0 shipped those analyzers; the
-    map form makes a missed key a KeyError (loud) instead of a mislabeled
-    verdict (silent), and test_contamination pins the key set to ALL.
-    """
-
-    def _empty(b: Book):
-        return _empty_dir(analyze_emptytext(b), min_chars, thin_chars)
-
-    def _mono(b: Book):
-        return _monolithic_dir(analyze_monolithic(b), max_doc_chars)
-
-    return {
-        "content": lambda b: _content_dir(analyze_content(b)),
-        "pagenumbers": lambda b: _pagenum_dir(analyze_pagenumbers(b)),
-        "emptytext": _empty,
-        "ocr": lambda b: _ocr_dir(analyze_ocr(b)),
-        "monolithic": _mono,
-        "completeness": lambda b: _completeness_dir(analyze_completeness(b)),
-        "cover": lambda b: _cover_dir(analyze_cover(b)),
-        "tocdrift": lambda b: _tocdrift_dir(analyze_tocdrift(b)),
-        "contamination": lambda b: _contamination_dir(analyze_contamination(b)),
-        "shell": lambda b: _shell_dir(analyze_shell(b)),
-        "imagescan": lambda b: _imagescan_dir(analyze_imagescan(b)),
-        "a11y": lambda b: _a11y_dir(analyze_a11y(b)),
-    }
-
 
 def run_library(
     selected: list[str],
@@ -3141,23 +3085,8 @@ def run_library(
     finally:
         db.close()
 
-    nonlatin_hits: list[tuple] = []
-    latin_foreign: list[tuple] = []
-    signature_hits: list[tuple] = []
-    pagenum_found: list[tuple] = []
-    empty_hits: list[tuple] = []
-    partial_hits: list[tuple] = []
-    thin_hits: list[tuple] = []
-    ocr_found: list[tuple] = []
-    mono_hits: list[tuple] = []
-    imagescan_hits: list[tuple] = []
-    fxl_hits: list[tuple] = []
-    completeness_advisory: list[tuple] = []
-    shell_advisory: list[tuple] = []
-    cover_advisory: list[tuple] = []
-    tocdrift_advisory: list[tuple] = []
-    contamination_advisory: list[tuple] = []
-    a11y_advisory: list[tuple] = []
+    analyzers = _selected_analyzers(selected)
+    analyzer_hits: dict[str, list[_AuditHit]] = {key: [] for key, _ in analyzers}
     corrupt_hits: list[tuple] = []
     obfuscated_hits: list[tuple] = []
     spine_hits: list[tuple] = []
@@ -3208,150 +3137,40 @@ def run_library(
         else:
             _record_verdict(record, "spine", (False, "OK", []))
 
-        if "content" in selected:
-            r = analyze_content(book)
-            langs = declared.get(book_id, set())
-            decl = ",".join(sorted(langs)) if langs else "?"
-            expected = _expected_foreign(langs, tags)
-            hits = findings(r)
-            for category, detail in hits:
-                if category == "NON-LATIN SCRIPT":
-                    nonlatin_hits.append(
-                        (book_id, title, tag, expected, f"{detail}; declared={decl}")
+        langs = declared.get(book_id, set())
+        options = _AuditOptions(
+            min_chars,
+            thin_chars,
+            max_doc_chars,
+            _expected_foreign(langs, tags),
+        )
+        archive_owns_body = _archive_owns_body(corrupt_r)
+        for key, analyzer in analyzers:
+            if analyzer.skip_when_archive_owns and archive_owns_body:
+                continue
+            result = analyzer.analyze(book)
+            verdict = analyzer.format_verdict(result, options)
+            _record_verdict(record, key, verdict)
+            if verdict[1] != "OK":
+                analyzer_hits[key].append(
+                    _AuditHit(
+                        book_id,
+                        title,
+                        tag,
+                        result,
+                        verdict,
+                        options.expected_foreign,
+                        langs,
                     )
-                elif category == "LATIN-SCRIPT FOREIGN":
-                    latin_foreign.append(
-                        (book_id, title, tag, expected, f"{detail}; declared={decl}")
-                    )
-                else:
-                    signature_hits.append((book_id, title, tag, expected, detail))
-            _record_verdict(record, "content", _content_verdict(hits, expected))
-
-        if "pagenumbers" in selected:
-            r = analyze_pagenumbers(book)
-            if is_defective(r):
-                pagenum_found.append((book_id, title, tag, r))
-            _record_verdict(record, "pagenumbers", _pagenum_dir(r))
-
-        if "emptytext" in selected and not _archive_owns_body(corrupt_r):
-            r = analyze_emptytext(book)
-            verdict = classify(r, min_chars, thin_chars)
-            if verdict == "EMPTY":
-                empty_hits.append((book_id, title, tag, r))
-            elif verdict == "PARTIAL":
-                partial_hits.append((book_id, title, tag, r))
-            elif verdict == "THIN":
-                thin_hits.append((book_id, title, tag, r))
-            # skipped wholesale when the archive verdict owns the book's
-            # body-text story, so the record carries no emptytext key there
-            _record_verdict(record, "emptytext", _empty_dir(r, min_chars, thin_chars))
-
-        if "ocr" in selected:
-            r = analyze_ocr(book)
-            if is_ocr_damaged(r):
-                ocr_found.append((book_id, title, tag, r))
-            _record_verdict(record, "ocr", _ocr_dir(r))
-
-        if "monolithic" in selected:
-            r = analyze_monolithic(book)
-            if is_monolithic(r, max_doc_chars):
-                mono_hits.append((book_id, title, tag, r))
-            _record_verdict(record, "monolithic", _monolithic_dir(r, max_doc_chars))
-
-        if "imagescan" in selected:
-            r = analyze_imagescan(book)
-            problem, status, _lines = _imagescan_dir(r)
-            if problem:
-                if status == "FIXED-LAYOUT":
-                    # a legitimate format whose page images run small: a
-                    # quality signal with its own remedy, never the
-                    # page-scan banner (review of 3ebb2d7)
-                    fxl_hits.append((book_id, title, tag, r))
-                else:
-                    imagescan_hits.append((book_id, title, tag, r))
-            _record_verdict(record, "imagescan", (problem, status, _lines))
-
-        if "completeness" in selected and not _archive_owns_body(corrupt_r):
-            r = analyze_completeness(book)
-            _p, status, lines = _completeness_dir(r)
-            if status != "OK":
-                completeness_advisory.append((book_id, title, tag, r))
-            # advisory by contract: problem is always False, so the record
-            # status and the exit code are never moved by this analyzer
-            _record_verdict(record, "completeness", (False, status, lines))
-
-        if "shell" in selected:
-            r = analyze_shell(book)
-            _p, status, lines = _shell_dir(r)
-            if status != "OK":
-                shell_advisory.append((book_id, title, tag, r))
-            # advisory by contract: problem is always False
-            _record_verdict(record, "shell", (False, status, lines))
-
-        if "cover" in selected:
-            r = analyze_cover(book)
-            _p, status, lines = _cover_dir(r)
-            if status != "OK":
-                cover_advisory.append((book_id, title, tag, r))
-            # advisory by contract, like completeness
-            _record_verdict(record, "cover", (False, status, lines))
-
-        if "tocdrift" in selected:
-            r = analyze_tocdrift(book)
-            _p, status, lines = _tocdrift_dir(r)
-            if status != "OK":
-                tocdrift_advisory.append((book_id, title, tag, r))
-            _record_verdict(record, "tocdrift", (False, status, lines))
-
-        if "contamination" in selected:
-            r = analyze_contamination(book)
-            _p, status, lines = _contamination_dir(r)
-            if status != "OK":
-                contamination_advisory.append((book_id, title, tag, r))
-            # advisory by contract, like completeness: judge-and-import,
-            # never a failure
-            _record_verdict(record, "contamination", (False, status, lines))
-
-        if "a11y" in selected:
-            verdict = _a11y_dir(analyze_a11y(book))
-            _record_verdict(record, "a11y", verdict)
-            if verdict[2]:
-                a11y_advisory.append((book_id, title, tag, verdict[2]))
+                )
 
     print(f"Scanned {scanned} EPUBs in {library_root}\n")
     rc = 0
     multi = len(selected) > 1
-    for key in ALL:
-        if key not in selected:
-            continue
+    for key, analyzer in analyzers:
         if multi:
             print(f"{BOLD}== {key} =={RESET}")
-        if key == "content":
-            rc |= _content_sections(nonlatin_hits, latin_foreign, signature_hits)
-        elif key == "pagenumbers":
-            rc |= _pagenum_sections(pagenum_found)
-        elif key == "emptytext":
-            rc |= _empty_sections(empty_hits, partial_hits, thin_hits)
-        elif key == "monolithic":
-            rc |= _monolithic_sections(mono_hits)
-        elif key == "imagescan":
-            rc |= _imagescan_sections(imagescan_hits, fxl_hits)
-        elif key == "completeness":
-            rc |= _completeness_sections(completeness_advisory)
-        elif key == "shell":
-            rc |= _shell_sections(shell_advisory)
-        elif key == "cover":
-            rc |= _cover_sections(cover_advisory)
-        elif key == "tocdrift":
-            rc |= _tocdrift_sections(tocdrift_advisory)
-        elif key == "contamination":
-            rc |= _contamination_sections(contamination_advisory)
-        elif key == "a11y":
-            _a11y_sections(a11y_advisory)
-        elif key == "ocr":
-            rc |= _ocr_sections(ocr_found)
-        else:
-            raise AssertionError(f"Unwired audit analyzer: {key}")
+        rc |= analyzer.render_section(analyzer_hits[key])
         if multi:
             print()
 
@@ -3391,18 +3210,15 @@ def run_library(
             library_root,
             audit_tag,
             {
-                # expected-foreign content findings are informational (the
-                # book is DECLARED that way); only unexpected hits get tagged
-                "content": [h[0] for h in nonlatin_hits if not h[3]]
-                + [h[0] for h in latin_foreign if not h[3]]
-                + [h[0] for h in signature_hits],  # signatures are always defects
-                "pagenumbers": [h[0] for h in pagenum_found],
-                "emptytext": [
-                    h[0] for h in empty_hits + partial_hits
-                ],  # THIN is advisory and stays untagged
-                "ocr": [h[0] for h in ocr_found],
-                "monolithic": [h[0] for h in mono_hits],
-                "imagescan": [h[0] for h in imagescan_hits],
+                **{
+                    key: [
+                        hit.book_id
+                        for hit in hits
+                        if _taggable_verdict(*hit.verdict[:2])
+                        and hit.verdict[1] != "CORRUPT"
+                    ]
+                    for key, hits in analyzer_hits.items()
+                },
                 "archive": [h[0] for h in corrupt_hits],
                 "spine": [h[0] for h in spine_hits],
             },
@@ -3463,10 +3279,6 @@ def _content_verdict(
     return problem, "REVIEW" if problem else "ADVISORY", details
 
 
-def _content_dir(r: dict) -> tuple[bool, str, list[str]]:
-    return _content_verdict(findings(r))
-
-
 def _pagenum_dir(r: dict) -> tuple[bool, str, list[str]]:
     if not is_defective(r):
         return False, "OK", []
@@ -3507,6 +3319,175 @@ def _ocr_dir(r: dict) -> tuple[bool, str, list[str]]:
     return True, "REVIEW", lines
 
 
+_Verdict = tuple[bool, str, list[str]]
+_AuditRow = tuple[int, str, str, dict]
+
+
+@dataclass(frozen=True)
+class _AuditOptions:
+    min_chars: int
+    thin_chars: int
+    max_doc_chars: int
+    expected_foreign: bool = False
+
+
+@dataclass(frozen=True)
+class _AuditHit:
+    book_id: int
+    title: str
+    tag: str
+    result: dict
+    verdict: _Verdict
+    expected_foreign: bool
+    languages: set[str]
+
+    def row(self) -> _AuditRow:
+        return self.book_id, self.title, self.tag, self.result
+
+
+@dataclass(frozen=True)
+class AnalyzerSpec:
+    analyze: Callable[[Book], dict]
+    format_verdict: Callable[[dict, _AuditOptions], _Verdict]
+    render_section: Callable[[list[_AuditHit]], int]
+    skip_when_archive_owns: bool = False
+
+    def verdict(self, book: Book, options: _AuditOptions) -> _Verdict:
+        return self.format_verdict(self.analyze(book), options)
+
+
+def _render_content_hits(hits: list[_AuditHit]) -> int:
+    nonlatin, latin, signatures = [], [], []
+    for hit in hits:
+        declaration = ",".join(sorted(hit.languages)) or "?"
+        for category, detail in findings(hit.result):
+            row = (hit.book_id, hit.title, hit.tag, hit.expected_foreign)
+            if category == "NON-LATIN SCRIPT":
+                nonlatin.append((*row, f"{detail}; declared={declaration}"))
+            elif category == "LATIN-SCRIPT FOREIGN":
+                latin.append((*row, f"{detail}; declared={declaration}"))
+            else:
+                signatures.append((*row, detail))
+    return _content_sections(nonlatin, latin, signatures)
+
+
+def _render_empty_hits(hits: list[_AuditHit]) -> int:
+    buckets: dict[str, list[_AuditRow]] = {"EMPTY": [], "PARTIAL": [], "THIN": []}
+    for hit in hits:
+        if hit.verdict[1] in buckets:
+            buckets[hit.verdict[1]].append(hit.row())
+    return _empty_sections(buckets["EMPTY"], buckets["PARTIAL"], buckets["THIN"])
+
+
+def _render_imagescan_hits(hits: list[_AuditHit]) -> int:
+    page_scans, fixed_layout = [], []
+    for hit in hits:
+        problem, status, _ = hit.verdict
+        if problem:
+            (fixed_layout if status == "FIXED-LAYOUT" else page_scans).append(hit.row())
+    return _imagescan_sections(page_scans, fixed_layout)
+
+
+def _render_a11y_hits(hits: list[_AuditHit]) -> int:
+    _a11y_sections([(hit.book_id, hit.title, hit.tag, hit.verdict[2]) for hit in hits])
+    return 0
+
+
+def _standard_analyzer(
+    analyze: Callable[[Book], dict],
+    format_verdict: Callable[[dict], _Verdict],
+    render_section: Callable[[list[_AuditRow]], int],
+    *,
+    skip_when_archive_owns: bool = False,
+) -> AnalyzerSpec:
+    return AnalyzerSpec(
+        analyze,
+        lambda result, _: format_verdict(result),
+        lambda hits: render_section([hit.row() for hit in hits]),
+        skip_when_archive_owns=skip_when_archive_owns,
+    )
+
+
+_ANALYZERS: dict[str, AnalyzerSpec] = {
+    "content": AnalyzerSpec(
+        analyze_content,
+        lambda result, options: _content_verdict(
+            findings(result), options.expected_foreign
+        ),
+        _render_content_hits,
+    ),
+    "pagenumbers": _standard_analyzer(
+        analyze_pagenumbers, _pagenum_dir, _pagenum_sections
+    ),
+    "emptytext": AnalyzerSpec(
+        analyze_emptytext,
+        lambda result, options: _empty_dir(
+            result, options.min_chars, options.thin_chars
+        ),
+        _render_empty_hits,
+        skip_when_archive_owns=True,
+    ),
+    "ocr": _standard_analyzer(analyze_ocr, _ocr_dir, lambda rows: _ocr_sections(rows)),
+    "monolithic": AnalyzerSpec(
+        analyze_monolithic,
+        lambda result, options: _monolithic_dir(result, options.max_doc_chars),
+        lambda hits: _monolithic_sections([hit.row() for hit in hits]),
+    ),
+    "completeness": _standard_analyzer(
+        analyze_completeness,
+        _completeness_dir,
+        _completeness_sections,
+        skip_when_archive_owns=True,
+    ),
+    "cover": _standard_analyzer(analyze_cover, _cover_dir, _cover_sections),
+    "tocdrift": _standard_analyzer(analyze_tocdrift, _tocdrift_dir, _tocdrift_sections),
+    "contamination": _standard_analyzer(
+        analyze_contamination, _contamination_dir, _contamination_sections
+    ),
+    "shell": _standard_analyzer(analyze_shell, _shell_dir, _shell_sections),
+    "imagescan": AnalyzerSpec(
+        analyze_imagescan,
+        lambda result, _: _imagescan_dir(result),
+        _render_imagescan_hits,
+    ),
+    "a11y": AnalyzerSpec(
+        analyze_a11y, lambda result, _: _a11y_dir(result), _render_a11y_hits
+    ),
+}
+ALL: tuple[str, ...] = tuple(_ANALYZERS)
+
+
+def _selected_analyzers(selected: list[str]) -> list[tuple[str, AnalyzerSpec]]:
+    return [(key, analyzer) for key, analyzer in _ANALYZERS.items() if key in selected]
+
+
+def _dir_dispatch(
+    min_chars: int, thin_chars: int, max_doc_chars: int
+) -> dict[str, Callable[[Book], _Verdict]]:
+    """Return the single-book verdict functions with default language expectations."""
+    options = _AuditOptions(min_chars, thin_chars, max_doc_chars)
+    return {
+        key: partial(analyzer.verdict, options=options)
+        for key, analyzer in _ANALYZERS.items()
+    }
+
+
+def _book_verdicts(
+    book: Book,
+    analyzers: list[tuple[str, AnalyzerSpec]],
+    options: _AuditOptions,
+    corrupt: dict,
+) -> Iterator[tuple[str, bool, str, list[str]]]:
+    archive_owns_body = _archive_owns_body(corrupt)
+    for key, analyzer in analyzers:
+        if not (analyzer.skip_when_archive_owns and archive_owns_body):
+            yield key, *analyzer.verdict(book, options)
+
+
+def _taggable_verdict(problem: bool, status: str) -> bool:
+    return problem and status != "FIXED-LAYOUT"
+
+
 def run_directory(
     directory: Path,
     selected: list[str],
@@ -3532,7 +3513,8 @@ def run_directory(
 
     print(f"Auditing {len(epubs)} EPUB(s) in {directory}\n")
     multi = len(selected) > 1
-    dispatch = _dir_dispatch(min_chars, thin_chars, max_doc_chars)
+    analyzers = _selected_analyzers(selected)
+    options = _AuditOptions(min_chars, thin_chars, max_doc_chars)
     problems = 0
     errors = 0
     json_records: list[dict] = []
@@ -3551,18 +3533,9 @@ def run_directory(
             record["error"] = f"{type(e).__name__}: {e}"
             continue
 
-        verdicts = []
-        book_problems = False
         corrupt_r = analyze_corrupt(book)
-        for key in ALL:
-            if key not in selected:
-                continue
-            if key in ("emptytext", "completeness") and _archive_owns_body(corrupt_r):
-                continue  # the archive verdict owns this book's body-text story
-            problem, status, lines = dispatch[key](book)
-            if problem:
-                book_problems = True
-            verdicts.append((key, problem, status, lines))
+        verdicts = list(_book_verdicts(book, analyzers, options, corrupt_r))
+        book_problems = any(problem for _, problem, _, _ in verdicts)
 
         if corrupt_r["n"]:
             book_problems = True
@@ -3709,25 +3682,12 @@ def run_single(
     print(f"Auditing #{book_id} [{tag_display}] {title}\n  {path}\n")
     problems = 0
     multi = len(selected) > 1
-    dispatch = _dir_dispatch(min_chars, thin_chars, max_doc_chars)
-    verdicts = []
     corrupt_r = analyze_corrupt(book)
-    for key in ALL:
-        if key not in selected:
-            continue
-        if key in ("emptytext", "completeness") and _archive_owns_body(corrupt_r):
-            # Corruption or DRM owns the body-text story for this book;
-            # reporting EMPTY here would be the wrong disease.
-            continue
-        if key == "content" and expected:
-            problem, status, lines = _content_verdict(
-                findings(analyze_content(book)), expected
-            )
-        else:
-            problem, status, lines = dispatch[key](book)
-        if problem:
-            problems += 1
-        verdicts.append((key, problem, status, lines))
+    options = _AuditOptions(min_chars, thin_chars, max_doc_chars, expected)
+    verdicts = list(
+        _book_verdicts(book, _selected_analyzers(selected), options, corrupt_r)
+    )
+    problems = sum(problem for _, problem, _, _ in verdicts)
 
     problem, status, lines = _corrupt_verdict(corrupt_r)
     if problem:
@@ -3787,7 +3747,7 @@ def run_single(
             {
                 key: [book_id]
                 for key, problem, status, _lines in verdicts
-                if problem and status != "FIXED-LAYOUT"
+                if _taggable_verdict(problem, status)
             },
         )
     return rc

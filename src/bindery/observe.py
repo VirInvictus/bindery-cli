@@ -50,7 +50,6 @@ SCHEMA_V1 = "bindery-observe-v1"
 # canonical path. The sentinel counts (-1,-1,-1) mark a book the JVM could
 # not read. The sentinel keeps the book visible in the census artifact.
 # fast-sweep reports the count of missing rows separately.
-OBSERVE_SENTINEL = "-1,-1,-1"
 
 _OBSERVE_JAVA = (
     """\

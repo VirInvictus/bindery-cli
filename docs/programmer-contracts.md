@@ -173,6 +173,10 @@ The rules that bite. Each states the rule and the one reason behind it.
 
 ### Audit (audit.py)
 
+- `_ANALYZERS` supplies the audit choices, analyzer verdicts, and library
+  section order. Register a new analyzer there. The archive and spine
+  checks run for every selection.
+
 - Audit is read-only. The only write path is `--tag`, through
   `cquarry.write.WritableCalibreDB`, and it is lock-class (refused with exit 1 while
   Calibre runs). The scan loop reuses `tag` as its per-book display column, so the

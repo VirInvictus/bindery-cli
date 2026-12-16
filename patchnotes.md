@@ -1,5 +1,15 @@
 # bindery-cli Patch Notes
 
+## v1.18.1 (2026-12-15): Use one registry for audit analyzers
+
+The audit command uses one registry for its choices, verdicts, and report
+sections across library, directory, and single-book scans. Each mode keeps
+its archive and spine checks and its existing output and exit codes.
+
+Remove unused helpers from the audit, repair, and census code.
+
+Suite: 1377 tests.
+
 ## v1.18.0 (2026-12-15): Repair EPUB 2 blockquote and table markup
 
 `--wrap-blockquote-inline` wraps direct text and inline children of EPUB
