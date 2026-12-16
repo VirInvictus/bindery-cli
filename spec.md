@@ -1148,23 +1148,24 @@ with a stderr diagnostic on `repair`, `library`, `run phase1`, and `run phase3`.
 
 ### Native format installation (`--install-to-calibre`)
 
-With `--apply`, bindery-cli can also install the repaired EPUB as the book's format
-through cquarry's write module (`WritableCalibreDB`): the file is placed atomically (an in-place replace over the catalogued file when one exists, same path and `data.name`; a fresh placement under the repaired file's stem otherwise) and the `data` row follows through `set_format` (cquarry 1.17's sanctioned remove+add in one transaction), keeping the size truthful and queuing the book in `metadata_dirtied` so Calibre regenerates its sidecar .opf. No external `calibredb` call is involved. It falls back to atomic filesystem replacement if a valid Calibre ID cannot be extracted, and a database failure degrades to the in-place save with a warning rather than losing the repair.
+With `--apply`, `--install-to-calibre` uses cquarry's
+`WritableCalibreDB.replace_format_file()` to replace a verified catalogue EPUB
+and update its format row in one transaction. Its filename and mode are
+preserved, Calibre sees the new size, and the existing metadata and format
+rescan queues follow the write. The swap checks the original file's digest.
+A failed transaction leaves the original and its row in place. The CLI reports
+the apply error and retains the candidate in a temporary directory outside
+the library, with its path in the report. New-format registration uses
+`add_format()` after atomic file placement.
 
-The book id is resolved from `metadata.db` through one read-only path-to-id map per run. The no-catalog fallback guesses the id from the `(N)` directory fragment. A guessed
-id may drive a row update only when metadata.db corroborates it: the book row exists,
-the file lives in that book's own directory, and (when an EPUB is catalogued) carries
-its stored `data.name`. A catalog write further requires the repaired file to BE the
-catalogued EPUB (samefile): two spellings of one file (a symlinked book directory, a
-case-variant name on a case-insensitive volume) install normally, with placement
-through the catalogued path so a file-symlink alias cannot strand old bytes under
-the catalogued name, while a case-distinct stray gets the ordinary in-place repair
-and the row stands (issue #60; the resolver's index keys are lowercased, so
-name-shape equality alone is not identity). Anything else is a stray file inside a
-book directory; the repair is saved in place and the row is left untouched
-(updating the row from a stray would write the stray's size over the catalogued
-entry), and a stale `(N)` directory whose book no longer exists saves in place
-instead of crashing the sweep.
+The Calibre ID is resolved through one read-only path-to-ID map per run.
+Without a catalogue match, a directory name ending in `(N)` supplies a
+candidate ID. Catalogue writes require a matching book directory and, for an
+existing format, proof that the input and the catalogue path name the same file.
+The swap writes through the catalogue path, including when the input is a
+symlink alias. A loose EPUB, distinct case-variant stray, or file whose
+catalogue entry cannot be verified receives the ordinary in-place repair
+without updating its format row.
 
 ### The metadata.db doors
 

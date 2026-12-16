@@ -373,27 +373,41 @@ class TestInstallFormat(unittest.TestCase):
 
     def test_resolver_id_wins_and_row_follows(self):
         # the DB says book 1 even though the directory screams (9)
+        self.epub.chmod(0o640)
         install_format(self.epub, self.new, CalibreIdResolver(self.root))
         self.assertEqual(self.epub.read_bytes(), b"REPAIRED")
+        self.assertEqual(stat.S_IMODE(self.epub.stat().st_mode), 0o640)
         # same data.name, truthful size, still exactly one EPUB row
         self.assertEqual(self._rows(), [("EPUB", "Title - Author", len(b"REPAIRED"))])
         self.assertEqual(self._dirtied(), [1])
 
-    def test_replace_survives_a_database_error(self):
-        # A database failure must never lose the repair: the file is saved in
-        # place and the warning says the row is stale. set_format (cquarry
-        # 1.17's sanctioned remove+add) fails and rolls its own transaction
-        # back, so the old row survives untouched.
-        import contextlib
-        import io
+    def test_commit_failure_restores_the_catalogued_file_and_leaves_candidate(self):
+        from cquarry.write import WritableCalibreDB
 
-        with mock.patch("cquarry.write.WritableCalibreDB.set_format") as m:
-            m.side_effect = sqlite3.OperationalError("database is locked")
-            with contextlib.redirect_stderr(io.StringIO()):
-                install_format(self.epub, self.new, CalibreIdResolver(self.root))
-        self.assertEqual(self.epub.read_bytes(), b"REPAIRED")
-        # set_format rolled back: the old row survives untouched
+        at_commit = []
+
+        def deny_commit(action, operation, *_):
+            if action == sqlite3.SQLITE_TRANSACTION and operation == "COMMIT":
+                at_commit.append(self.epub.read_bytes())
+                return sqlite3.SQLITE_DENY
+            return sqlite3.SQLITE_OK
+
+        class CommitFailingDB(WritableCalibreDB):
+            def __enter__(self):
+                self.conn.set_authorizer(deny_commit)
+                return super().__enter__()
+
+        with (
+            mock.patch("cquarry.write.WritableCalibreDB", CommitFailingDB),
+            self.assertRaises(OSError),
+        ):
+            install_format(self.epub, self.new, CalibreIdResolver(self.root))
+        self.assertEqual(at_commit, [b"REPAIRED"])
+        self.assertEqual(self.epub.read_bytes(), b"EPUB")
+        self.assertEqual(self.new.read_bytes(), b"REPAIRED")
         self.assertEqual(self._rows(), [("EPUB", "Title - Author", 10)])
+        self.assertEqual(self._dirtied(), [])
+        self.assertEqual(list(self.epub.parent.glob(".cquarry-format-*")), [])
 
     def test_guess_fallback_uses_calibre_dbpath(self):
         # No resolver: the legacy (id) guess plus CALIBRE_DBPATH (the old

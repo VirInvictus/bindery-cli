@@ -277,10 +277,10 @@ bindery library ~/MyLibrary --id 5071,5072 --sweep --only all --apply --all --in
   files. The first `.bak` is never deleted.
 - `--install-to-calibre` registers the repaired EPUB as the book's format in
   `metadata.db` instead of only replacing the file, so Calibre's stored size stays
-  truthful. The book id is resolved from the catalog; a file the catalog does not
-  know, or a file that only shares the catalogued EPUB's name (a case-variant stray),
-  is saved in place and the catalog is left alone. This is refused with exit 1
-  while Calibre is running.
+  truthful. A verified catalogue file and its format row change together. If the
+  transaction fails, the sweep reports an error and gives the location of the
+  repaired copy. A loose EPUB or case-variant stray is saved in place without
+  updating the catalogue. Close Calibre before using this option.
 - `--json FILE` writes a machine-readable report of the whole run, and
   `--manual-list FILE` writes the paths of every book that was not auto-repaired, one
   per line, ready for manual follow-up.

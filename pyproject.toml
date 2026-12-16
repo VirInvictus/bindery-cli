@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "bindery-cli"
-version = "1.16.1"
+version = "1.17.0"
 description = "Audit EPUB body text and repair broken EPUBs with deterministic, validator-gated fixes and atomic in-place replacement in a Calibre library."
 readme = "README.md"
 classifiers = [
@@ -34,7 +34,7 @@ authors = [
 dependencies = [
   "tqdm",
   "vir-tui>=2.6.0; python_version >= '3.14'",
-  "cquarry>=1.31.0; python_version >= '3.14'",
+  "cquarry>=2.1.5; python_version >= '3.14'",
 ]
 
 [project.optional-dependencies]

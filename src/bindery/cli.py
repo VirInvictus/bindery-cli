@@ -62,6 +62,7 @@ from .epub import (
 )
 from .library import (
     CalibreIdResolver,
+    FormatInstallError,
     atomic_replace,
     install_format,
     iter_epubs,
@@ -1054,6 +1055,19 @@ def run_library(args, *, phase1: bool = False) -> int:
                     else:
                         atomic_replace(epub, work / "repaired.epub")
                 except OSError as e:
+                    failure = str(e)
+                    if isinstance(e, FormatInstallError):
+                        try:
+                            retained = Path(tempfile.mkdtemp(prefix="bindery-repair-"))
+                            candidate = (work / "repaired.epub").replace(
+                                retained / epub.name
+                            )
+                        except OSError as save_error:
+                            failure += (
+                                f". Could not retain repaired EPUB ({save_error})"
+                            )
+                        else:
+                            failure += f". Repaired EPUB kept at {candidate}"
                     # A full disk or a permission error partway through a
                     # multi-hour run must not abort it raw with no summary,
                     # no JSON, and no record of what was already applied.
@@ -1072,14 +1086,14 @@ def run_library(args, *, phase1: bool = False) -> int:
                             "error",
                             o.before,
                             o.after,
-                            f"apply failed: {e}",
+                            f"apply failed: {failure}",
                             fixes=o.fixes,
                             ncx_uid_synced=o.ncx_uid_synced,
                             watermark_refusals=o.watermark_refusals,
                         )
                     )
                     tqdm.write(
-                        f"  ERROR   {rel}\n            apply failed: {e}; not applied"
+                        f"  ERROR   {rel}\n            apply failed: {failure}; not applied"
                     )
                     continue
                 applied += 1
