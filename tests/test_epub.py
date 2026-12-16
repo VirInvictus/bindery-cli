@@ -5069,6 +5069,15 @@ class TestEncodeDelimRefs(unittest.TestCase):
     resolve as written, and the encoded spelling must match an archive
     entry; entry names stay raw."""
 
+    def test_css_comments_do_not_contain_live_references(self):
+        text = '/* @import "a[b].css"; url(a#b.png) */\n@import "a[b].css"; x{src:url(a#b.png)}'
+        present = {"Styles/a[b].css", "Styles/a#b.png"}
+        bracketed, brackets = encode_bracket_refs_css(text, "Styles", present)
+        fixed, delimiters = encode_delim_refs_css(bracketed, "Styles", present)
+        self.assertEqual((brackets, delimiters), (1, 1))
+        self.assertEqual(fixed.splitlines()[0], text.splitlines()[0])
+        self.assertIn('@import "a%5Bb%5D.css"; x{src:url(a%23b.png)}', fixed)
+
     def test_defeated_delim_encodes(self):
         # the issue's shape: the raw # splits the reference into a missing
         # path plus a fragment; the encoded spelling finds the entry

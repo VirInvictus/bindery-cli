@@ -733,6 +733,9 @@ EPUB 2 declaration).
   never renamed, unresolvable and external references stay as written, and
   the walk covers content documents, standalone SVG, the OPF, the NCX,
   stylesheet `url()` tokens, and bare-string CSS `import` references.
+  The reference encoders operate on real quoted markup attributes and
+  stylesheet URL or import tokens. They preserve XML comments, CDATA, CSS
+  comments, and attribute-like text inside another attribute's value.
 - **`--encode-ref-delims`**: percent-encode a literal `#` or `?` inside a
   filename reference whose raw delimiter defeats the reference's own
   resolution (in `href="Book_#01.htm"` the reference parses as file
