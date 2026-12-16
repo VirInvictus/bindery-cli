@@ -100,6 +100,23 @@ class ForeignTitleTests(unittest.TestCase):
         self.assertEqual(titles.get("Full Metal Panic! Volume 5"), 4)
         self.assertEqual(audit._contamination_dir(r)[1], "ADVISORY")
 
+    def test_publisher_head_title_recognizes_the_short_book_title(self):
+        own = "Continued, Beyond Belief"
+        foreign = "Notes, Beyond Belief and Other Stories"
+        files = {
+            f"s{i}.xhtml": _doc(title)
+            for i, title in enumerate([own] * 4 + [foreign] * 4)
+        }
+        opf = _opf(
+            [(f"s{i}", path) for i, path in enumerate(files)],
+            "Beyond Belief: The Science of Change",
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            result = analyze_contamination(load_book(_epub(tmp, opf, files)))
+        self.assertEqual(
+            [item["title"] for item in result["foreign_titles"]], [foreign]
+        )
+
     def test_singleton_marker_head_title_is_foreign(self):
         # the ad-page shape: one doc whose head title names a third series
         files = {

@@ -149,7 +149,7 @@ class TestPatchnotesEntryShape(unittest.TestCase):
     entry that can still change is pinned.
     """
 
-    HEADING = re.compile(r"^## (v\d+\.\d+\.\d+) \((\d{4}-\d{2}-\d{2})\)$")
+    HEADING = re.compile(r"^## (v\d+\.\d+\.\d+) \((\d{4}-\d{2}-\d{2})\): (\S.*)$")
 
     def _newest_entry(self):
         lines = (
@@ -163,17 +163,14 @@ class TestPatchnotesEntryShape(unittest.TestCase):
         )
         return lines[start], lines[start + 1 : end]
 
-    def test_heading_is_dated_and_carries_the_version(self):
+    def test_heading_carries_the_version_date_and_title(self):
         heading, _ = self._newest_entry()
         m = self.HEADING.match(heading)
-        self.assertIsNotNone(m, f"{heading!r} is not `## vX.Y.Z (YYYY-MM-DD)`")
+        self.assertIsNotNone(
+            m, f"{heading!r} does not carry a version, date, and title"
+        )
         self.assertEqual(m.group(1), "v" + CODE_VERSION)
         datetime.date.fromisoformat(m.group(2))  # raises on an impossible date
-
-    def test_entry_has_exactly_one_headline(self):
-        _, body = self._newest_entry()
-        headlines = [line for line in body if line.startswith("### ")]
-        self.assertEqual(len(headlines), 1, f"found {len(headlines)} `###` headlines")
 
     def test_entry_closes_with_the_suite_count(self):
         _, body = self._newest_entry()
@@ -181,5 +178,5 @@ class TestPatchnotesEntryShape(unittest.TestCase):
         self.assertRegex(last, r"^Suite: \d+ tests\.$")
 
     def test_entry_has_no_em_dash(self):
-        _, body = self._newest_entry()
-        self.assertNotIn("\u2014", "\n".join(body))
+        heading, body = self._newest_entry()
+        self.assertNotIn("\u2014", "\n".join([heading, *body]))

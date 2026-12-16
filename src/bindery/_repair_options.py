@@ -211,10 +211,9 @@ _REPAIR_SPECS: dict[str, list[RepairSpec]] = {
             "strip_epub3_attrs",
             "scrub EPUB3-only attributes an EPUB2 package rejects (fixed set)",
             "Scrub the EPUB 3-only attributes epubcheck rejects on an EPUB 2 package: "
-            "`page-progression-direction`, `epub:type`, `aria-label`, `role`, and "
-            "`aria-hidden`. It is a fixed, documented set, and rendering is "
-            "unchanged. Lookalikes such as `type` and `aria-labelledby` survive, and "
-            "so does `hidden`, since stripping it would reveal hidden content."
+            "`page-progression-direction`, `epub:type`, `aria-label`, `role`, "
+            "`aria-hidden`, `aria-labelledby`, and `aria-describedby`. "
+            "Keep `type`, other ARIA attributes, and `hidden`."
             "\n\n"
             "The edit is anchored to real start tags, so prose that merely mentions "
             '`epub:type="chapter"` is preserved. The flag is gated on the package '
@@ -224,10 +223,11 @@ _REPAIR_SPECS: dict[str, list[RepairSpec]] = {
         ),
         RepairSpec(
             "downgrade_epub3_tags",
-            "figure/section/nav/header to div, figcaption to p; semantic name kept as class",
+            "convert EPUB 3 elements to divs and keep their names as classes",
             "Downgrade EPUB 3 and HTML5 semantic elements to their EPUB 2 "
-            "equivalents: `figure`, `section`, `nav`, and `header` become `div`, and "
-            "`figcaption` becomes `p`. Existing classes are kept and the semantic "
+            "equivalents. `figure`, `figcaption`, `section`, `nav`, and `header` "
+            "become `div`. Caption paragraphs and other children stay intact. "
+            "Existing classes are kept and the semantic "
             'name is appended as the styling hook (`class="figure"`).'
             "\n\n"
             "A tag name that a stylesheet styles as an element selector is protected "

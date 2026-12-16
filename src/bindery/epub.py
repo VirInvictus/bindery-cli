@@ -1207,7 +1207,8 @@ def fix_manifest_item_properties(
 # packages with DPUB-ARIA doc-* roles and aria-hidden="true" only — no
 # visual default either way, the same inert class as aria-label.
 _EPUB3_ATTR_RE = re.compile(
-    r"\s+(?:page-progression-direction|epub:type|aria-label|role|aria-hidden)"
+    r"\s+(?:page-progression-direction|epub:type|aria-label|role|aria-hidden|"
+    r"aria-labelledby|aria-describedby)"
     r'=(?:"[^"]*"|\'[^\']*\')'
 )
 
@@ -1791,7 +1792,8 @@ def fix_manifest_media_types(
 def strip_epub3_attributes(text: str) -> tuple[str, int]:
     """Scrub the EPUB3-only attributes older conversions sprinkle onto EPUB2
     documents: ``page-progression-direction``, ``epub:type``,
-    ``aria-label``, ``role`` and ``aria-hidden`` — epubcheck answers RSC-005
+    ``aria-label``, ``role``, ``aria-hidden``, ``aria-labelledby``, and
+    ``aria-describedby``. epubcheck answers RSC-005
     for each on an EPUB2 package (the 2026-09-02 verdict: scrub, not
     tolerate; the set extension and its census are issue #11). Rendering is
     unchanged; none of them carries visible content. The set is fixed and
@@ -1828,9 +1830,8 @@ def package_version(opf_text: str | None) -> int | None:
 
 
 # The EPUB3/HTML5 semantic elements an EPUB2 (XHTML 1.1) document cannot
-# carry, and the element each downgrades to. figcaption becomes a paragraph
-# (its content is phrasing text); figure, section, nav and header become
-# divs. nav joined on a named finding (RSC-005 "element nav not allowed
+# carry. Each becomes a div, which also allows a figcaption to retain
+# block children such as paragraphs. nav joined on a named finding (RSC-005 "element nav not allowed
 # anywhere", the EPUB3-on-EPUB2 conversion class: 2026-11-23, the Morimoto
 # cookbook's toc/landmarks/page-list navs) and follows the same rules as
 # section: the children are block-level and stay untouched, the semantic
@@ -1843,7 +1844,7 @@ def package_version(opf_text: str | None) -> int | None:
 # converge, not trade one named class for another.
 EPUB3_DOWNGRADE_TAGS = {
     "figure": "div",
-    "figcaption": "p",
+    "figcaption": "div",
     "section": "div",
     "nav": "div",
     "header": "div",
@@ -1876,7 +1877,7 @@ def downgrade_epub3_tags(
     """Downgrade EPUB3/HTML5 semantic elements to their EPUB2 equivalents.
 
     `<figure>` becomes a `<div class="figure ...">`, `<figcaption>` a
-    `<p class="figcaption ...">`, `<section>` a `<div class="section ...">`,
+    `<div class="figcaption ...">`, `<section>` a `<div class="section ...">`,
     `<nav>` a `<div class="nav ...">`; existing classes are kept so
     class-selector stylesheets keep working, and the semantic name is
     appended as the styling hook. Names in
@@ -5341,9 +5342,8 @@ def repair_epub(
     the validator still decides whether to accept the candidate.
     With `strip_epub3_attrs`, scrub the EPUB3-only attributes epubcheck rejects on an
     EPUB2 package (page-progression-direction, epub:type, aria-label, role,
-    aria-hidden; fixed set — issue #11 extended it with the last two, the
-    dominant EPUB3-semantics-on-legacy-package family; `hidden` stays
-    unstripped on purpose because removing it would reveal hidden content).
+    aria-hidden, aria-labelledby, aria-describedby). Keep `hidden` so
+    hidden content stays hidden.
     With `downgrade_epub3`, downgrade EPUB3/HTML5 semantic elements (figure, figcaption,
     section) to their EPUB2 equivalents with the semantic name kept as a class; names a
     stylesheet styles as an element selector are protected for the whole book.

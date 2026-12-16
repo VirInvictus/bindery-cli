@@ -538,14 +538,16 @@ class TestStripEpub3Attrs(unittest.TestCase):
         self.assertEqual((out, n), ("<body>x</body>", 1))
 
     def test_reader_legitimate_attributes_survive(self):
-        # The fixed set must never sweep up lookalikes: bare `type`, the
-        # wider aria family (aria-labelledby is not in the set; aria-hidden
-        # JOINED it in issue #11 after the census found it rejected on EPUB2
-        # packages), and a spine's own (EPUB3-valid) direction attr name
-        # only matched in full.
-        text = '<input type="text"><section aria-labelledby="t">x</section>'
+        text = (
+            '<input type="text"><section aria-live="polite" hidden="hidden">x</section>'
+        )
         out, n = strip_epub3_attributes(text)
         self.assertEqual((out, n), (text, 0))
+
+    def test_aria_label_and_description_references_are_stripped(self):
+        text = """<div aria-labelledby="h1 h2" aria-describedby='hint' id="chapter">x</div>"""
+        out, n = strip_epub3_attributes(text)
+        self.assertEqual((out, n), ('<div id="chapter">x</div>', 2))
 
     def test_aria_hidden_and_role_now_stripped(self):
         # issue #11: the dominant EPUB3-semantics-on-legacy-package family
@@ -742,7 +744,7 @@ class TestVersionGateKeepsFlagsIntact(unittest.TestCase):
     EPUB3_CONTENT = (
         '<?xml version="1.0"?>'
         '<html xmlns="http://www.w3.org/1999/xhtml">'
-        '<body epub:type="chapter" aria-label="c">'
+        '<body epub:type="chapter" aria-label="c" aria-labelledby="h" aria-describedby="d">'
         "<figure><figcaption>cap</figcaption></figure><p>x</p></body></html>"
     )
 
@@ -779,6 +781,8 @@ class TestVersionGateKeepsFlagsIntact(unittest.TestCase):
                 c_out = z.read("OEBPS/c1.xhtml").decode()
         self.assertIn('epub:type="chapter"', c_out)
         self.assertIn("<figure>", c_out)
+        self.assertIn('aria-labelledby="h"', c_out)
+        self.assertIn('aria-describedby="d"', c_out)
 
 
 class TestDowngradeEpub3Tags(unittest.TestCase):
@@ -792,9 +796,9 @@ class TestDowngradeEpub3Tags(unittest.TestCase):
         self.assertEqual(n, 4)
         self.assertEqual(out, '<div class="figure">x</div><div class="section">y</div>')
 
-    def test_figcaption_becomes_a_paragraph(self):
-        out, n = downgrade_epub3_tags("<figcaption>cap</figcaption>")
-        self.assertEqual((out, n), ('<p class="figcaption">cap</p>', 2))
+    def test_figcaption_preserves_an_inner_paragraph(self):
+        out, n = downgrade_epub3_tags("<figcaption><p>cap</p></figcaption>")
+        self.assertEqual((out, n), ('<div class="figcaption"><p>cap</p></div>', 2))
 
     def test_existing_classes_are_kept_and_extended(self):
         text = '<figure class="photo wide" id="f1">x</figure>'
