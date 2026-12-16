@@ -19,7 +19,7 @@ it does not attempt to fix arbitrary schema (RSC-005) violations, which are usua
 harmless to readers and not safely mechanizable.
 
 The deliberate exceptions to "semantics-preserving" come in opt-in groups. The
-fifty-four **structural repairs** (`--fix-opf-scheme`, `--fix-empty-body`, `--fix-missing-title`,
+fifty-six **structural repairs** (`--fix-opf-scheme`, `--fix-empty-body`, `--fix-missing-title`,
 `--fix-id-colons`, `--fix-page-map`, `--strip-epub3-attrs`, `--downgrade-epub3-tags`, `--wrap-blockquote-inline`,
 `--relocate-table-filepos`,
 `--unwrap-block-in-inline`, `--strip-invalid-value`, `--unwrap-illegal-tags`,
@@ -36,6 +36,7 @@ fifty-four **structural repairs** (`--fix-opf-scheme`, `--fix-empty-body`, `--fi
 `--normalize-zip-compression`, `--transcode-xml-utf8`, `--fix-svg-xlink`, `--prune-stale-scripted`,
 `--strip-presentational-attrs`, `--encode-ref-brackets`, `--encode-ref-delims`,
 `--prune-missing-css-imports`, `--rename-case-collisions`,
+`--repoint-missing-paths`, `--repoint-moved-fragments`,
 `--strip-dead-font-faces`, `--prune-dead-spine`, `--recover-auxiliary-spine`,
 `--prune-orphaned-spine`) alter markup structure or fabricate
 minimal content; the four **lossy modes** (`--strip-pagination`,
@@ -225,8 +226,11 @@ part of the default pipeline:
   locally), and the wrapping `p` is the block element XHTML 1.1's body content model
   demands; bare character data never satisfies it. Adds visible content, hence
   opt-in like `--add-img-alt`.
-- **`--fix-missing-title`**: inject `<title>Unknown</title>` when the head has no usable
-  title. A comment inside the head leaves a real title intact. A self-closing
+- **`--fix-missing-title`** fills an absent or empty title with the first
+  available source in this order. Use the document's TOC label (EPUB 3
+  navigation takes precedence over NCX), its first nonempty heading, the
+  first nonempty package `dc:title`, then `Unknown`. Whitespace is collapsed
+  and the text is XML-escaped. A comment inside the head leaves a real title intact. A self-closing
   `<head/>` is expanded to contain the title. When the document has a `<head>`,
   the fill is scoped to it; a document
   with no `<head>` keeps the document-wide fill but skips every closed SVG span,
@@ -721,6 +725,19 @@ EPUB 2 declaration).
   after the strip (`bgcolor` stops coloring, `align` stops centering). The
   edit is anchored to real start tags, attribute-counted, and never touches
   CDATA or comments.
+- **`--repoint-missing-paths`** recovers unresolved local document, image,
+  stylesheet, and direct audio or video references in content, and document
+  references in NCX. It requires one exact archive basename or, when there
+  are no exact matches, one case-insensitive basename. It checks the target
+  type and verifies a fragment in the recovered document before preserving
+  it. Working links, external links, ambiguous matches, and documents with
+  a base override are left alone. Recovery runs before resource and NCX
+  target pruning.
+- **`--repoint-moved-fragments`** changes a content hyperlink whose
+  document exists but lacks its fragment. The exact ID must occur once and
+  belong to readable XHTML. A current resolvable ID, an ambiguous ID, or a
+  base override keeps the original link. Recovery runs before broken-anchor
+  stripping and preserves the referenced ID.
 - **`--encode-ref-brackets`**: percent-encode raw `[`/`]` in the PATH
   portion of internal `src`/`href`/`poster`/`data` references whose archive
   target exists with the raw brackets (RSC-020 'Illegal character in path

@@ -335,6 +335,24 @@ def _fixtures() -> dict:
             },
             "epub3_tags_downgraded",
         ),
+        "--repoint-missing-paths": (
+            {
+                "OEBPS/content.opf": _opf([c1], [r1]),
+                "OEBPS/c1.xhtml": _doc('<img src="../Images/pic.png" alt="test"/>'),
+                "OEBPS/pic.png": PNG_BYTES,
+            },
+            "missing_paths_repointed",
+        ),
+        "--repoint-moved-fragments": (
+            {
+                "OEBPS/content.opf": _opf(
+                    [c1, _item("c2", "c2.xhtml")], [r1, _ref("c2")]
+                ),
+                "OEBPS/c1.xhtml": _doc('<a href="#note1">Note</a>'),
+                "OEBPS/c2.xhtml": _doc('<p id="note1">Found</p>'),
+            },
+            "moved_fragments_repointed",
+        ),
         "--prune-missing-resources": (
             {
                 "OEBPS/content.opf": _opf([c1, _item("orphan", "absent2.xhtml")], [r1]),

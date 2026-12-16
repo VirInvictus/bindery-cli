@@ -179,10 +179,11 @@ It adds visible content the author never wrote, which is why it is opt-in.
 
 ### `--fix-missing-title`
 
-inject &lt;title&gt;Unknown&lt;/title&gt; when the head has none.
+fill a missing document title from the book.
 
-Inject a `<title>Unknown</title>` fallback when the head has no usable title:
-an empty `<title/>` is filled in, and an absent tag is added to the head.
+Fill an empty or missing title from the document's table of contents label, its
+first nonempty heading, or the package title, in that order. Use `Unknown` when
+none is available. Existing titles are kept.
 
 The fill is scoped to the `<head>` when the document has one; a document with
 no `<head>` keeps the document-wide fill but skips every closed SVG span, so an
@@ -343,6 +344,26 @@ Only the malformed-terminator token class is rewritten. Invalid CSS stays
 unfixed, and stylesheet files are not touched.
 
 ## Structural repairs: references and resources
+
+### `--repoint-missing-paths`
+
+restore broken local links to a unique matching filename.
+
+Recover missing local document, image, stylesheet, and direct audio or video
+references from content, plus document targets in an NCX. The archive must
+contain one exact basename match, or one case-insensitive match when there is
+no exact match. The target must fit the reference type. A document fragment
+must exist in the candidate. Ambiguous matches and already-working links stay
+in place.
+
+### `--repoint-moved-fragments`
+
+restore broken fragment links when the ID survives in one document.
+
+If a content link names a readable document but its fragment is missing there,
+point it to the one surviving XHTML document with that exact ID. Existing
+targets and duplicate IDs stay in place. The recovery runs before broken
+anchors are stripped.
 
 ### `--prune-missing-css-imports`
 

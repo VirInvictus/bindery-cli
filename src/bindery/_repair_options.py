@@ -141,10 +141,10 @@ _REPAIR_SPECS: dict[str, list[RepairSpec]] = {
         ),
         RepairSpec(
             "fix_missing_title",
-            "inject <title>Unknown</title> when the head has none",
-            "Inject a `<title>Unknown</title>` fallback when the head has no usable "
-            "title: an empty `<title/>` is filled in, and an absent tag is added to "
-            "the head."
+            "fill a missing document title from the book",
+            "Fill an empty or missing title from the document's table of contents "
+            "label, its first nonempty heading, or the package title, in that order. "
+            "Use `Unknown` when none is available. Existing titles are kept."
             "\n\n"
             "The fill is scoped to the `<head>` when the document has one; a document "
             "with no `<head>` keeps the document-wide fill but skips every closed SVG "
@@ -315,6 +315,26 @@ _REPAIR_SPECS: dict[str, list[RepairSpec]] = {
         ),
     ],
     "structural repairs: references and resources": [
+        RepairSpec(
+            "repoint_missing_paths",
+            "restore broken local links to a unique matching filename",
+            "Recover missing local document, image, stylesheet, and direct audio "
+            "or video references from content, plus document targets in an NCX. "
+            "The archive must contain one exact basename match, or one "
+            "case-insensitive match when there is no exact match. The target must "
+            "fit the reference type. A document fragment must exist in the "
+            "candidate. Ambiguous matches and already-working links stay in place.",
+            counters=("missing_paths_repointed",),
+        ),
+        RepairSpec(
+            "repoint_moved_fragments",
+            "restore broken fragment links when the ID survives in one document",
+            "If a content link names a readable document but its fragment is "
+            "missing there, point it to the one surviving XHTML document with "
+            "that exact ID. Existing targets and duplicate IDs stay in place. "
+            "The recovery runs before broken anchors are stripped.",
+            counters=("moved_fragments_repointed",),
+        ),
         RepairSpec(
             "prune_missing_css_imports",
             "remove unresolved local stylesheet imports",

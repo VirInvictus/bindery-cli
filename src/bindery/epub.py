@@ -384,6 +384,8 @@ class RepairFlags:
     prune_missing: bool = False
     declare_missing: bool = False
     strip_anchors: bool = False
+    repoint_missing_paths: bool = False
+    repoint_moved_fragments: bool = False
     prune_ncx_targets: bool = False
     url_spaces: bool = False
     fix_container: bool = False
@@ -3734,30 +3736,313 @@ def _spine_package(text: str, directory: str) -> _SpinePackage | None:
     return _SpinePackage(ids, paths, items, refs, manifest_end, spine_end, ref_spans)
 
 
-def _read_static_xhtml(zin: EpubArchive, raw: str | None) -> ET.Element | None:
-    if raw is None:
-        return None
-    try:
-        text = zin.read_text(raw)
-        if re.search(
-            r"<!ENTITY\b|<!DOCTYPE[^>\[]*\[", _mask_protected(text), re.IGNORECASE
-        ):
-            return None
-        root = ET.fromstring(text)
-    except (
-        ET.ParseError,
-        ValueError,
-        UnicodeDecodeError,
-        RuntimeError,
-        zipfile.BadZipFile,
+_NCX_XML = "{http://www.daisy.org/z3986/2005/ncx/}"
+
+
+def _parse_static_xml(text: str) -> ET.Element | None:
+    if re.search(
+        r"<!ENTITY\b|<!DOCTYPE[^>\[]*\[", _mask_protected(text), re.IGNORECASE
     ):
         return None
-    if root.tag != _XHTML_XML + "html" or any(
+    try:
+        root = ET.fromstring(text)
+    except (ET.ParseError, ValueError):
+        return None
+    if any(
         node.tag == _XHTML_XML + "base" or _XML_BASE in node.attrib
         for node in root.iter()
     ):
         return None
     return root
+
+
+def _read_static_xml(zin: EpubArchive, raw: str | None) -> ET.Element | None:
+    if raw is None:
+        return None
+    try:
+        return _parse_static_xml(zin.read_text(raw))
+    except (UnicodeDecodeError, RuntimeError, zipfile.BadZipFile):
+        return None
+
+
+def _read_static_xhtml(zin: EpubArchive, raw: str | None) -> ET.Element | None:
+    root = _read_static_xml(zin, raw)
+    return root if root is not None and root.tag == _XHTML_XML + "html" else None
+
+
+def _text_label(element: ET.Element) -> str:
+    return " ".join("".join(element.itertext()).split())
+
+
+def _first_heading_title(text: str) -> str | None:
+    root = _parse_static_xml(text)
+    if root is None or root.tag not in ("html", _XHTML_XML + "html"):
+        return None
+    prefix = _XHTML_XML if root.tag.startswith(_XHTML_XML) else ""
+    heading_tags = {prefix + name for name in ("h1", "h2", "h3", "h4", "h5", "h6")}
+    body = root.find(prefix + "body")
+    if body is None:
+        return None
+    for element in body.iter():
+        if element.tag in heading_tags and (title := _text_label(element)):
+            return title
+    return None
+
+
+@dataclass
+class _PathRecovery:
+    zin: EpubArchive
+    output: dict[str, str]
+    source: dict[str, str]
+    types: dict[str, str]
+    exact: dict[str, str | None]
+    folded: dict[str, str | None]
+    dropped: set[str]
+    doc_ids: dict[str, Counter[str] | None] = field(default_factory=dict)
+
+    def target(self, path: str, kind: str, fragment: str) -> str | None:
+        basename = posixpath.basename(path)
+        candidate = (
+            self.exact.get(basename)
+            if basename in self.exact
+            else self.folded.get(basename.casefold())
+        )
+        if candidate is None:
+            return None
+        media = self.types[candidate]
+        if kind == "document":
+            if media not in _CONTENT_MEDIA_TYPES:
+                return None
+            if candidate not in self.doc_ids:
+                root = _read_static_xml(self.zin, self.source[candidate])
+                self.doc_ids[candidate] = (
+                    Counter(
+                        value
+                        for element in root.iter()
+                        for value in {element.get("id"), element.get(_XML_ID)}
+                        if value
+                    )
+                    if root is not None and root.tag in {_XHTML_XML + "html", "html"}
+                    else None
+                )
+            ids = self.doc_ids[candidate]
+            if ids is None or (fragment and ids[fragment] != 1):
+                return None
+        elif fragment or not (
+            media == kind or (kind.endswith("/") and media.startswith(kind))
+        ):
+            return None
+        return self.output[candidate]
+
+
+def _plan_path_recovery(
+    zin: EpubArchive,
+    profile: _RepairProfile,
+    layout: _ReferenceLayout,
+    stub_renamed: set[str],
+) -> _PathRecovery:
+    declared = _manifest_media_type_map(
+        _mask_protected(profile.text or ""), profile.directory
+    )
+    exact: dict[str, str | None] = {}
+    folded: dict[str, str | None] = {}
+    output: dict[str, str] = {}
+    source: dict[str, str] = {}
+    types: dict[str, str] = {}
+    for item in zin.infolist():
+        if item.is_dir():
+            continue
+        name = item.filename
+        out_name = layout.renames.get(name, name)
+        path = _norm_path(out_name)
+        if path in stub_renamed or path.startswith(("/", "../")) or path == "..":
+            continue
+        basename = posixpath.basename(path)
+        if not basename or path.startswith("META-INF/"):
+            continue
+        exact[basename] = path if basename not in exact else None
+        key = basename.casefold()
+        folded[key] = path if key not in folded else None
+        output[path] = out_name
+        source[path] = name
+        types[path] = (
+            declared.get(_norm_path(name))
+            or _DECLARE_MEDIA_TYPES.get(posixpath.splitext(path)[1].casefold(), "")
+        ).casefold()
+    return _PathRecovery(zin, output, source, types, exact, folded, stub_renamed)
+
+
+def _link_attrs(
+    text: str, *, ncx: bool = False
+) -> list[tuple[int, int, str, str, str]]:
+    """Locate actual local-resource attributes without inferring a base override."""
+    links: list[tuple[int, int, str, str, str]] = []
+    for tag, _, _ in _iter_content_markup(text):
+        if tag["name"] is None or tag["close"]:
+            continue
+        name = tag["name"].lower().rsplit(":", 1)[-1]
+        attrs = {
+            key.lower(): (quote, value, begin, end)
+            for key, quote, value, _, _, begin, end in walk_attrs(tag[0], 1)
+        }
+        if "xml:base" in attrs or name == "base":
+            return []
+        if ncx:
+            refs = (("src", "document"),) if name == "content" else ()
+        elif name in {"a", "area"}:
+            refs = (("href", "document"),)
+        elif name in {"img", "image"}:
+            refs = (("src", "image/"), ("href", "image/"), ("xlink:href", "image/"))
+        elif (
+            name == "link"
+            and "stylesheet" in attrs.get("rel", ("", "", 0, 0))[1].lower().split()
+        ):
+            refs = (("href", "text/css"),)
+        elif name == "audio":
+            refs = (("src", "audio/"),)
+        elif name == "video":
+            refs = (("src", "video/"), ("poster", "image/"))
+        else:
+            refs = ()
+        for attribute, kind in refs:
+            if (found := attrs.get(attribute)) is not None and found[0]:
+                quote, value, begin, end = found
+                links.append(
+                    (tag.start() + begin, tag.start() + end, quote, value, kind)
+                )
+    return links
+
+
+def _replace_link_values(
+    text: str, edits: list[tuple[int, int, str]]
+) -> tuple[str, int]:
+    if not edits:
+        return text, 0
+    pieces = []
+    last = 0
+    for start, end, replacement in sorted(edits):
+        pieces.extend((text[last:start], replacement))
+        last = end
+    pieces.append(text[last:])
+    return "".join(pieces), len(edits)
+
+
+def _relative_link(target: str, directory: str, fragment: str, quote: str) -> str:
+    path = url_quote(posixpath.relpath(target, directory or "."), safe="/")
+    if fragment:
+        path += "#" + url_quote(fragment, safe="")
+    return _xml_escape(path, {quote: "&quot;" if quote == '"' else "&apos;"})
+
+
+def _repoint_missing_paths(
+    text: str, out_name: str, recovery: _PathRecovery, *, ncx: bool = False
+) -> tuple[str, int]:
+    directory = posixpath.dirname(out_name)
+    edits = []
+    for start, end, quote, value, kind in _link_attrs(text, ncx=ncx):
+        decoded = _decode_numeric_refs(_xml_unescape(value, _XML_ATTR_ENTITIES))
+        path = _local_archive_path(directory, decoded)
+        if (
+            path is None
+            or path == ".."
+            or path in recovery.output
+            or path in recovery.dropped
+        ):
+            continue
+        fragment = unquote(decoded.partition("#")[2])
+        target = recovery.target(path, kind, fragment)
+        if target is not None and target != out_name:
+            edits.append(
+                (start, end, _relative_link(target, directory, fragment, quote))
+            )
+    return _replace_link_values(text, edits)
+
+
+def _repoint_moved_fragments(
+    text: str,
+    out_name: str,
+    ids_by_doc: dict[str, frozenset[str]],
+    destinations: dict[str, str],
+) -> tuple[str, int]:
+    directory = posixpath.dirname(out_name)
+    source = _norm_path(out_name)
+    edits = []
+    for start, end, quote, value, kind in _link_attrs(text):
+        if kind != "document":
+            continue
+        decoded = _decode_numeric_refs(_xml_unescape(value, _XML_ATTR_ENTITIES))
+        path, _, raw_fragment = decoded.partition("#")
+        fragment = unquote(raw_fragment)
+        if not fragment or fragment not in destinations:
+            continue
+        old = _local_archive_path(directory, decoded) if path else source
+        if old not in ids_by_doc or fragment in ids_by_doc[old]:
+            continue
+        target = destinations[fragment]
+        prefix = (
+            ""
+            if _norm_path(target) == source
+            else _relative_link(target, directory, "", quote)
+        )
+        edits.append((start, end, prefix + "#" + url_quote(fragment, safe="")))
+    return _replace_link_values(text, edits)
+
+
+def _package_title_sources(
+    zin: EpubArchive, profile: _RepairProfile
+) -> tuple[dict[str, str], str | None]:
+    """Index document TOC titles in source layout and read the package fallback."""
+    package = _structural_package(profile.text) if profile.text is not None else None
+    if package is None:
+        return {}, None
+    title = next(
+        (
+            value
+            for element in package.findall(f"./{_OPF_XML}metadata/{_DC_XML}title")
+            if (value := _text_label(element))
+        ),
+        None,
+    )
+    items = package.findall(f"./{_OPF_XML}manifest/{_OPF_XML}item")
+    spine = package.find(_OPF_XML + "spine")
+    ncx_id = spine.get("toc") if spine is not None else None
+    titles: dict[str, str] = {}
+    for item in sorted(
+        items, key=lambda item: "nav" not in item.get("properties", "").split()
+    ):
+        is_nav = "nav" in item.get("properties", "").split()
+        is_ncx = (
+            item.get("id") == ncx_id
+            and item.get("media-type") == "application/x-dtbncx+xml"
+        )
+        if not (is_nav or is_ncx):
+            continue
+        path = _local_archive_path(profile.directory, item.get("href", ""))
+        if path is None:
+            continue
+        nav = _read_static_xml(zin, zin.raw_names.get(path))
+        if nav is None:
+            continue
+        if is_nav and nav.tag == _XHTML_XML + "html":
+            for section in nav.iter(_XHTML_XML + "nav"):
+                if "toc" in section.get(_EPUB_TYPE, "").split():
+                    for link in section.iter(_XHTML_XML + "a"):
+                        target = _local_archive_path(
+                            posixpath.dirname(path), link.get("href", "")
+                        )
+                        if target and (label := _text_label(link)):
+                            titles.setdefault(target, label)
+        elif is_ncx and nav.tag == _NCX_XML + "ncx":
+            for point in nav.findall(f"./{_NCX_XML}navMap//{_NCX_XML}navPoint"):
+                content = point.find(_NCX_XML + "content")
+                label = point.find(f"./{_NCX_XML}navLabel/{_NCX_XML}text")
+                if content is not None and label is not None:
+                    target = _local_archive_path(
+                        posixpath.dirname(path), content.get("src", "")
+                    )
+                    if target and (name := _text_label(label)):
+                        titles.setdefault(target, name)
+    return titles, title
 
 
 def recover_auxiliary_spine(
@@ -4039,6 +4324,9 @@ class _ContentFixCtx:
     internal_numbering: list[bool]
     stub_hrefs: frozenset[str]
     nav_documents: frozenset[str]
+    doc_titles: dict[str, str]
+    book_title: str | None
+    path_recovery: _PathRecovery | None
     space_renames: dict[str, str]
     space_resolved: dict[str, str]
     present: frozenset[str]
@@ -4153,7 +4441,14 @@ def _content_fix_pipeline(
         if n:
             counts["fix_empty_body"] = n
     if flags.missing_title:
-        text, n = fix_missing_title(text)
+        text, n = fix_missing_title(
+            text,
+            lambda: (
+                ctx.doc_titles.get(_norm_path(src_doc_name))
+                or _first_heading_title(text)
+                or ctx.book_title
+            ),
+        )
         if n:
             counts["fix_missing_title"] = n
     if flags.double_colon_tags:
@@ -4223,6 +4518,11 @@ def _content_fix_pipeline(
         text, n = encode_delim_refs(text, out_doc_dir, ctx.present)
         if n:
             counts["refs_delim_encoded"] = n
+    if ctx.path_recovery is not None:
+        out_name = ctx.space_renames.get(src_doc_name, src_doc_name)
+        text, n = _repoint_missing_paths(text, out_name, ctx.path_recovery)
+        if n:
+            counts["missing_paths_repointed"] = n
     if flags.prune_missing:
         # the anchor view (stub docs subtracted): a link into a
         # doc this same run is about to drop reads as absent,
@@ -4803,9 +5103,11 @@ def _prepare_anchor_documents(
     fix_ctx: _ContentFixCtx,
     prepared: _PreparedContent,
     stub_renamed: set[str],
-) -> dict[str, frozenset[str]]:
+) -> tuple[dict[str, frozenset[str]], dict[str, str]]:
     """Collect final target IDs from the actual transformed content documents."""
     ids: dict[str, frozenset[str]] = {}
+    candidates: dict[str, str] = {}
+    total: Counter[str] = Counter()
     for item in zin.infolist():
         if item not in content_entries:
             continue
@@ -4827,13 +5129,24 @@ def _prepare_anchor_documents(
                 posixpath.dirname(out_name),
             )
             prepared.put(item, text, counts, refused)
-        ids[_norm_path(out_name)] = frozenset(
+        if _norm_path(out_name) in stub_renamed:
+            continue
+        values = [
             _decode_numeric_refs(_xml_unescape(value, _XML_ATTR_ENTITIES))
             for tag in _START_TAG_RE.finditer(_mask_protected(text))
             for name, quote, value, *_ in walk_attrs(tag[0], 1)
             if quote and name.lower() in {"id", "xml:id"}
-        )
-    return {name: anchors for name, anchors in ids.items() if name not in stub_renamed}
+        ]
+        ids[_norm_path(out_name)] = frozenset(values)
+        if flags.repoint_moved_fragments:
+            total.update(values)
+            parsed = _parse_static_xml(text)
+            if parsed is not None and parsed.tag in {"html", _XHTML_XML + "html"}:
+                for node in parsed.iter():
+                    for key in ("id", _XML_ID):
+                        if value := node.get(key):
+                            candidates[value] = out_name
+    return ids, {value: path for value, path in candidates.items() if total[value] == 1}
 
 
 def _rewrite_ncx(
@@ -4845,6 +5158,7 @@ def _rewrite_ncx(
     census: _PackageCensus,
     ids_by_doc: dict[str, frozenset[str]],
     report: RepairReport,
+    path_recovery: _PathRecovery | None,
 ) -> str | None:
     """Rewrite navigation in stage order, with playOrder and UID finalized last."""
     ncx_changed = False
@@ -4900,6 +5214,13 @@ def _rewrite_ncx(
         text, n = encode_url_spaces(text)
         if n:
             counts["url_spaces_encoded"] = n
+    if path_recovery is not None:
+        text, n = _repoint_missing_paths(text, out_name, path_recovery, ncx=True)
+        if n:
+            counts["missing_paths_repointed"] = n
+            text, order = fix_ncx_playorder(text)
+            if order:
+                counts["fix_ncx_playorder"] = counts.get("fix_ncx_playorder", 0) + order
     if census.flags.strip_anchors:
         text, n = strip_ncx_broken_fragments(
             text, posixpath.dirname(out_name), ids_by_doc
@@ -5470,6 +5791,9 @@ def repair_epub(
     # Only passes that revisit source text benefit from retaining decoded entries.
     needs_cache = (
         flags.strip_anchors
+        or flags.repoint_moved_fragments
+        or flags.repoint_missing_paths
+        or flags.missing_title
         or flags.strip_pagination
         or flags.item_properties
         or flags.declare_missing
@@ -5574,6 +5898,14 @@ def repair_epub(
                     path = _resolve_href(profile.directory, attrs.get("href", ""))
                     if path is not None:
                         nav_documents.add(path)
+        doc_titles, book_title = (
+            _package_title_sources(zin, profile) if flags.missing_title else ({}, None)
+        )
+        path_recovery = (
+            _plan_path_recovery(zin, profile, layout, stub_renamed)
+            if flags.repoint_missing_paths
+            else None
+        )
         fix_ctx = _ContentFixCtx(
             pkg_major=profile.major,
             book_css_tags=book_css_tags,
@@ -5583,6 +5915,9 @@ def repair_epub(
             internal_numbering=internal_numbering,
             stub_hrefs=stub_hrefs,
             nav_documents=frozenset(nav_documents),
+            doc_titles=doc_titles,
+            book_title=book_title,
+            path_recovery=path_recovery,
             space_renames=layout.renames,
             space_resolved=layout.resolved,
             present=layout.output,
@@ -5590,7 +5925,8 @@ def repair_epub(
         )
         prepared = None
         ids_by_doc: dict[str, frozenset[str]] = {}
-        if flags.strip_anchors:
+        moved_destinations: dict[str, str] = {}
+        if flags.strip_anchors or flags.repoint_moved_fragments:
             prepared = _PreparedContent(
                 resources.enter_context(
                     tempfile.SpooledTemporaryFile(
@@ -5598,7 +5934,7 @@ def repair_epub(
                     )
                 )
             )
-            ids_by_doc = _prepare_anchor_documents(
+            ids_by_doc, moved_destinations = _prepare_anchor_documents(
                 zin,
                 content_entries,
                 doc_index_by_name,
@@ -5816,6 +6152,7 @@ def repair_epub(
                     census,
                     ids_by_doc,
                     report,
+                    path_recovery,
                 )
                 if changed is not None:
                     data = changed.encode("utf-8")
@@ -5853,6 +6190,12 @@ def repair_epub(
                 # document as every earlier fix leaves it, so a fix that
                 # deletes an id (the unwraps, the resource prunes) can no
                 # longer strand a fragment the snapshot still believed in.
+                if moved_destinations:
+                    text, n = _repoint_moved_fragments(
+                        text, out_item.filename, ids_by_doc, moved_destinations
+                    )
+                    if n:
+                        counts["moved_fragments_repointed"] = n
                 if flags.strip_anchors:
                     text, acounts = strip_broken_anchors_doc(
                         text,

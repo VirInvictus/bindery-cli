@@ -69,22 +69,25 @@ conversions) trip over. Nothing else changes without an explicit flag:
 
 ### Opt-in repairs
 
-The remaining 64 fixes are opt-in: off until their flag is passed, or all at once via
+The remaining 66 fixes are opt-in: off until their flag is passed, or all at once via
 `--all`. They go further than well-formedness (altering structure or adding minimal
 content), so they never run by default. They group the way the CLI help groups them:
 
 - **Safe opt-ins** (6): `--fix-ids`, `--add-img-alt`, `--reserialize`,
   `--strip-bad-attrs`, `--escape-unknown-entities`, `--fix-double-colon-tags`.
 - **Structural repairs: markup and nesting** (15): from `--fix-empty-body`,
-  `--fix-missing-title`, and `--fix-id-colons` to the mis-nest, stray-close, and
+  `--fix-missing-title` (which prefers the book's own titles), and `--fix-id-colons`
+  to the mis-nest, stray-close, and
   unterminated-attribute family, the EPUB 2 downgrades that preserve caption paragraphs and remove
   unsupported EPUB 3 attributes, and `--strip-presentational-attrs`. Two
   EPUB 2 repairs wrap inline blockquote content and move empty Calibre
   anchors from tables into the preceding row's final cell.
-- **Structural repairs: references and resources** (13): the prune, declare, and
+- **Structural repairs: references and resources** (15): the prune, declare, and
   encode family, from `--prune-missing-resources` and `--encode-url-spaces` to
   `--prune-missing-css-imports`, `--rename-case-collisions`,
   `--strip-dead-font-faces` and the `--prune-dead-spine` shell repair.
+  Use `--repoint-missing-paths` and `--repoint-moved-fragments` to recover
+  links with a unique target before pruning.
 - **Structural repairs: package wiring** (26): `--fix-container` (the gateway
   defect), `--fix-media-types`, `--declare-missing-items`, `--fix-cover`,
   `--fix-unique-identifier`, the OPF version, doctype, and guide family, and
@@ -439,11 +442,11 @@ is applied unless the gate accepts it.
 | RSC-005: inline content in an EPUB 2 blockquote | `--wrap-blockquote-inline` |
 | RSC-005: empty Calibre anchor between EPUB 2 table rows | `--relocate-table-filepos` |
 | RSC-005: EPUB 3 markup in an EPUB 2 book | `--strip-epub3-attrs`, `--downgrade-epub3-tags` |
-| RSC-007: referenced resource not found | `--prune-missing-resources`, `--prune-dangling-ncx-targets`, `--strip-dead-font-faces` |
+| RSC-007: referenced resource not found | `--repoint-missing-paths`, `--prune-missing-resources`, `--prune-dangling-ncx-targets`, `--strip-dead-font-faces` |
 | RSC-008: resource not declared in the manifest | `--declare-missing-items` |
 | RSC-001: file not found (a `#` or `?` inside the file name) | `--encode-ref-delims` |
 | RSC-020 / PKG-010: invalid URL (spaces, brackets) | `--encode-url-spaces`, `--encode-ref-brackets` |
-| RSC-020 / RSC-012: broken fragment link | `--strip-broken-anchors` |
+| RSC-020 / RSC-012: broken fragment link | `--repoint-moved-fragments`, `--strip-broken-anchors` |
 | OPF-001: unparsable EPUB version | `--fix-package-version` |
 | OPF-049: extra spine reference without a possible target | `--prune-orphaned-spine` |
 | RSC-011: linked XHTML missing from the spine | `--recover-auxiliary-spine` |

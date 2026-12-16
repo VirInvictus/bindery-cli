@@ -19,6 +19,7 @@ from collections.abc import Callable, Iterable, Iterator
 from functools import wraps
 from html import unescape
 from html.entities import html5, name2codepoint
+from xml.sax.saxutils import escape as _xml_escape
 
 Transform = Callable[[str], tuple[str, int]]
 
@@ -772,7 +773,9 @@ _SVG_ELEMENT_RE = re.compile(
 )
 
 
-def fix_missing_title(s: str) -> tuple[str, int]:
+def fix_missing_title(
+    s: str, title: str | Callable[[], str | None] | None = None
+) -> tuple[str, int]:
     """Fill an empty title or inject a title into the actual HTML head.
 
     In headless input the empty-title fill still applies outside SVG. The
@@ -781,10 +784,21 @@ def fix_missing_title(s: str) -> tuple[str, int]:
     """
     markup = _mask_protected(s)
     head = _HEAD_OPEN_RE.search(markup)
-    title = "<title>Unknown</title>"
+    escaped: str | None = None
+
+    def title_text() -> str:
+        nonlocal escaped
+        if escaped is None:
+            value = title() if callable(title) else title
+            escaped = _xml_escape(value or "Unknown")
+        return escaped
+
+    def title_markup() -> str:
+        return f"<title>{title_text()}</title>"
+
     if head and head[0].endswith("/>"):
         opening = s[head.start() : head.end() - 2].rstrip()
-        return s[: head.start()] + f"{opening}>\n{title}</{head[1]}>" + s[
+        return s[: head.start()] + f"{opening}>\n{title_markup()}</{head[1]}>" + s[
             head.end() :
         ], 1
     if head:
@@ -799,7 +813,7 @@ def fix_missing_title(s: str) -> tuple[str, int]:
     for opening in _TITLE_OPEN_RE.finditer(markup, start, stop):
         closing = _EMPTY_TITLE_CLOSE_RE.match(markup, opening.end(), stop)
         if opening[0].endswith("/>"):
-            pieces.extend((s[last : opening.start()], title))
+            pieces.extend((s[last : opening.start()], title_markup()))
             last = opening.end()
         elif closing:
             content = s[opening.end() : closing.end()]
@@ -808,9 +822,9 @@ def fix_missing_title(s: str) -> tuple[str, int]:
             pieces.extend(
                 (
                     s[last : opening.start()],
-                    title
+                    title_markup()
                     if "<!--" not in content
-                    else s[opening.start() : opening.end()] + "Unknown" + content,
+                    else s[opening.start() : opening.end()] + title_text() + content,
                 )
             )
             last = closing.end()
@@ -818,7 +832,7 @@ def fix_missing_title(s: str) -> tuple[str, int]:
         return "".join(pieces) + s[last:], len(pieces) // 2
     if not head or _TITLE_OPEN_RE.search(markup):
         return s, 0
-    return s[: head.end()] + "\n" + title + s[head.end() :], 1
+    return s[: head.end()] + "\n" + title_markup() + s[head.end() :], 1
 
 
 # A reference target that is not a file inside this package: an absolute URI
