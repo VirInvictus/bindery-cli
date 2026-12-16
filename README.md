@@ -219,6 +219,7 @@ runs, the report says what would change, and nothing is written.
 ```sh
 bindery repair broken.epub                              # probe: nothing written
 bindery repair broken.epub --all --json report.json     # probe with a machine-readable record
+bindery repair broken.epub --all --bisect-on-reject     # try a smaller repair if the gate rejects
 bindery repair broken.epub fixed.epub                   # write the repaired file
 bindery repair scanned.epub --strip-pagination          # also remove baked-in page numbers
 bindery repair stubs.epub --strip-stub-docs             # drop repeated placeholder chapters
@@ -230,6 +231,13 @@ uses: `status`, `applied`, the before and after counts, the fix `summary`, and a
 structured breakdown of every fix that fired. It is written on every outcome,
 including nothing-to-do and rejected. On a probe, `output` is null and `applied` is
 false.
+
+`--bisect-on-reject` is available for single-book repairs with validation.
+If a candidate is rejected after at least two opt-in fixes fired, Bindery
+tries up to six alternatives, each omitting one of those flags. It keeps the
+first alternative the same gate accepts. The report identifies the omitted
+flag in `reverted_flags`. Repairs that pass on the first attempt use the
+usual two validator calls.
 
 Use `--diff` to preview added, deleted, renamed, and edited text entries.
 Binary additions, deletions, and renames appear by name. The preview works

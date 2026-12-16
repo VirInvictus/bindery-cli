@@ -14,6 +14,7 @@ import sys
 import tempfile
 import zipfile
 from contextlib import closing
+from dataclasses import replace
 from itertools import islice
 from pathlib import Path
 
@@ -36,6 +37,7 @@ from ._repair_options import (
     _REPAIR_FLAG_TABLE,
     _add_repair_flags,
     _flags_from_args,
+    fired_repair_specs,
 )
 from ._repair_options import _can_color_help as _can_color_help
 from ._repair_options import _repair_flag_reference as _repair_flag_reference
@@ -1202,6 +1204,45 @@ def _print_repair_diff(
         return
 
 
+_MAX_REPAIR_REPLAYS = 6
+
+
+def _retry_rejected_repair(
+    outcome: Outcome,
+    work: Path,
+    flags: RepairFlags,
+    epubveri_binary: str | None,
+) -> tuple[Outcome, str | None]:
+    """Try each bounded single-flag omission through the existing gate."""
+    if outcome.status != "reject" or outcome.before is None:
+        return outcome, None
+    fired = fired_repair_specs(flags, outcome.fixes, outcome.renamed_entries)
+    if len(fired) < 2:
+        return outcome, None
+    # Repair flags interact, so prefix verdicts are not monotone. Try a
+    # single omission at a time, keeping the other repairs in each replay.
+    with tempfile.TemporaryDirectory(dir=work) as directory:
+        scratch = Path(directory)
+        for spec in fired[:_MAX_REPAIR_REPLAYS]:
+            field_name = spec.flag_field or spec.dest
+            retry = process_book(
+                outcome.epub,
+                scratch,
+                validate=True,
+                flags=replace(flags, **{field_name: False}),
+                before=outcome.before,
+                epubveri_binary=epubveri_binary,
+            )
+            if retry.status == "error":
+                break
+            if retry.status == "accept":
+                (scratch / "repaired.epub").replace(work / "repaired.epub")
+                flag = "--" + spec.dest.replace("_", "-")
+                retry.summary += f" (accepted after omitting {flag})"
+                return retry, flag
+    return outcome, None
+
+
 def run_repair(args) -> int:
     src = Path(args.path).expanduser()
     if not src.is_file():
@@ -1223,6 +1264,10 @@ def run_repair(args) -> int:
             )
             return 1
 
+    if args.no_validate and getattr(args, "bisect_on_reject", False):
+        print("error: --bisect-on-reject requires validation", file=sys.stderr)
+        return 1
+
     epubveri_binary = _epubveri_for_gate(args)
     if not args.no_validate and epubveri_binary is None and not epubcheck_available():
         print(
@@ -1240,13 +1285,17 @@ def run_repair(args) -> int:
     with tempfile.TemporaryDirectory() as td:
         work = Path(td)
         try:
+            flags = _flags_from_args(args)
             o = process_book(
                 src,
                 work,
                 validate=not args.no_validate,
-                flags=_flags_from_args(args),
+                flags=flags,
                 epubveri_binary=epubveri_binary,
             )
+            reverted = None
+            if getattr(args, "bisect_on_reject", False):
+                o, reverted = _retry_rejected_repair(o, work, flags, epubveri_binary)
         except (zipfile.BadZipFile, OSError, RuntimeError) as e:
             print(f"error: cannot read {src}: {e}", file=sys.stderr)
             record = repair_record(Outcome(src, "error", None, None, ""), dst)
@@ -1256,6 +1305,8 @@ def run_repair(args) -> int:
         if getattr(args, "diff", None) and o.status != "error":
             _print_repair_diff(src, work / "repaired.epub", renames=o.renamed_entries)
         base_record = repair_record(o, dst)
+        if reverted is not None:
+            base_record["reverted_flags"] = [reverted]
         if o.status == "nochange":
             print("no applicable fixes; nothing written.")
             return 0 if emit(base_record) else 1
@@ -2004,7 +2055,13 @@ def build_parser() -> argparse.ArgumentParser:
         metavar="FILE",
         help="write a machine-readable report: one record per file with "
         "mode, path, output, status, before, after, and the per-fix "
-        "summary (the library --json per-book shape)",
+        "summary. A successful --bisect-on-reject retry also lists reverted_flags.",
+    )
+    rc.add_argument(
+        "--bisect-on-reject",
+        action="store_true",
+        help="on validation rejection, retry up to six times while omitting one "
+        "fired opt-in flag at a time. Requires validation",
     )
     r.add_argument(
         "--diff",

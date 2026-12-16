@@ -43,6 +43,7 @@ _REPAIR_SPECS: dict[str, list[RepairSpec]] = {
             "\n\n"
             "`dc:` metadata is never altered. The flag touches the OPF, which is why "
             "it is opt-in.",
+            counters=("fix_manifest_ids", "fix_ncx_ids"),
         ),
         RepairSpec(
             "add_img_alt",
@@ -52,6 +53,7 @@ _REPAIR_SPECS: dict[str, list[RepairSpec]] = {
             'wrote, and an empty `alt` asserts "decorative" to a screen reader where '
             "a missing one did not. Hence opt-in.",
             flag_field="img_alt",
+            counters=("img_alt_added",),
         ),
         RepairSpec(
             "reserialize",
@@ -66,6 +68,7 @@ _REPAIR_SPECS: dict[str, list[RepairSpec]] = {
             "errors (wrapping those would change layout). It needs an `<html>` root "
             "to anchor on and refuses non-HTML XML sidecars. This is the one repair "
             "that depends on html5lib, the optional `reserialize` extra.",
+            counters=("reserialized",),
         ),
         RepairSpec(
             "strip_bad_attrs",
@@ -75,6 +78,7 @@ _REPAIR_SPECS: dict[str, list[RepairSpec]] = {
             "declared anywhere in the document (Office VML's `v:shapes`). Surgical, "
             "and a no-op on well-formed files.",
             flag_field="strip_attrs",
+            counters=("stripped_invalid_attrs",),
         ),
         RepairSpec(
             "escape_unknown_entities",
@@ -84,6 +88,7 @@ _REPAIR_SPECS: dict[str, list[RepairSpec]] = {
             "unknown entity. Documents whose DOCTYPE carries an internal subset are "
             "skipped wholesale, since a subset can declare custom entities.",
             flag_field="escape_entities",
+            counters=("escape_unknown_entities",),
         ),
         RepairSpec(
             "fix_double_colon_tags",
@@ -104,6 +109,7 @@ _REPAIR_SPECS: dict[str, list[RepairSpec]] = {
             "raw `>` or entity-escaped `&gt;`, up to 120 characters away: a "
             "following real tag is never escaped with the pseudo-tag.",
             flag_field="double_colon_tags",
+            counters=("double_colon_tags_escaped",),
         ),
     ],
     "structural repairs: markup and nesting": [
@@ -124,6 +130,7 @@ _REPAIR_SPECS: dict[str, list[RepairSpec]] = {
             "them render differently after the strip (`bgcolor` stops coloring, "
             "`align` stops centering).",
             flag_field="presentational_attrs",
+            counters=("presentational_attrs_stripped",),
         ),
         RepairSpec(
             "fix_empty_body",
@@ -138,6 +145,7 @@ _REPAIR_SPECS: dict[str, list[RepairSpec]] = {
             "It adds visible content the author never wrote, which is why it is "
             "opt-in.",
             flag_field="empty_body",
+            counters=("fix_empty_body",),
         ),
         RepairSpec(
             "fix_missing_title",
@@ -151,6 +159,7 @@ _REPAIR_SPECS: dict[str, list[RepairSpec]] = {
             "span, so an SVG `<title>` (visible text: the image's accessibility name) "
             "is never filled under either shape.",
             flag_field="missing_title",
+            counters=("fix_missing_title",),
         ),
         RepairSpec(
             "fix_id_colons",
@@ -178,6 +187,7 @@ _REPAIR_SPECS: dict[str, list[RepairSpec]] = {
             "escaped fragment names its target under decoding, and renaming the "
             "encoded form would manufacture a target that exists nowhere.",
             flag_field="id_colons",
+            counters=("fix_id_colons", "fix_ncx_src_fragments"),
         ),
         RepairSpec(
             "unwrap_block_in_inline",
@@ -185,6 +195,7 @@ _REPAIR_SPECS: dict[str, list[RepairSpec]] = {
             "Unwrap a `<span>` that illegally wraps a block element (`<div>`, `<p>`, "
             "`<blockquote>`), keeping the block element and its text.",
             flag_field="block_in_inline",
+            counters=("unwrap_block_in_inline",),
         ),
         RepairSpec(
             "strip_invalid_value",
@@ -193,6 +204,7 @@ _REPAIR_SPECS: dict[str, list[RepairSpec]] = {
             "`<span>`, and `<p>`, where they are schema violations. A `data-value` "
             "attribute is arbitrary data and is never touched.",
             flag_field="invalid_value",
+            counters=("strip_invalid_value",),
         ),
         RepairSpec(
             "unwrap_illegal_tags",
@@ -206,6 +218,7 @@ _REPAIR_SPECS: dict[str, list[RepairSpec]] = {
             "entries and inline `<style>` blocks count, and only element selectors "
             "do: a class or id selector like `.st` or `#w` does not protect the tag.",
             flag_field="illegal_tags",
+            counters=("unwrap_illegal_tags",),
         ),
         RepairSpec(
             "strip_epub3_attrs",
@@ -220,6 +233,7 @@ _REPAIR_SPECS: dict[str, list[RepairSpec]] = {
             "version declared in the OPF: on an EPUB 3 book, or when no version can "
             "be read, it does nothing, because its target defects only exist below "
             "EPUB 3.",
+            counters=("epub3_attrs_stripped",),
         ),
         RepairSpec(
             "wrap_blockquote_inline",
@@ -259,6 +273,7 @@ _REPAIR_SPECS: dict[str, list[RepairSpec]] = {
             "version read accepts a namespace-prefixed package element (`<opf:package "
             'version="2.0">` is an EPUB 2 declaration).',
             flag_field="downgrade_epub3",
+            counters=("epub3_tags_downgraded",),
         ),
         RepairSpec(
             "fix_misnested_inline",
@@ -275,6 +290,7 @@ _REPAIR_SPECS: dict[str, list[RepairSpec]] = {
             "refused, because which span keeps the letters has no deterministic "
             "answer.",
             flag_field="misnested_inline",
+            counters=("fix_misnested_inline",),
         ),
         RepairSpec(
             "fix_stray_close",
@@ -286,6 +302,7 @@ _REPAIR_SPECS: dict[str, list[RepairSpec]] = {
             "A merely mis-nested pair (`<div><span></div></span>`) is never touched. "
             "A close is removed only when nothing by that name is open.",
             flag_field="stray_close",
+            counters=("fix_stray_close",),
         ),
         RepairSpec(
             "fix_unterminated_attr",
@@ -299,6 +316,7 @@ _REPAIR_SPECS: dict[str, list[RepairSpec]] = {
             "are judged, the value must be one bare word, and no quote may close "
             "before the next `<`.",
             flag_field="unterminated_attr",
+            counters=("fix_unterminated_attr",),
         ),
         RepairSpec(
             "fix_cdata_terminator",
@@ -312,6 +330,7 @@ _REPAIR_SPECS: dict[str, list[RepairSpec]] = {
             "Only the malformed-terminator token class is rewritten. Invalid CSS "
             "stays unfixed, and stylesheet files are not touched.",
             flag_field="cdata_terminator",
+            counters=("fix_cdata_terminator",),
         ),
     ],
     "structural repairs: references and resources": [
@@ -343,6 +362,7 @@ _REPAIR_SPECS: dict[str, list[RepairSpec]] = {
             "after CSS and URL escapes are decoded. Working imports, external "
             "URLs, comments, and the following stylesheet bytes are preserved. "
             "Imports that may establish cascade layers are left alone.",
+            counters=("missing_css_imports_pruned",),
         ),
         RepairSpec(
             "rename_case_collisions",
@@ -351,6 +371,7 @@ _REPAIR_SPECS: dict[str, list[RepairSpec]] = {
             "unused paths. Update exact-case references and keep every payload "
             "and spine position. Refuse ambiguous routes, duplicate paths, "
             "and unsupported reference carriers.",
+            counters=("case_collisions_renamed",),
         ),
         RepairSpec(
             "strip_dead_font_faces",
@@ -393,6 +414,7 @@ _REPAIR_SPECS: dict[str, list[RepairSpec]] = {
             "A lone missing chapter never crosses the signature. Below it nothing is "
             "dropped: a present spine document is never pruned, and an ordinary "
             "missing chapter is reported, not removed.",
+            counters=("dead_spine_items_pruned", "dead_spine_guide_refs_dropped"),
         ),
         RepairSpec(
             "encode_ref_brackets",
@@ -410,6 +432,7 @@ _REPAIR_SPECS: dict[str, list[RepairSpec]] = {
             "never renamed, and unresolvable references stay as written. Runs on "
             "content documents, the OPF, the NCX, SVG files, and stylesheet `url()` "
             "tokens and bare-string `@import` targets.",
+            counters=("bracket_refs_encoded",),
         ),
         RepairSpec(
             "encode_ref_delims",
@@ -455,6 +478,7 @@ _REPAIR_SPECS: dict[str, list[RepairSpec]] = {
             "(one error to none); epubveri 0.58.0 was clean both ways and wrote "
             "no output. See the spec for the fixture and NCX DTD.",
             flag_field="page_map",
+            counters=("page_map_stripped", "pagelist_class_added"),
         ),
         RepairSpec(
             "prune_missing_resources",
@@ -478,6 +502,14 @@ _REPAIR_SPECS: dict[str, list[RepairSpec]] = {
             "Spine documents are never pruned. A missing spine document is reported "
             "as a damaged fragment, not silently dropped.",
             flag_field="prune_missing",
+            counters=(
+                "dead_links_pruned",
+                "missing_file_hrefs_stripped",
+                "missing_media_refs_stripped",
+                "manifest_items_pruned",
+                "prune_edges_rewritten",
+                "prune_guide_refs_dropped",
+            ),
         ),
         RepairSpec(
             "strip_broken_anchors",
@@ -494,6 +526,11 @@ _REPAIR_SPECS: dict[str, list[RepairSpec]] = {
             "final navMap, so two fragments collapsing onto one document cannot leave "
             "the playOrder contract violated.",
             flag_field="strip_anchors",
+            counters=(
+                "broken_fragment_hrefs_stripped",
+                "ncx_fragments_stripped",
+                "guide_fragments_stripped",
+            ),
         ),
         RepairSpec(
             "prune_dangling_ncx_targets",
@@ -514,6 +551,7 @@ _REPAIR_SPECS: dict[str, list[RepairSpec]] = {
             "When it fires, the always-on playOrder pass re-runs on the final navMap, "
             "so the table of contents stays valid in one run.",
             flag_field="prune_ncx_targets",
+            counters=("ncx_dangling_targets_pruned",),
         ),
         RepairSpec(
             "encode_url_spaces",
@@ -558,6 +596,7 @@ _REPAIR_SPECS: dict[str, list[RepairSpec]] = {
             "Duplicate ids in the content documents themselves are "
             "`--fix-duplicate-ids`.",
             flag_field="svg_dup_ids",
+            counters=("fix_svg_dup_ids",),
         ),
         RepairSpec(
             "fix_duplicate_ids",
@@ -573,6 +612,7 @@ _REPAIR_SPECS: dict[str, list[RepairSpec]] = {
             "invisible to epubcheck and to every reader, and counting them would "
             "rename the real definition away from its name.",
             flag_field="duplicate_ids",
+            counters=("fix_duplicate_ids",),
         ),
     ],
     "structural repairs: package wiring": [
@@ -585,6 +625,7 @@ _REPAIR_SPECS: dict[str, list[RepairSpec]] = {
             "already declared XHTML named by an EPUB 3 navigation TOC link "
             "without a fragment. A readable linear XHTML entry must already exist. "
             "Existing links and linear reading order stay.",
+            counters=("auxiliary_spine_items_recovered",),
         ),
         RepairSpec(
             "prune_orphaned_spine",
@@ -593,6 +634,7 @@ _REPAIR_SPECS: dict[str, list[RepairSpec]] = {
             "no undeclared content document could be its target and a readable "
             "linear XHTML entry survives. Ambiguous and recoverable positions "
             "stay. The spine veto continues to apply.",
+            counters=("orphaned_spine_items_pruned",),
         ),
         RepairSpec(
             "fix_opf_scheme",
@@ -605,6 +647,7 @@ _REPAIR_SPECS: dict[str, list[RepairSpec]] = {
             "converter metadata, not content. On an EPUB 2 package the attribute "
             "is legal and the flag removes nothing; an unknown package version "
             "licenses nothing.",
+            counters=("opf_scheme_stripped",),
         ),
         RepairSpec(
             "fix_container",
@@ -614,6 +657,7 @@ _REPAIR_SPECS: dict[str, list[RepairSpec]] = {
             "is the gateway defect: epubcheck stays fatal while the OPF is "
             "unfindable, so no repair can be gate-accepted on such a book until the "
             "container exists.",
+            counters=("container_generated",),
         ),
         RepairSpec(
             "normalize_zip_compression",
@@ -621,6 +665,7 @@ _REPAIR_SPECS: dict[str, list[RepairSpec]] = {
             "Repack readable members that use a non-OCF method into Deflate, setting "
             "the required extraction version for the new method. Preserve names, "
             "order, and uncompressed bytes. Stored and Deflated members are kept.",
+            counters=("zip_members_recompressed",),
         ),
         RepairSpec(
             "transcode_xml_utf8",
@@ -630,6 +675,7 @@ _REPAIR_SPECS: dict[str, list[RepairSpec]] = {
             "Conflicting BOMs, unknown declarations, and non-ASCII input that also "
             "decodes as UTF-8 are left for review. Update only the declaration and "
             "encoding, preserving the XML characters.",
+            counters=("xml_documents_transcoded",),
         ),
         RepairSpec(
             "fix_container_version",
@@ -637,12 +683,14 @@ _REPAIR_SPECS: dict[str, list[RepairSpec]] = {
             "Set the root version to `1.0` in a readable container that names an "
             "existing EPUB package. Only an absent version or the literal `2.0` "
             "qualifies. Every rootfile and its order are preserved.",
+            counters=("container_version_fixed",),
         ),
         RepairSpec(
             "dedupe_guides",
             "deduplicate identical OPF guide blocks in EPUB 2",
             "Keep the first guide when all direct EPUB 2 package guide blocks "
             "are byte-for-byte identical. Conflicting guides are left for review.",
+            counters=("duplicate_guides_removed",),
         ),
         RepairSpec(
             "fix_media_types",
@@ -688,6 +736,7 @@ _REPAIR_SPECS: dict[str, list[RepairSpec]] = {
             "underdetermined. NCX `<content src>` targets are not scanned. "
             "Namespace-prefixed packages declare too.",
             flag_field="declare_missing",
+            counters=("manifest_items_declared",),
         ),
         RepairSpec(
             "fix_unique_identifier",
@@ -705,6 +754,7 @@ _REPAIR_SPECS: dict[str, list[RepairSpec]] = {
             "element, or a first identifier that already carries an id each leave the "
             "document untouched.",
             flag_field="unique_identifier",
+            counters=("unique_identifier_wired",),
         ),
         RepairSpec(
             "fix_cover",
@@ -803,6 +853,7 @@ _REPAIR_SPECS: dict[str, list[RepairSpec]] = {
             "comment's terminator is left intact. This is the one deliberate "
             "exception to the rule that comments are never rewritten.",
             flag_field="comment_double_hyphens",
+            counters=("fix_comment_double_hyphen",),
         ),
         RepairSpec(
             "fix_unbound_prefix",
@@ -824,6 +875,7 @@ _REPAIR_SPECS: dict[str, list[RepairSpec]] = {
             "Runs on the OPF only. Content documents are not touched; their unbound "
             "prefixes have the `--strip-bad-attrs` drop.",
             flag_field="unbound_prefix",
+            counters=("unbound_prefixes_bound",),
         ),
         RepairSpec(
             "rewire_package_uid",
@@ -832,6 +884,7 @@ _REPAIR_SPECS: dict[str, list[RepairSpec]] = {
             "Dublin Core identifier. Preserve valid wiring and identifier text. "
             "Duplicate IDs, ambiguous metadata, and archives with encryption metadata "
             "are left untouched.",
+            counters=("package_uid_rewired",),
         ),
         RepairSpec(
             "prune_package_self_refs",
@@ -839,6 +892,7 @@ _REPAIR_SPECS: dict[str, list[RepairSpec]] = {
             "Remove a manifest row whose href is empty, fragment-only, or points "
             "back to the package document. The row must carry no OPF references or "
             "additional role attributes. The actual package and its rootfile stay intact.",
+            counters=("package_self_refs_pruned",),
         ),
         RepairSpec(
             "fix_package_version",
@@ -847,6 +901,7 @@ _REPAIR_SPECS: dict[str, list[RepairSpec]] = {
             "are `1.0` and `2.0.1` to `2.0`, and `3.1` to `3.0`. "
             "Missing, ambiguous, and unknown versions remain untouched.",
             flag_field="package_version",
+            counters=("package_version_fixed",),
         ),
         RepairSpec(
             "fix_doctype",
@@ -863,6 +918,7 @@ _REPAIR_SPECS: dict[str, list[RepairSpec]] = {
             "carrying an internal subset is never touched, since the subset declares "
             "entities and swapping it would change what the parser resolves.",
             flag_field="doctype",
+            counters=("doctype_normalized",),
         ),
         RepairSpec(
             "prune_invalid_guide_refs",
@@ -876,6 +932,7 @@ _REPAIR_SPECS: dict[str, list[RepairSpec]] = {
             "A reference to an undeclared file is OPF-031, `--declare-missing-items`' "
             "lane, and is left alone, as is an external scheme.",
             flag_field="prune_guide_refs",
+            counters=("invalid_guide_refs_pruned",),
         ),
         RepairSpec(
             "fix_item_properties",
@@ -896,6 +953,7 @@ _REPAIR_SPECS: dict[str, list[RepairSpec]] = {
             "there the flag does nothing and the finding stays in the report. "
             "Declares reality and changes no content.",
             flag_field="item_properties",
+            counters=("item_properties_added",),
         ),
         RepairSpec(
             "prune_stale_scripted",
@@ -904,6 +962,7 @@ _REPAIR_SPECS: dict[str, list[RepairSpec]] = {
             "readable XHTML or SVG document with no scripting. JSON data blocks are "
             "inert. Scripts, forms, event handlers, embedded documents, and unclear "
             "markup keep the declaration. Other property tokens are preserved.",
+            counters=("stale_scripted_pruned",),
         ),
         RepairSpec(
             "fix_svg_xlink",
@@ -912,6 +971,7 @@ _REPAIR_SPECS: dict[str, list[RepairSpec]] = {
             "uses the unbound `xlink` prefix. Existing bindings, references and "
             "other namespaces are preserved. Conflicting bindings and other XML "
             "errors are left for manual review.",
+            counters=("svg_xlink_bound",),
         ),
     ],
     "lossy strips (these delete converter-injected content; accepted on a no-worse bar)": [
@@ -1033,6 +1093,25 @@ DELIMITER_COUNTER = next(
     if spec.acceptance == "delimiter"
     for counter in spec.counters
 )
+
+
+def fired_repair_specs(
+    flags: RepairFlags, fixes: dict[str, int], renamed_entries: dict[str, str]
+) -> list[RepairSpec]:
+    """Identify enabled opt-ins with evidence of an edit in the report."""
+    counters = {name for name, count in fixes.items() if count > 0}
+    # The published entries_renamed counter also counts case and media
+    # renames. Only consider it for the space flag when its edit is visible.
+    if not any(" " in old and " " not in new for old, new in renamed_entries.items()):
+        counters.discard("entries_renamed")
+    if fixes.get("url_spaces_encoded"):
+        counters.add("entries_renamed")
+    return [
+        spec
+        for spec in _REPAIRS
+        if getattr(flags, spec.flag_field or spec.dest)
+        and counters.intersection(spec.counters)
+    ]
 
 
 def _flags_from_args(args: argparse.Namespace) -> RepairFlags:

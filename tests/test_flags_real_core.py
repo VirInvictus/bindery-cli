@@ -815,6 +815,15 @@ class FlagEndToEndTests(unittest.TestCase):
             },
         )
 
+    def test_each_fixture_counter_is_registered_for_candidate_retries(self):
+        from bindery._repair_options import _REPAIRS
+
+        fixtures = _fixtures()
+        for spec in _REPAIRS:
+            flag = "--" + spec.dest.replace("_", "-")
+            with self.subTest(flag=flag):
+                self.assertIn(fixtures[flag][1], spec.counters)
+
     def test_rewire_package_uid(self):
         self.assertEqual(
             self._fixes_for("--rewire-package-uid")["package_uid_rewired"], 1
