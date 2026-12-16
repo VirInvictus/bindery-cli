@@ -18,7 +18,7 @@ runs `python -m oceanstrip` is dead.
 
 - **Minimal dependencies.** Runtime deps are exactly `tqdm` (progress), `vir-tui`
   (shared TUI rendering, `>=2.6.0`) and `cquarry` (read-only Calibre `metadata.db`
-  access, `>=1.31.0`). The last two carry `; python_version >= '3.14'` markers because
+  access and opt-in writes, `>=2.1.5`). The last two carry `; python_version >= '3.14'` markers because
   every release they publish requires 3.14. The package floor is 3.12: a 3.12/3.13
   install supports repair, directory sweeps, observe, fast-sweep, doctor, and
   config. Audit, phase1, phase3, Calibre ID resolution via `library --id`, and

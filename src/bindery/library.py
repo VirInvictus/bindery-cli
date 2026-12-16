@@ -1,12 +1,8 @@
 """Calibre-library-aware helpers: find books and install a repaired format.
 
-File placement is atomic and surgical: the repaired EPUB is written to a temporary
-file in the target's directory, fsynced, then os.replace()d over the original so the
-path and filename Calibre expects never change and no half-written file is ever
-visible. With a resolved book id the ``data`` row follows through cquarry's write
-module (OPF-resync queue included); without one, only the .epub is touched and
-metadata.opf, cover.jpg, and metadata.db are left alone for Calibre's Quality Check
-sync to reconcile. An optional backup is taken first.
+Existing catalogue files and their format rows are replaced together through
+cquarry's writer. Files outside the catalogue use atomic in-place replacement.
+An optional backup is taken first by the caller.
 """
 
 from __future__ import annotations
@@ -203,6 +199,10 @@ def guess_calibre_id(epub: Path) -> str | None:
     return match.group(1) if match else None
 
 
+class FormatInstallError(OSError):
+    """A catalogue write failed. The caller still owns the repaired candidate."""
+
+
 class _UnverifiedBookId(Exception):
     """A book id whose link to the target file could not be verified against
     metadata.db: the data row must never be updated from this file."""
@@ -217,8 +217,7 @@ def _same_catalogued_file(target: Path, catalogued: Path) -> bool:
     the 2026-09-08 stray-size incident's cousin through the resolver's
     case-folded index). A case-insensitive volume answers True for two
     spellings of one file, so equivalent spellings keep working. Either path
-    missing answers False; the call sites decide whether that refuses or
-    proceeds (a missing catalogued file keeps the historical behavior).
+    missing answers False, so a missing catalogue file cannot license a swap.
     """
     try:
         return os.path.samefile(target, catalogued)
@@ -258,32 +257,12 @@ def _verify_guess(book, row, target: Path, db_path: Path, book_id: int) -> None:
 def install_format(
     target: Path, new_file: Path, resolver: CalibreIdResolver | None = None
 ) -> None:
-    """Install a repaired EPUB as a book's format through cquarry's write module.
+    """Install a repaired EPUB through cquarry's writer.
 
-    The book id comes from cquarry's metadata.db view when a resolver is given
-    (accurate even for hand-renamed directories); the legacy ``(id)``
-    directory-name guess is the fallback, and without any id the repaired
-    file is saved atomically in place instead.
-
-    With a book id, the repaired file is placed in the book's directory —
-    an atomic replace over the catalogued file when one exists (same path,
-    same ``data.name``; Calibre's layout never changes) — and the ``data``
-    row follows through ``WritableCalibreDB``: ``set_format`` (cquarry
-    1.17's sanctioned remove+add in one transaction) when the format
-    exists, a fresh ``add_format`` otherwise. The
-    row's size stays truthful and the book lands in ``metadata_dirtied``, so
-    Calibre regenerates its sidecar .opf. Files are the caller's
-    responsibility in cquarry; they are placed here, atomically, before the
-    row is written, and a failed row update degrades to the in-place save
-    with a warning rather than losing the repair.
-
-    A guessed id is only trusted when metadata.db corroborates it (the book
-    exists, the file sits in that book's directory carrying its stored name);
-    otherwise the repair is saved in place and the row is left untouched.
-
-    This used to shell out to ``calibredb add_format``; the native path drops
-    the external CLI dependency and the flag-shape crash class with it (the
-    2026-08-31 ``--replace`` incident).
+    A verified existing EPUB and its row are replaced together. Failed writes
+    raise FormatInstallError and leave new_file with the caller. A loose file
+    or unverified target is repaired in place without updating the catalogue.
+    New-format registration still uses the existing add_format path.
     """
     calibre_id: str | None = None
     guess_only = False
@@ -326,9 +305,12 @@ def install_format(
 
     from cquarry.write import WritableCalibreDB
 
+    registering_new = False
     placed = False
     try:
-        with WritableCalibreDB(str(db_path)) as wdb:
+        # Hold the catalogue write lock from the identity check through
+        # installation, so the verified book path and row cannot change.
+        with WritableCalibreDB(str(db_path)) as wdb, wdb.batch():
             book = wdb.conn.execute(
                 "SELECT path FROM books WHERE id = ?", (int(calibre_id),)
             ).fetchone()
@@ -352,29 +334,22 @@ def install_format(
                 catalogued = (
                     Path(db_path).parent / book["path"] / (row["name"] + ".epub")
                 )
-                if catalogued.exists() and not _same_catalogued_file(
-                    target, catalogued
-                ):
+                if not _same_catalogued_file(target, catalogued):
+                    if not catalogued.exists():
+                        raise _UnverifiedBookId(
+                            f"book {calibre_id}'s catalogued EPUB is missing"
+                        )
                     raise _UnverifiedBookId(
                         f"{target.name} is a distinct file from book {calibre_id}'s "
                         f"catalogued EPUB ({catalogued.name}); the row stands"
                     )
-                # Identity proven: place through the catalogued path itself. A
-                # target spelled through a file symlink would otherwise have
-                # the symlink replaced by a regular file, leaving the
-                # catalogued name holding the old bytes under a truthful-size
-                # row; through its own name the bytes land where the row
-                # points. A missing catalogued file (broken library) keeps
-                # the historical placement through the target.
-                atomic_replace(catalogued if catalogued.exists() else target, new_file)
-                placed = True
-                # cquarry 1.17's set_format is the sanctioned remove+add;
-                # the explicit two-call batch this used to compose is
-                # retired with it.
-                wdb.set_format(
-                    int(calibre_id), "EPUB", row["name"], new_file.stat().st_size
+                with catalogued.open("rb") as stream:
+                    expected_digest = hashlib.file_digest(stream, "sha256").hexdigest()
+                wdb.replace_format_file(
+                    int(calibre_id), "EPUB", new_file, expected_digest=expected_digest
                 )
             else:
+                registering_new = True
                 dest_dir = Path(db_path).parent / book["path"]
                 # Register the format under the name the file already carries
                 # (Calibre's "Title - Author" convention), not the repaired
@@ -383,10 +358,7 @@ def install_format(
                 dest_dir.mkdir(parents=True, exist_ok=True)
                 atomic_replace(dest_dir / f"{name}.epub", new_file)
                 placed = True
-                with wdb.batch():
-                    wdb.add_format(
-                        int(calibre_id), "EPUB", name, new_file.stat().st_size
-                    )
+                wdb.add_format(int(calibre_id), "EPUB", name, new_file.stat().st_size)
     except _UnverifiedBookId as e:
         import sys
 
@@ -400,7 +372,12 @@ def install_format(
             "catalog row untouched.",
             file=sys.stderr,
         )
-    except (ValueError, sqlite3.Error) as e:
+    except (ValueError, sqlite3.Error, OSError) as e:
+        if not registering_new:
+            raise FormatInstallError(f"Calibre book {calibre_id}: {e}") from e
+        if isinstance(e, OSError):
+            raise
+
         import sys
 
         if not placed:

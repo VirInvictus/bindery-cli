@@ -1,5 +1,15 @@
 # bindery-cli Patch Notes
 
+## v1.17.0 (2026-12-15): Replace catalogue EPUBs transactionally
+
+Use cquarry 2.1.5 or later on Python 3.14 and above. A verified catalogue
+EPUB and its format row now change together, keeping the file mode and
+updating the recorded size and rescan queues. If the transaction fails,
+the original stays in place and the report shows where to find the
+repaired EPUB. Loose EPUBs still use atomic in-place replacement.
+
+Suite: 1372 tests.
+
 ## v1.16.1 (2026-12-15): Fix EPUB 2 captions and contamination advisories
 
 Downgrade EPUB 2 figure captions to divs so the paragraphs inside them

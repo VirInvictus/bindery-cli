@@ -1665,6 +1665,44 @@ class TestApplyFailureIsolation(unittest.TestCase):
         self.assertEqual(rec["fixes"], {"fix_ncx_playorder": 2})
         self.assertEqual(rc, 2)
 
+    def test_install_failure_keeps_the_repaired_output_for_recovery(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            book = root / "input.epub"
+            _phase1_book(book, broken=False, real_fix=True)
+            original = book.read_bytes()
+            output = io.StringIO()
+            with (
+                mock.patch(
+                    "bindery.cli.install_format",
+                    side_effect=cli.FormatInstallError("commit refused"),
+                ),
+                mock.patch("bindery.cli._require_closed_calibre", return_value=0),
+                redirect_stdout(output),
+                redirect_stderr(io.StringIO()),
+            ):
+                rc = cli.main(
+                    [
+                        "library",
+                        str(root),
+                        "--apply",
+                        "--no-validate",
+                        "--install-to-calibre",
+                    ]
+                )
+            self.assertEqual(book.read_bytes(), original)
+        self.assertEqual(rc, 2)
+        path = (
+            output.getvalue()
+            .split("Repaired EPUB kept at ", 1)[1]
+            .split("; not applied", 1)[0]
+        )
+        candidate = Path(path)
+        self.addCleanup(candidate.parent.rmdir)
+        self.addCleanup(candidate.unlink, missing_ok=True)
+        self.assertNotEqual(candidate.read_bytes(), original)
+        self.assertTrue(zipfile.is_zipfile(candidate))
+
     def test_backup_dir_inside_library_root_is_refused(self):
         # reported 2026-09-08: a --backup dir inside the library root gets its
         # .epub-named copies swept as candidates on the next run
