@@ -785,6 +785,72 @@ class TestVersionGateKeepsFlagsIntact(unittest.TestCase):
         self.assertIn('aria-describedby="d"', c_out)
 
 
+class TestEpub2ContentModel(unittest.TestCase):
+    def _repair(self, body):
+        from bindery._epub2_markup import repair_epub2_markup
+
+        text = f'<html xmlns="http://www.w3.org/1999/xhtml"><body>{body}</body></html>'
+        return repair_epub2_markup(text, wrap_quotes=True, move_anchors=True)
+
+    def test_wraps_separate_inline_runs_without_reserializing(self):
+        out, counts = self._repair(
+            '<blockquote class="quote">É&amp;<em>x</em><p>keep</p>'
+            '<![CDATA[<phrase>]]><img src="x.jpg"/></blockquote>'
+        )
+        self.assertIn(
+            '<blockquote class="quote"><div>É&amp;<em>x</em></div><p>keep</p>'
+            '<div><![CDATA[<phrase>]]><img src="x.jpg"/></div></blockquote>',
+            out,
+        )
+        self.assertEqual(counts, {"blockquote_inline_runs_wrapped": 2})
+
+    def test_moves_only_empty_unique_filepos_anchors_into_the_preceding_cell(self):
+        out, counts = self._repair(
+            '<a href="#filepos12">Jump</a><table><tr><td>one</td></tr>'
+            '<a id="filepos12"></a><a id="filepos34"></a><tr><td>two</td></tr>'
+            '<a id="filepos56">keep</a></table><p id="filepos34">other</p>'
+        )
+        self.assertIn('<td>one<a id="filepos12"></a></td>', out)
+        self.assertIn('</tr><a id="filepos34"></a><tr>', out)
+        self.assertIn('</tr><a id="filepos56">keep</a>', out)
+        self.assertIn('href="#filepos12"', out)
+        self.assertEqual(counts, {"table_filepos_anchors_relocated": 1})
+
+    def test_both_repairs_are_inert_outside_epub2(self):
+        flags = RepairFlags(wrap_blockquote_inline=True, relocate_table_filepos=True)
+        content = (
+            '<html xmlns="http://www.w3.org/1999/xhtml"><body>'
+            "<blockquote>text</blockquote><table><tr><td>one</td></tr>"
+            '<a id="filepos12"></a></table></body></html>'
+        )
+        for version in ("3.0", ""):
+            with self.subTest(version=version), tempfile.TemporaryDirectory() as tmp:
+                src = Path(tmp) / "source.epub"
+                dst = Path(tmp) / "repaired.epub"
+                with zipfile.ZipFile(src, "w") as z:
+                    z.writestr("mimetype", "application/epub+zip")
+                    z.writestr("OEBPS/content.opf", f'<package version="{version}"/>')
+                    z.writestr("OEBPS/book.xhtml", content)
+                report = repair_epub(src, dst, flags)
+                self.assertNotIn("blockquote_inline_runs_wrapped", report.fixes)
+                self.assertNotIn("table_filepos_anchors_relocated", report.fixes)
+                with zipfile.ZipFile(dst) as z:
+                    self.assertEqual(z.read("OEBPS/book.xhtml").decode(), content)
+
+    def test_refuses_unparseable_markup_and_an_internal_dtd(self):
+        for text in (
+            "<html><blockquote>text</html>",
+            '<!DOCTYPE html [<!ENTITY word "text">]><html><blockquote>&word;</blockquote></html>',
+        ):
+            with self.subTest(text=text):
+                from bindery._epub2_markup import repair_epub2_markup
+
+                self.assertEqual(
+                    repair_epub2_markup(text, wrap_quotes=True, move_anchors=True),
+                    (text, {}),
+                )
+
+
 class TestDowngradeEpub3Tags(unittest.TestCase):
     """The element half of the RSC-005 verdict: EPUB3 semantic elements
     downgrade to their EPUB2 equivalents, classes kept, CSS-protected names

@@ -19,8 +19,9 @@ it does not attempt to fix arbitrary schema (RSC-005) violations, which are usua
 harmless to readers and not safely mechanizable.
 
 The deliberate exceptions to "semantics-preserving" come in opt-in groups. The
-fifty-two **structural repairs** (`--fix-opf-scheme`, `--fix-empty-body`, `--fix-missing-title`,
-`--fix-id-colons`, `--fix-page-map`, `--strip-epub3-attrs`, `--downgrade-epub3-tags`,
+fifty-four **structural repairs** (`--fix-opf-scheme`, `--fix-empty-body`, `--fix-missing-title`,
+`--fix-id-colons`, `--fix-page-map`, `--strip-epub3-attrs`, `--downgrade-epub3-tags`, `--wrap-blockquote-inline`,
+`--relocate-table-filepos`,
 `--unwrap-block-in-inline`, `--strip-invalid-value`, `--unwrap-illegal-tags`,
 `--prune-missing-resources`, `--declare-missing-items`, `--strip-broken-anchors`,
 `--prune-dangling-ncx-targets`, `--encode-url-spaces`, `--fix-container`,
@@ -305,7 +306,18 @@ part of the default pipeline:
   epubcheck reports `header` only once the enclosing illegal `<section>` is fixed,
   so leaving it out would trade one named class for another.
 
-Both EPUB2-targeted fixes are gated on the package version carried in the OPF: they
+Two additional opt-in repairs handle XHTML 1.1 content-model violations in
+well-formed documents of a declared EPUB 2 package.
+
+- `--wrap-blockquote-inline` wraps contiguous direct text and recognized inline
+  children of a blockquote in a `div`. Existing blocks stay in place. Text,
+  attributes, and the order of the original children are preserved.
+- `--relocate-table-filepos` moves a bare, empty Calibre anchor with a unique
+  `filepos` ID from a table or row group to the end of its preceding row's
+  final cell. The ID and the links that name it stay intact. Anchors with
+  content, extra attributes, duplicate IDs, or no eligible cell stay in place.
+
+The attribute scrub and tag downgrade are gated on the package version carried in the OPF: they
 fire on EPUB 2 packages (major version 2 or 1) and are inert on EPUB 3 packages and
 when no version can be read, where their target defects do not exist and firing them
 would strip legal attributes and downgrade legal elements. The version read

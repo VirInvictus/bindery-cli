@@ -222,6 +222,25 @@ _REPAIR_SPECS: dict[str, list[RepairSpec]] = {
             "EPUB 3.",
         ),
         RepairSpec(
+            "wrap_blockquote_inline",
+            "wrap direct text and inline runs inside EPUB 2 blockquotes",
+            "Wrap each run of direct text and recognized inline elements inside an "
+            "EPUB 2 blockquote in a `div`. Keep existing block children, all "
+            "attributes, and the order and spelling of the original content. "
+            "Requires well-formed XHTML.",
+            counters=("blockquote_inline_runs_wrapped",),
+        ),
+        RepairSpec(
+            "relocate_table_filepos",
+            "move empty Calibre filepos anchors into the preceding table cell",
+            'In EPUB 2 XHTML, move a bare empty `<a id="filepos123"></a>` '
+            "from a table or row group into the final cell of its preceding "
+            "row. Preserve its ID so existing fragment links still work. Leave "
+            "duplicate IDs, nonempty anchors, and anchors without a preceding "
+            "cell in place. Requires well-formed XHTML.",
+            counters=("table_filepos_anchors_relocated",),
+        ),
+        RepairSpec(
             "downgrade_epub3_tags",
             "convert EPUB 3 elements to divs and keep their names as classes",
             "Downgrade EPUB 3 and HTML5 semantic elements to their EPUB 2 "

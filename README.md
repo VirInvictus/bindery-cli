@@ -69,17 +69,18 @@ conversions) trip over. Nothing else changes without an explicit flag:
 
 ### Opt-in repairs
 
-The remaining 62 fixes are opt-in: off until their flag is passed, or all at once via
+The remaining 64 fixes are opt-in: off until their flag is passed, or all at once via
 `--all`. They go further than well-formedness (altering structure or adding minimal
 content), so they never run by default. They group the way the CLI help groups them:
 
 - **Safe opt-ins** (6): `--fix-ids`, `--add-img-alt`, `--reserialize`,
   `--strip-bad-attrs`, `--escape-unknown-entities`, `--fix-double-colon-tags`.
-- **Structural repairs: markup and nesting** (13): from `--fix-empty-body`,
+- **Structural repairs: markup and nesting** (15): from `--fix-empty-body`,
   `--fix-missing-title`, and `--fix-id-colons` to the mis-nest, stray-close, and
   unterminated-attribute family, the EPUB 2 downgrades that preserve caption paragraphs and remove
-  unsupported EPUB 3 attributes, and
-  `--strip-presentational-attrs`.
+  unsupported EPUB 3 attributes, and `--strip-presentational-attrs`. Two
+  EPUB 2 repairs wrap inline blockquote content and move empty Calibre
+  anchors from tables into the preceding row's final cell.
 - **Structural repairs: references and resources** (13): the prune, declare, and
   encode family, from `--prune-missing-resources` and `--encode-url-spaces` to
   `--prune-missing-css-imports`, `--rename-case-collisions`,
@@ -435,6 +436,8 @@ is applied unless the gate accepts it.
 | RSC-016: parse error in a content document | `--fix-double-colon-tags`, `--fix-comment-double-hyphen`, `--fix-unterminated-attr`, `--fix-stray-close` |
 | RSC-005: invalid or duplicate id | `--fix-ids`, `--fix-id-colons`, `--fix-duplicate-ids` |
 | RSC-005: element or attribute not allowed | `--add-img-alt`, `--unwrap-block-in-inline`, `--strip-invalid-value`, `--unwrap-illegal-tags` |
+| RSC-005: inline content in an EPUB 2 blockquote | `--wrap-blockquote-inline` |
+| RSC-005: empty Calibre anchor between EPUB 2 table rows | `--relocate-table-filepos` |
 | RSC-005: EPUB 3 markup in an EPUB 2 book | `--strip-epub3-attrs`, `--downgrade-epub3-tags` |
 | RSC-007: referenced resource not found | `--prune-missing-resources`, `--prune-dangling-ncx-targets`, `--strip-dead-font-faces` |
 | RSC-008: resource not declared in the manifest | `--declare-missing-items` |

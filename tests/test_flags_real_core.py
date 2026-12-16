@@ -312,6 +312,22 @@ def _fixtures() -> dict:
             },
             "manifest_items_declared",
         ),
+        "--wrap-blockquote-inline": (
+            {
+                "OEBPS/content.opf": _opf([c1], [r1]),
+                "OEBPS/c1.xhtml": _doc("<blockquote><em>quote</em></blockquote>"),
+            },
+            "blockquote_inline_runs_wrapped",
+        ),
+        "--relocate-table-filepos": (
+            {
+                "OEBPS/content.opf": _opf([c1], [r1]),
+                "OEBPS/c1.xhtml": _doc(
+                    '<table><tr><td>x</td></tr><a id="filepos12"></a></table>'
+                ),
+            },
+            "table_filepos_anchors_relocated",
+        ),
         "--downgrade-epub3-tags": (
             {
                 "OEBPS/content.opf": _opf([c1], [r1]),
