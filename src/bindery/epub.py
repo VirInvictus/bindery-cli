@@ -33,6 +33,7 @@ from xml.sax.saxutils import unescape as _xml_unescape
 
 from ._archive import TEXT_CACHE_BYTES, EpubArchive, read_archive_text
 from ._archive import norm_path as _norm_path
+from ._epub2_markup import repair_epub2_markup
 from .pagination import (
     collect_internal_numbering,
     collect_runheads,
@@ -371,6 +372,8 @@ class RepairFlags:
     illegal_tags: bool = False
     page_map: bool = False
     strip_epub3_attrs: bool = False
+    wrap_blockquote_inline: bool = False
+    relocate_table_filepos: bool = False
     downgrade_epub3: bool = False
     prune_missing: bool = False
     declare_missing: bool = False
@@ -4216,6 +4219,15 @@ def _content_fix_pipeline(
         text, n = downgrade_epub3_tags(text, protected_tags=protected)
         if n:
             counts["epub3_tags_downgraded"] = n
+    if ctx.pkg_major == 2 and (
+        flags.wrap_blockquote_inline or flags.relocate_table_filepos
+    ):
+        text, markup_counts = repair_epub2_markup(
+            text,
+            wrap_quotes=flags.wrap_blockquote_inline,
+            move_anchors=flags.relocate_table_filepos,
+        )
+        counts.update(markup_counts)
     if flags.empty_body:
         text, n = fix_empty_body(text)
         if n:

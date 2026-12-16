@@ -35,6 +35,8 @@ DEST_TO_FIELD = {
     "fix_page_map": "page_map",
     "strip_epub3_attrs": "strip_epub3_attrs",
     "downgrade_epub3_tags": "downgrade_epub3",
+    "wrap_blockquote_inline": "wrap_blockquote_inline",
+    "relocate_table_filepos": "relocate_table_filepos",
     "prune_missing_resources": "prune_missing",
     "declare_missing_items": "declare_missing",
     "strip_broken_anchors": "strip_anchors",

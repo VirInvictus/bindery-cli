@@ -256,6 +256,23 @@ The edit is anchored to real start tags, so prose that merely mentions
 declared in the OPF: on an EPUB 3 book, or when no version can be read, it does
 nothing, because its target defects only exist below EPUB 3.
 
+### `--wrap-blockquote-inline`
+
+wrap direct text and inline runs inside EPUB 2 blockquotes.
+
+Wrap each run of direct text and recognized inline elements inside an EPUB 2
+blockquote in a `div`. Keep existing block children, all attributes, and the
+order and spelling of the original content. Requires well-formed XHTML.
+
+### `--relocate-table-filepos`
+
+move empty Calibre filepos anchors into the preceding table cell.
+
+In EPUB 2 XHTML, move a bare empty `<a id="filepos123"></a>` from a table or
+row group into the final cell of its preceding row. Preserve its ID so existing
+fragment links still work. Leave duplicate IDs, nonempty anchors, and anchors
+without a preceding cell in place. Requires well-formed XHTML.
+
 ### `--downgrade-epub3-tags`
 
 convert EPUB 3 elements to divs and keep their names as classes.

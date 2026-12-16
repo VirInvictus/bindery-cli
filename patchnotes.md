@@ -1,5 +1,15 @@
 # bindery-cli Patch Notes
 
+## v1.18.0 (2026-12-15): Repair EPUB 2 blockquote and table markup
+
+`--wrap-blockquote-inline` wraps direct text and inline children of EPUB
+2 blockquotes without moving existing blocks. `--relocate-table-filepos`
+moves empty Calibre anchors into the preceding row's final cell, keeping
+their IDs and fragment links. Both repairs preserve the original text
+and run only on well-formed XHTML in EPUB 2 books.
+
+Suite: 1376 tests.
+
 ## v1.17.0 (2026-12-15): Replace catalogue EPUBs transactionally
 
 Use cquarry 2.1.5 or later on Python 3.14 and above. A verified catalogue
