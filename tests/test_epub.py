@@ -6843,3 +6843,118 @@ class TestWatermarkRefusalReport(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestRecoveredTitlesAndLinks(unittest.TestCase):
+    def run_repair(self, files, flags):
+        with tempfile.TemporaryDirectory() as td:
+            src, dst, second = (
+                Path(td) / f"{name}.epub" for name in ("src", "dst", "again")
+            )
+            with zipfile.ZipFile(src, "w") as archive:
+                archive.writestr("mimetype", epub.MIMETYPE)
+                for name, text in files.items():
+                    archive.writestr(name, text)
+            report = repair_epub(src, dst, flags)
+            repair_epub(dst, second, flags)
+            self.assertEqual(dst.read_bytes(), second.read_bytes())
+            with zipfile.ZipFile(dst) as archive:
+                return report, {name: archive.read(name) for name in files}
+
+    @staticmethod
+    def doc(body):
+        return (
+            '<html xmlns="http://www.w3.org/1999/xhtml">'
+            f"<head><title/></head><body>{body}</body></html>"
+        )
+
+    def test_toc_then_heading_then_package_title(self):
+        files = {
+            "book.opf": (
+                '<package xmlns="http://www.idpf.org/2007/opf" version="3.0">'
+                '<metadata xmlns:dc="http://purl.org/dc/elements/1.1/">'
+                "<dc:title>Book &amp; Title</dc:title></metadata>"
+                '<manifest><item id="nav" href="nav.xhtml" properties="nav" '
+                'media-type="application/xhtml+xml"/></manifest></package>'
+            ),
+            "nav.xhtml": (
+                '<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops">'
+                '<head><title>Contents</title></head><body><nav epub:type="toc">'
+                '<a href="chapter.xhtml#one">TOC &amp; <em>chapter</em></a>'
+                "</nav></body></html>"
+            ),
+            "chapter.xhtml": self.doc('<h1 id="one">Other heading</h1>'),
+            "heading.xhtml": self.doc("<h2>My &lt;heading&gt;</h2>"),
+            "untitled.xhtml": self.doc("<p>text</p>"),
+        }
+        _, output = self.run_repair(files, RepairFlags(missing_title=True))
+        self.assertIn(b"<title>TOC &amp; chapter</title>", output["chapter.xhtml"])
+        self.assertIn(b"<title>My &lt;heading&gt;</title>", output["heading.xhtml"])
+        self.assertIn(b"<title>Book &amp; Title</title>", output["untitled.xhtml"])
+
+    def test_ncx_supplies_the_toc_title_in_epub2(self):
+        files = {
+            "book.opf": (
+                '<package xmlns="http://www.idpf.org/2007/opf" version="2.0">'
+                '<manifest><item id="ncx" href="Navigation/toc.ncx" '
+                'media-type="application/x-dtbncx+xml"/></manifest><spine toc="ncx"/></package>'
+            ),
+            "Navigation/toc.ncx": (
+                '<ncx xmlns="http://www.daisy.org/z3986/2005/ncx/"><navMap>'
+                '<navPoint id="np" playOrder="1"><navLabel><text>NCX title</text></navLabel>'
+                '<content src="../chapter.xhtml"/></navPoint></navMap></ncx>'
+            ),
+            "chapter.xhtml": self.doc("<h1>Other title</h1>"),
+        }
+        _, output = self.run_repair(files, RepairFlags(missing_title=True))
+        self.assertIn(b"<title>NCX title</title>", output["chapter.xhtml"])
+
+    def test_path_recovery_prefers_one_match_and_runs_before_pruning(self):
+        files = {
+            "text/chapter.xhtml": self.doc(
+                '<img src="../Images/cover.jpg" alt="cover"/>'
+                '<a href="../Lost/next.xhtml#point">Next</a>'
+                '<img src="../Images/claimed.jpg" alt="unknown"/>'
+            ),
+            "images/Cover.jpg": b"image",
+            "images/a/claimed.jpg": b"one",
+            "images/b/claimed.jpg": b"two",
+            "text/next.xhtml": self.doc('<p id="point">Destination</p>'),
+            "toc.ncx": (
+                '<ncx xmlns="http://www.daisy.org/z3986/2005/ncx/"><navMap>'
+                '<navPoint id="np" playOrder="1"><navLabel><text>Next</text></navLabel>'
+                '<content src="Lost/next.xhtml#point"/></navPoint></navMap></ncx>'
+            ),
+        }
+        report, output = self.run_repair(files, RepairFlags(repoint_missing_paths=True))
+        self.assertEqual(report.fixes["missing_paths_repointed"], 3)
+        self.assertIn(b'src="../images/Cover.jpg"', output["text/chapter.xhtml"])
+        self.assertIn(b'href="next.xhtml#point"', output["text/chapter.xhtml"])
+        self.assertIn(b'src="../Images/claimed.jpg"', output["text/chapter.xhtml"])
+        self.assertIn(b'src="text/next.xhtml#point"', output["toc.ncx"])
+        _, pruned = self.run_repair(
+            files,
+            RepairFlags(
+                repoint_missing_paths=True, prune_missing=True, prune_ncx_targets=True
+            ),
+        )
+        self.assertIn(b'src="../images/Cover.jpg"', pruned["text/chapter.xhtml"])
+        self.assertIn(b'src="text/next.xhtml#point"', pruned["toc.ncx"])
+
+    def test_moved_fragment_precedes_strip_and_refuses_ambiguous_ids(self):
+        files = {
+            "a.xhtml": self.doc('<a href="#note">Note</a><a href="#same">Same</a>'),
+            "b.xhtml": self.doc('<p id="note">Found</p><p id="same">One</p>'),
+            "c.xhtml": self.doc('<p id="same">Two</p>'),
+        }
+        report, output = self.run_repair(
+            files, RepairFlags(repoint_moved_fragments=True)
+        )
+        self.assertEqual(report.fixes["moved_fragments_repointed"], 1)
+        self.assertIn(b'href="b.xhtml#note"', output["a.xhtml"])
+        self.assertIn(b'href="#same"', output["a.xhtml"])
+        _, stripped = self.run_repair(
+            files, RepairFlags(repoint_moved_fragments=True, strip_anchors=True)
+        )
+        self.assertIn(b'href="b.xhtml#note"', stripped["a.xhtml"])
+        self.assertIn(b"<a>Same</a>", stripped["a.xhtml"])

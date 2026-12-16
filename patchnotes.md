@@ -1,5 +1,17 @@
 # bindery-cli Patch Notes
 
+## v1.19.0 (2026-12-15): Recover document titles and broken local links
+
+Fill missing titles from the TOC, document heading, or package title.
+Use Unknown only when the book supplies none of them.
+
+Two opt-in repairs recover references with unique targets.
+`--repoint-missing-paths` checks the filename and target type.
+`--repoint-moved-fragments` finds a surviving ID in another content
+document. Both run before the corresponding prune or strip.
+
+Suite: 1382 tests.
+
 ## v1.18.2 (2026-12-15): Share reference rewriting across repair passes
 
 Use the same reference scanner for path renames and URL encodes. Bracket
