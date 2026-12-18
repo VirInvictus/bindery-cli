@@ -1334,8 +1334,13 @@ matter, and the verdict becomes ADVISORY (as it does at an unreadable fraction o
 more). Like emptytext it is skipped wholesale when the archive verdict owns the body-text
 story.
 
-In library mode, EPUB files are resolved through `cquarry.db.CalibreDB.get_format_path()`: the
-storage-layout logic is not duplicated here. The scan itself still writes nothing. The opt-in
+In library mode, the book census (ids, titles, tags, declared languages) comes from
+`cquarry.db.CalibreDB.get_all_books()` in ascending book-id order, and EPUB files are resolved
+through `cquarry.db.CalibreDB.get_format_path()`: the schema joins and the
+storage-layout logic are not duplicated here. A book's display tag is its
+alphabetically-first tag, so the column is deterministic across audits (a
+hand-rolled database missing the tables the census joins fails with one clean
+line and exit 2, like an unopenable one). The scan itself still writes nothing. The opt-in
 `--tag TAG` pass applies `TAG` to flagged books via `cquarry.write.WritableCalibreDB`, the
 separate trigger-safe write module (it registers Calibre's `title_sort`/`uuid4` SQL functions,
 bumps `books.last_modified`, and cleans link tables before tag deletion). THIN emptytext,
