@@ -67,6 +67,12 @@ that still has fatals is `partial` and is left for manual work, never auto-appli
 `./run_tests.sh` runs ruff (CI's pin) and the `unittest` suite. The suite builds its
 own synthetic EPUBs and needs no Calibre library.
 
+When a verification needs real book files rather than the synthetic fixtures, copy
+them into an in-repo `testing_facility/` scratch directory and remove it when the work
+lands; never point a test or smoke check at the live Calibre library. This is the
+house convention for live-library-free testing across the Calibre CLI repos
+(codified 2026-12-17 after it kept being reinvented in audit sessions).
+
 | Module | Pins |
 |---|---|
 | `test_transforms.py` | Every text transform, the shared duplicate-id rename, the playOrder contract |
