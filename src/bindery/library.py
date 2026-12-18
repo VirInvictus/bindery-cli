@@ -303,6 +303,7 @@ def install_format(
         atomic_replace(target, new_file)
         return
 
+    from cquarry.helpers import is_safe_file_name
     from cquarry.write import WritableCalibreDB
 
     registering_new = False
@@ -355,6 +356,29 @@ def install_format(
                 # (Calibre's "Title - Author" convention), not the repaired
                 # temp file's throwaway stem.
                 name = target.stem
+                stem = name.strip()
+                if (
+                    stem != name
+                    or not stem
+                    or stem.lower().endswith(".epub")
+                    or ":" in stem
+                    or not is_safe_file_name(stem)
+                ):
+                    # Mirror the name guards cquarry's add_format applies,
+                    # on the stem it actually checks: add_format strips
+                    # first, then refuses the format's own extension, an
+                    # unsafe single path component, or any colon spelling.
+                    # A stem whose stripped form differs would register
+                    # under the stripped name while the file places under
+                    # the raw one, so it refuses too. Every refusal fires
+                    # before the copy, so the book directory never holds a
+                    # file no catalog row registers and no row names a file
+                    # that does not exist; the handler below keeps the
+                    # in-place failure shape (issue #182).
+                    raise ValueError(
+                        f"format file name {name!r} is not registrable as a "
+                        "Calibre format name"
+                    )
                 dest_dir.mkdir(parents=True, exist_ok=True)
                 atomic_replace(dest_dir / f"{name}.epub", new_file)
                 placed = True
@@ -386,8 +410,7 @@ def install_format(
             atomic_replace(target, new_file)
             placed = True
         print(
-            f"WARNING: the repaired file for book {calibre_id} was saved, but the "
-            f"database row could not be updated ({e}); Calibre may show a stale "
-            "size until its next metadata refresh.",
+            f"WARNING: the repaired file for book {calibre_id} was saved in "
+            f"place, but the Calibre catalog was not updated ({e}).",
             file=sys.stderr,
         )
