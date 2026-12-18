@@ -500,6 +500,155 @@ class TestInstallFormat(unittest.TestCase):
         )
         self.assertEqual(self._dirtied(root), [1])
 
+    def test_unsafe_stem_refused_before_placement_saves_in_place(self):
+        # cquarry 2.10.1 refuses a format stem that is not a single safe
+        # path component (its read side also refuses any colon spelling,
+        # and "Bad: Name" passes the component check alone). The refusal
+        # must happen before the file is placed: place-then-register lets
+        # a refused stem reach the copy (issue #182).
+        import contextlib
+        import io
+        import os
+
+        root = make_library(Path(self.tmp.name) / "lib7", dir_id=1)
+        book_dir = root / "Author" / "Title (1)"
+        odd = book_dir / "Bad: Name.epub"
+        odd.write_bytes(b"ODD")
+        new = root / "repaired.epub"
+        new.write_bytes(b"REPAIRED")
+        con = sqlite3.connect(root / "metadata.db")
+        try:
+            con.execute("DELETE FROM data")
+            con.commit()
+        finally:
+            con.close()
+        env = {k: v for k, v in os.environ.items() if k != "CALIBRE_DBPATH"}
+        env["CALIBRE_DBPATH"] = str(root)
+        with mock.patch.dict(os.environ, env, clear=True):
+            with contextlib.redirect_stderr(io.StringIO()) as err:
+                install_format(odd, new)
+        self.assertEqual(odd.read_bytes(), b"REPAIRED")
+        # the refusal fired before placement: no copy beyond the target
+        # itself, no row registered, nothing queued dirty
+        self.assertEqual(
+            sorted(p.name for p in book_dir.glob("*.epub")),
+            ["Bad: Name.epub", "Title - Author.epub"],
+        )
+        self.assertEqual(self._rows(root), [])
+        self.assertEqual(self._dirtied(root), [])
+        self.assertEqual(list(book_dir.glob(".cquarry-format-*")), [])
+        self.assertIn("not registrable as a Calibre format name", err.getvalue())
+
+    def test_refused_stem_never_reaches_the_writer(self):
+        # The ordering pin: the refusal fires before the writer is ever
+        # asked to register the stem. Reverting the preflight sends the
+        # same stem through place-then-add_format, and the writer's
+        # post-placement refusal is what leaves the unregistered copy
+        # behind (issue #182).
+        import contextlib
+        import io
+        import os
+
+        from cquarry.write import WritableCalibreDB
+
+        add_calls = []
+
+        class SpyDB(WritableCalibreDB):
+            def add_format(self, *args, **kwargs):
+                add_calls.append(args)
+                return super().add_format(*args, **kwargs)
+
+        root = make_library(Path(self.tmp.name) / "lib9", dir_id=1)
+        book_dir = root / "Author" / "Title (1)"
+        odd = book_dir / "Bad: Name.epub"
+        odd.write_bytes(b"ODD")
+        new = root / "repaired.epub"
+        new.write_bytes(b"REPAIRED")
+        con = sqlite3.connect(root / "metadata.db")
+        try:
+            con.execute("DELETE FROM data")
+            con.commit()
+        finally:
+            con.close()
+        env = {k: v for k, v in os.environ.items() if k != "CALIBRE_DBPATH"}
+        env["CALIBRE_DBPATH"] = str(root)
+        with (
+            mock.patch("cquarry.write.WritableCalibreDB", SpyDB),
+            mock.patch.dict(os.environ, env, clear=True),
+            contextlib.redirect_stderr(io.StringIO()) as err,
+        ):
+            install_format(odd, new)
+        self.assertEqual(add_calls, [])
+        self.assertEqual(odd.read_bytes(), b"REPAIRED")
+        self.assertEqual(self._rows(root), [])
+        self.assertEqual(self._dirtied(root), [])
+        self.assertIn("not registrable as a Calibre format name", err.getvalue())
+
+    def test_whitespace_padded_stem_refused(self):
+        # add_format strips the stem before it checks anything, so a
+        # padded stem would register under the stripped name while the
+        # file places under the raw one: the row then names a file that
+        # does not exist. A stem whose stripped form differs refuses.
+        import contextlib
+        import io
+        import os
+
+        root = make_library(Path(self.tmp.name) / "lib10", dir_id=1)
+        book_dir = root / "Author" / "Title (1)"
+        padded = book_dir / "Bad Name .epub"
+        padded.write_bytes(b"OLD")
+        new = root / "repaired.epub"
+        new.write_bytes(b"REPAIRED")
+        con = sqlite3.connect(root / "metadata.db")
+        try:
+            con.execute("DELETE FROM data")
+            con.commit()
+        finally:
+            con.close()
+        env = {k: v for k, v in os.environ.items() if k != "CALIBRE_DBPATH"}
+        env["CALIBRE_DBPATH"] = str(root)
+        with mock.patch.dict(os.environ, env, clear=True):
+            with contextlib.redirect_stderr(io.StringIO()) as err:
+                install_format(padded, new)
+        self.assertEqual(padded.read_bytes(), b"REPAIRED")
+        self.assertFalse((book_dir / "Bad Name.epub").exists())
+        self.assertEqual(self._rows(root), [])
+        self.assertIn("not registrable as a Calibre format name", err.getvalue())
+
+    def test_own_extension_stem_refused_before_placement(self):
+        # The stem mirror also refuses a stem carrying the format's own
+        # extension ("Book.epub" from "Book.epub.epub"): add_format would
+        # reject the row after the copy, so the preflight refuses first.
+        import contextlib
+        import io
+        import os
+
+        root = make_library(Path(self.tmp.name) / "lib8", dir_id=1)
+        book_dir = root / "Author" / "Title (1)"
+        doubled = book_dir / "Book.epub.epub"
+        doubled.write_bytes(b"OLD")
+        new = root / "repaired.epub"
+        new.write_bytes(b"REPAIRED")
+        con = sqlite3.connect(root / "metadata.db")
+        try:
+            con.execute("DELETE FROM data")
+            con.commit()
+        finally:
+            con.close()
+        env = {k: v for k, v in os.environ.items() if k != "CALIBRE_DBPATH"}
+        env["CALIBRE_DBPATH"] = str(root)
+        with mock.patch.dict(os.environ, env, clear=True):
+            with contextlib.redirect_stderr(io.StringIO()) as err:
+                install_format(doubled, new)
+        self.assertEqual(doubled.read_bytes(), b"REPAIRED")
+        self.assertEqual(
+            sorted(p.name for p in book_dir.glob("*.epub")),
+            ["Book.epub.epub", "Title - Author.epub"],
+        )
+        self.assertEqual(self._rows(root), [])
+        self.assertEqual(self._dirtied(root), [])
+        self.assertIn("not registrable as a Calibre format name", err.getvalue())
+
     def test_stray_file_in_book_dir_leaves_row_alone(self):
         # The 2026-09-08 stray-size incident: an uncatalogued stray .epub inside
         # a book directory guessed the book id from the (id) fragment, and the

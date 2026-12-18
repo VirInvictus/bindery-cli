@@ -1198,8 +1198,15 @@ preserved, Calibre sees the new size, and the existing metadata and format
 rescan queues follow the write. The swap checks the original file's digest.
 A failed transaction leaves the original and its row in place. The CLI reports
 the apply error and retains the candidate in a temporary directory outside
-the library, with its path in the report. New-format registration uses
-`add_format()` after atomic file placement.
+the library, with its path in the report. New-format registration refuses
+before anything is placed a file stem cquarry's format-name guards would
+refuse (evaluated on the stripped stem: empty, the format's own extension,
+not a single safe path component on every platform, which includes any colon
+spelling) and a stem whose stripped form differs from itself, since
+registration strips first and the row must name the placed file; a refused
+stem never leaves an unregistered copy in the book directory and receives
+the ordinary in-place repair without registering a row. Registration then
+uses `add_format()` after atomic file placement.
 
 The Calibre ID is resolved through one read-only path-to-ID map per run.
 Without a catalogue match, a directory name ending in `(N)` supplies a

@@ -1,5 +1,23 @@
 # bindery-cli Patch Notes
 
+## v1.20.1 (2026-12-18): Preflight the format-stem guard before placing the file
+
+`library --apply --install-to-calibre` registering a fresh EPUB row now
+refuses, before the file is copied into the book directory, any stem
+cquarry's format-name guards would refuse (evaluated on the stripped stem:
+empty, the format's own extension, an unsafe single path component, any
+colon spelling) and any stem whose stripped form differs from itself, since
+registration strips first and the row must name the placed file. cquarry 2.10.1 made `add_format()`
+raise on such stems, so the previous place-then-register order left an
+unregistered copy behind; the preflight keeps the refusal ahead of the copy
+and the existing warning path (repaired file saved in place, catalog row
+untouched) as the failure shape. The shared warning message now says the
+Calibre catalog was not updated, since a refused fresh registration has no
+prior row to go stale. The cquarry floor rises to 2.10.1 and the lock
+resolves 2.12.1.
+
+Suite: 1393 tests.
+
 ## v1.20.0 (2026-12-15): Retry rejected single-book repairs with fewer flags
 
 `repair --bisect-on-reject` tries up to six alternatives after the gate
