@@ -29,7 +29,7 @@ runs `python -m oceanstrip` is dead.
   `PATH`. `--install-to-calibre` needs no external binary; it goes through cquarry's
   write module. Before adding any further Python package, stop and ask.
 - **CLI surface contract.** bindery is the reference implementation of the workspace
-  CLI machine-surface contract (`~/.gitrepos/CLAUDE.md`, Throughlines). Machine help
+  CLI machine-surface contract (`~/.gitrepos/AGENTS.md`, Throughlines). Machine help
   carries exit contracts and gate annotations (`--help-json`). Errors are one clean
   line on stderr, never a traceback. Missing-input paths are usage-class errors on
   stderr. User-facing surfaces are additive-only after 1.0 (spec-stated).
