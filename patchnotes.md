@@ -1,5 +1,22 @@
 # bindery-cli Patch Notes
 
+## v1.21.1 (2026-12-18): Retire the audit's raw metadata.db queries
+
+`audit --library` reads its book census through cquarry's public bulk
+readers (`get_all_books` and `get_format_path`) instead of raw
+`db.conn.cursor()` SQL, so the audit door no longer reaches past cquarry
+to the metadata.db schema. The reader swap carries one visible change:
+a book's display tag is now the alphabetically-first tag rather than the
+first row in link-table insertion order, which is deterministic across
+audits of the same library. Issue #169's library-write half stays open:
+the registering branch's transactional adoption needs an adopt-untracked
+mode `add_format_file` does not have yet (it refuses destinations where
+an untracked file already exists, which is that branch's normal shape),
+and the replace branch's identity proof needs a public path reader on
+the write handle. Both are gated on cquarry API additions.
+
+Suite: 1396 tests.
+
 ## v1.21.0 (2026-12-18): Keep name-anchor note links when stripping broken anchors
 
 `--strip-broken-anchors` no longer removes links whose target is an

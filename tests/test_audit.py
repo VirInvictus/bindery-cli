@@ -2016,6 +2016,12 @@ class TestAuditJson(unittest.TestCase):
                     last_modified TEXT, series_index REAL DEFAULT 1.0, path TEXT, uuid TEXT);
                 CREATE TABLE authors (id INTEGER PRIMARY KEY, name TEXT, sort TEXT, link TEXT);
                 CREATE TABLE books_authors_link (id INTEGER PRIMARY KEY, book INT, author INT);
+                CREATE TABLE series (id INTEGER PRIMARY KEY, name TEXT, sort TEXT, link TEXT);
+                CREATE TABLE books_series_link (id INTEGER PRIMARY KEY, book INT, series INT);
+                CREATE TABLE publishers (id INTEGER PRIMARY KEY, name TEXT, sort TEXT, link TEXT);
+                CREATE TABLE books_publishers_link (id INTEGER PRIMARY KEY, book INT, publisher INT);
+                CREATE TABLE ratings (id INTEGER PRIMARY KEY, rating INT, link TEXT DEFAULT '');
+                CREATE TABLE books_ratings_link (id INTEGER PRIMARY KEY, book INT, rating INT);
                 CREATE TABLE tags (id INTEGER PRIMARY KEY, name TEXT, link TEXT);
                 CREATE TABLE books_tags_link (id INTEGER PRIMARY KEY, book INT, tag INT);
                 CREATE TABLE languages (id INTEGER PRIMARY KEY, lang_code TEXT, link TEXT);
@@ -2087,6 +2093,12 @@ class TestAuditJson(unittest.TestCase):
                     last_modified TEXT, series_index REAL DEFAULT 1.0, path TEXT, uuid TEXT);
                 CREATE TABLE authors (id INTEGER PRIMARY KEY, name TEXT, sort TEXT, link TEXT);
                 CREATE TABLE books_authors_link (id INTEGER PRIMARY KEY, book INT, author INT);
+                CREATE TABLE series (id INTEGER PRIMARY KEY, name TEXT, sort TEXT, link TEXT);
+                CREATE TABLE books_series_link (id INTEGER PRIMARY KEY, book INT, series INT);
+                CREATE TABLE publishers (id INTEGER PRIMARY KEY, name TEXT, sort TEXT, link TEXT);
+                CREATE TABLE books_publishers_link (id INTEGER PRIMARY KEY, book INT, publisher INT);
+                CREATE TABLE ratings (id INTEGER PRIMARY KEY, rating INT, link TEXT DEFAULT '');
+                CREATE TABLE books_ratings_link (id INTEGER PRIMARY KEY, book INT, rating INT);
                 CREATE TABLE tags (id INTEGER PRIMARY KEY, name TEXT, link TEXT);
                 CREATE TABLE books_tags_link (id INTEGER PRIMARY KEY, book INT, tag INT);
                 CREATE TABLE languages (id INTEGER PRIMARY KEY, lang_code TEXT, link TEXT);
@@ -2100,6 +2112,12 @@ class TestAuditJson(unittest.TestCase):
             )
             conn.execute("INSERT INTO authors (id,name) VALUES (1,'Author')")
             conn.execute("INSERT INTO books_authors_link (book,author) VALUES (1,1)")
+            # two tags whose link-table id order disagrees with the display
+            # order: the reader's name-ordered list must surface "Alpha"
+            conn.execute("INSERT INTO tags (id,name) VALUES (1,'Zeta'), (2,'Alpha')")
+            conn.execute(
+                "INSERT INTO books_tags_link (id,book,tag) VALUES (1,1,1), (2,1,2)"
+            )
             conn.execute(
                 "INSERT INTO data (book,format,name) VALUES (1,'EPUB','T - Author')"
             )
@@ -2135,6 +2153,9 @@ class TestAuditJson(unittest.TestCase):
                 os.chdir(old)
         self.assertEqual(rc, 1)
         self.assertIn("CORRUPT", buf.getvalue())
+        # the display tag column shows the alphabetically-first tag, not the
+        # link-table insertion order (issue #169's reader swap)
+        self.assertIn("[Alpha]", buf.getvalue())
 
 
 class TestNavPropertyAndDuplicates(unittest.TestCase):
@@ -2240,6 +2261,12 @@ class TestLibraryTagEndToEnd(unittest.TestCase):
                     last_modified TEXT, series_index REAL DEFAULT 1.0, path TEXT, uuid TEXT);
                 CREATE TABLE authors (id INTEGER PRIMARY KEY, name TEXT, sort TEXT, link TEXT);
                 CREATE TABLE books_authors_link (id INTEGER PRIMARY KEY, book INT, author INT);
+                CREATE TABLE series (id INTEGER PRIMARY KEY, name TEXT, sort TEXT, link TEXT);
+                CREATE TABLE books_series_link (id INTEGER PRIMARY KEY, book INT, series INT);
+                CREATE TABLE publishers (id INTEGER PRIMARY KEY, name TEXT, sort TEXT, link TEXT);
+                CREATE TABLE books_publishers_link (id INTEGER PRIMARY KEY, book INT, publisher INT);
+                CREATE TABLE ratings (id INTEGER PRIMARY KEY, rating INT, link TEXT DEFAULT '');
+                CREATE TABLE books_ratings_link (id INTEGER PRIMARY KEY, book INT, rating INT);
                 CREATE TABLE tags (id INTEGER PRIMARY KEY, name TEXT, link TEXT);
                 CREATE TABLE books_tags_link (id INTEGER PRIMARY KEY, book INT, tag INT);
                 CREATE TABLE languages (id INTEGER PRIMARY KEY, lang_code TEXT, link TEXT);

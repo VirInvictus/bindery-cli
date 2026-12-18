@@ -3057,31 +3057,36 @@ def run_library(
         print(f"ERROR: cannot open {db_path}: {e}")
         return 2
     try:
-        cur = db.conn.cursor()
+        try:
+            # Public bulk readers carry the schema joins and the canonical
+            # path layout (issue #169), so the audit no longer drops to raw
+            # SQL. The audit's own book-id order is applied here; one note
+            # changes with the reader: a book's tag list arrives name-ordered
+            # instead of in link-table insertion order, so the display tag
+            # column shows the alphabetically-first tag (deterministic
+            # across audits). The census joins the full Calibre schema, so a
+            # damaged or hand-rolled database missing one of those tables
+            # fails here with one clean line, like the open above.
+            books = sorted(db.get_all_books(), key=lambda r: int(r["id"]))
+        except Exception as e:
+            print(f"ERROR: cannot read {db_path}: {e}")
+            return 2
         booktags: dict[int, list[str]] = {}
-        for bid, tname in cur.execute(
-            "SELECT bt.book, t.name FROM books_tags_link bt JOIN tags t ON t.id = bt.tag"
-        ):
-            booktags.setdefault(bid, []).append(tname)
         declared: dict[int, set[str]] = {}
-        for bid, lang in cur.execute(
-            "SELECT bl.book, l.lang_code FROM books_languages_link bl "
-            "JOIN languages l ON l.id = bl.lang_code"
-        ):
-            declared.setdefault(bid, set()).add(lang)
-        rows = cur.execute(
-            "SELECT b.id, b.title FROM books b "
-            "JOIN data d ON d.book = b.id WHERE d.format = 'EPUB' ORDER BY b.id"
-        ).fetchall()
+        for row in books:
+            bid = int(row["id"])
+            booktags[bid] = list(row.get("tags") or [])
+            declared[bid] = set(row.get("languages") or [])
         # Canonical path resolution (library root / books.path / name.epub)
         # comes from cquarry so the layout logic lives in exactly one place.
         epubs = [
             (
-                bid,
-                title,
-                Path(db.get_format_path(bid, "EPUB", verify=False)),
+                int(row["id"]),
+                row["title"],
+                Path(db.get_format_path(int(row["id"]), "EPUB", verify=False)),
             )
-            for bid, title in rows
+            for row in books
+            if "EPUB" in (row.get("formats") or [])
         ]
     finally:
         db.close()
