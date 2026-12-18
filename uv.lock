@@ -8,7 +8,7 @@ resolution-markers = [
 
 [[package]]
 name = "bindery-cli"
-version = "1.21.1"
+version = "1.21.2"
 source = { editable = "." }
 dependencies = [
     { name = "cquarry", marker = "python_full_version >= '3.14'" },
@@ -23,7 +23,7 @@ reserialize = [
 
 [package.metadata]
 requires-dist = [
-    { name = "cquarry", marker = "python_full_version >= '3.14'", specifier = ">=2.10.1" },
+    { name = "cquarry", marker = "python_full_version >= '3.14'", specifier = ">=2.14.0" },
     { name = "html5lib", marker = "extra == 'reserialize'", specifier = ">=1.1" },
     { name = "tqdm" },
     { name = "vir-tui", marker = "python_full_version >= '3.14'", specifier = ">=2.6.0" },
@@ -41,11 +41,11 @@ wheels = [
 
 [[package]]
 name = "cquarry"
-version = "2.12.1"
+version = "2.14.0"
 source = { registry = "https://pypi.org/simple" }
-sdist = { url = "https://files.pythonhosted.org/packages/e1/0c/0bcd96d73b20a4ff6587aed13f39ab35760e4dd652c96518c39aa9355763/cquarry-2.12.1.tar.gz", hash = "sha256:5fc6ba42be5f4dc82a27a73bafb0faa477742b6b8909f75e5eeb4db3a4480d04", size = 570688, upload-time = "2026-12-18T08:44:08.075Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/af/7e/2fb9376a8eac447961af02addc339a61b4196887554415a25a702addb143/cquarry-2.14.0.tar.gz", hash = "sha256:6828ea550859ad6ef14fb19330e41f325af0278bd3494cb0d5f3790c2d846653", size = 575775, upload-time = "2026-12-18T21:28:34.158Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/5f/f5/81db64619442c8da4480327c28a67642f599303851e096ae61312970eb50/cquarry-2.12.1-py3-none-any.whl", hash = "sha256:a638f695b030430af16b4952a62cc94aa2d7e084265581851b56c8b667720d8e", size = 246371, upload-time = "2026-12-18T08:44:06.899Z" },
+    { url = "https://files.pythonhosted.org/packages/77/d5/006e80d3322d861389cf023b4e62f5a98a4160281f3f83cb7ff698bd2479/cquarry-2.14.0-py3-none-any.whl", hash = "sha256:b326ba6ff2c546ea3ba42761bc9f01c06c5c64f1c6750a673cb8ef274c8ecd96", size = 247581, upload-time = "2026-12-18T21:28:32.569Z" },
 ]
 
 [[package]]

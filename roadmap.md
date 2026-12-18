@@ -38,6 +38,7 @@ The plugin vendors the core and never gates (the epubcheck latency ruling).
 | The 2026-12-01 issue sweep | v1.3.1-v1.6.1 | seventeen issues triaged in seven batches: the audit loader's extensionless-spine and extensionless-cache fixes, the rename rewrite's ampersand escaping, the fast-sweep fold (`bindery fast-sweep`), the one-styling-surface `_ui` adapter with `--theme`, the watermark single-scan, the OPF-hygiene four, the media reference graph, the advisory `a11y` analyzer, `--diff`, the 2.0-C readiness ports (`bindery.upgrade`), placeholder-title handling, and image extension repair |
 | Core architecture program | v1.7.1-v1.7.5 | Shared report and fixture builders, plugin validation, the `RepairSpec` registry, CLI and audit module boundaries, bounded source archive caching, and ordered repair stages that reuse the prepared content |
 | Validator selection and comparison | v1.7.0, v1.8.0–v1.9.0 | Fast-sweep comparison, optional epubveri repair validation, and observe comparisons between validators. Completed 2026-12-04. |
+| The 2026-12-18 issue sweep | v1.20.1-v1.21.2 | the format-stem preflight on registration (#182), the name-anchor conversion for `--strip-broken-anchors` (#179), both halves of the cquarry parity adoption (#169: the audit's public bulk readers, then `install_format` on the transactional `replace_format_file` / `add_format_file` APIs with the guarded two-step fallback for divergent registration names), the damaged-schema clean-line exit, and the #117 2.0 retirement decisions |
 
 ## Open work
 
