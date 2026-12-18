@@ -19,6 +19,7 @@ from bindery.epub import (
     _resolve_href,
     collect_item_properties,
     collect_undeclared_resources,
+    convert_name_anchors_doc,
     declare_missing_manifest_items,
     downgrade_epub3_tags,
     encode_bracket_refs,
@@ -1549,6 +1550,102 @@ class TestStripBrokenAnchors(unittest.TestCase):
 
     def tearDown(self):
         self.tmp.cleanup()
+
+    def _build_name_anchors(self, version_attr: str = "") -> None:
+        """issue #179 (Word HTML export): every note anchor is name-only,
+        and the census counted id/xml:id alone."""
+        version = f' version="{version_attr}"' if version_attr else ""
+        opf = (
+            '<?xml version="1.0"?>'
+            '<package xmlns="http://www.idpf.org/2007/opf"'
+            + version
+            + ' unique-identifier="bookid">'
+            '<metadata xmlns:dc="http://purl.org/dc/elements/1.1/">'
+            '<dc:identifier id="bookid">urn:uuid:U</dc:identifier>'
+            "</metadata>"
+            "<manifest>"
+            '<item href="a.xhtml" id="a" media-type="application/xhtml+xml"/>'
+            '<item href="b.xhtml" id="b" media-type="application/xhtml+xml"/>'
+            "</manifest>"
+            '<spine><itemref idref="a"/><itemref idref="b"/></spine>'
+            "</package>"
+        )
+        doc_a = (
+            '<?xml version="1.0"?>'
+            '<html xmlns="http://www.w3.org/1999/xhtml"><head><title>t</title>'
+            "</head><body>"
+            '<p>Text<a href="#_ftn1" name="_ftnref1">[1]</a></p>'
+            '<p><a href="#_ftnref1" name="_ftn1">[1]</a> The note.</p>'
+            "</body></html>"
+        )
+        doc_b = (
+            '<?xml version="1.0"?>'
+            '<html xmlns="http://www.w3.org/1999/xhtml"><head><title>t</title>'
+            "</head><body>"
+            '<a href="a.xhtml#_ftnref1">back</a>'
+            '<a href="a.xhtml#ghost">cross</a>'
+            "</body></html>"
+        )
+        with zipfile.ZipFile(self.src, "w", zipfile.ZIP_DEFLATED) as z:
+            z.writestr("mimetype", "application/epub+zip")
+            z.writestr("OEBPS/a.xhtml", doc_a)
+            z.writestr("OEBPS/b.xhtml", doc_b)
+            z.writestr("OEBPS/content.opf", opf)
+
+    def test_name_anchor_hrefs_survive_and_ids_added(self):
+        self._build_name_anchors()
+        report = repair_epub(self.src, self.dst, RepairFlags(strip_anchors=True))
+        self.assertEqual(report.fixes.get("anchor_name_ids_added"), 2)
+        self.assertEqual(report.fixes.get("broken_fragment_hrefs_stripped"), 1)
+        with zipfile.ZipFile(self.dst) as z:
+            a = z.read("OEBPS/a.xhtml").decode()
+            b = z.read("OEBPS/b.xhtml").decode()
+        # the note links survive: every name anchor gained a matching id
+        self.assertIn('<a href="#_ftn1" name="_ftnref1" id="_ftnref1">', a)
+        self.assertIn('<a href="#_ftnref1" name="_ftn1" id="_ftn1">', a)
+        self.assertIn('<a href="a.xhtml#_ftnref1">back</a>', b)
+        # a genuinely dead fragment still strips
+        self.assertIn("<a>cross</a>", b)
+
+    def test_epub3_name_anchor_drops_the_name_attribute(self):
+        self._build_name_anchors(version_attr="3.0")
+        report = repair_epub(self.src, self.dst, RepairFlags(strip_anchors=True))
+        self.assertEqual(report.fixes.get("anchor_name_ids_added"), 2)
+        with zipfile.ZipFile(self.dst) as z:
+            a = z.read("OEBPS/a.xhtml").decode()
+        self.assertIn('<a href="#_ftn1" id="_ftnref1">', a)
+        self.assertIn('<a href="#_ftnref1" id="_ftn1">', a)
+        self.assertNotIn(" name=", a)
+
+    def test_name_anchor_conversion_edges(self):
+        # duplicates: the first claim wins, the second keeps the plain
+        # behavior; an invalid XML name never converts; a name equal to an
+        # existing id already resolves and is left alone; the pass is
+        # idempotent.
+        dup = '<a name="dup">a</a><a name="dup">b</a>'
+        outd, nd = convert_name_anchors_doc(dup, epub3=False)
+        self.assertEqual(nd, {"anchor_name_ids_added": 1})
+        self.assertEqual(outd, '<a name="dup" id="dup">a</a><a name="dup">b</a>')
+        mixed = '<a href="#x" name="1bad">t</a><a href="#y" name="ok">u</a>'
+        outb, nb = convert_name_anchors_doc(mixed, epub3=False)
+        self.assertEqual(nb, {"anchor_name_ids_added": 1})
+        self.assertEqual(
+            outb, '<a href="#x" name="1bad">t</a><a href="#y" name="ok" id="ok">u</a>'
+        )
+        exist = '<div id="x">t</div><a href="#x" name="x">a</a>'
+        oute, ne = convert_name_anchors_doc(exist, epub3=False)
+        self.assertEqual(ne, {})
+        self.assertEqual(oute, exist)
+        again, na = convert_name_anchors_doc(outd, epub3=False)
+        self.assertEqual(na, {})
+        self.assertEqual(again, outd)
+        # an anchor already carrying either id spelling never gains a
+        # second, disagreeing id: xml:id counts as identity exactly as the
+        # claimed set does
+        for spelling in ('<a id="y" name="x">a</a>', '<a xml:id="y" name="x">a</a>'):
+            outi, ni = convert_name_anchors_doc(spelling, epub3=False)
+            self.assertEqual(ni, {})
+            self.assertEqual(outi, spelling)
 
     def _build(self):
         opf = (

@@ -417,7 +417,14 @@ EPUB 2 declaration).
   extends only with a named finding. Fragments are compared after the decode chain
   the href resolver applies to paths (XML entities, then RFC 3986 percent-decoding),
   so a valid link to a non-ASCII id (`href="#caf%C3%A9"` naming
-  `<h2 id="café">`) is kept, not stripped.
+  `<h2 id="café">`) is kept, not stripped. A link whose target is an
+  `<a name="x">` anchor does not strip: before the census, such anchors gain
+  a matching `id` when the value is a valid XML name that no existing id or
+  already-converted name claims, so the link keeps resolving (issue #179:
+  Word's HTML export names every note anchor this way). On EPUB 3 the
+  obsolete `name` attribute drops in the same edit; EPUB 2 keeps both
+  spellings. A name that cannot convert keeps the plain behavior: its
+  inbound hrefs strip as unresolvable.
 - **`--prune-dangling-ncx-targets`**: remove NCX `navPoint`/`navTarget`/`pageTarget`
   elements whose `<content src>` names a document the archive does not contain
   (RSC-007 raised from toc.ncx). This is the class the prune flag cannot reach
@@ -888,7 +895,9 @@ clean non-UTF-8 file cannot be silently mangled. A document that is not valid UT
 at all (windows-1252, UTF-16) is never decoded-with-replacement and re-encoded: it is
 copied byte-for-byte, counted in the report (`non_utf8_docs_skipped`), and left for
 manual repair. The anchor pass (`--strip-broken-anchors`) runs after every other
-content fix. It indexes IDs from prepared content and uses that same text in the
+content fix. Its pipeline stage converts name-only anchors to carry matching
+ids (EPUB 3 drops the obsolete `name` spelling) before the census, so those
+targets count. It indexes IDs from prepared content and uses that same text in the
 archive writer. The content census and the writer share one member classification,
 which excludes non-HTML `.xml` sidecars. The census reads actual `id` and `xml:id`
 attributes outside comments and CDATA and decodes XML character references

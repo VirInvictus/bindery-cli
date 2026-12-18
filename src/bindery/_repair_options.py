@@ -524,9 +524,19 @@ _REPAIR_SPECS: dict[str, list[RepairSpec]] = {
             'link to a non-ASCII id (`#caf%C3%A9` naming `id="café"`) is kept. When '
             "NCX fragments are stripped, the always-on playOrder pass re-runs on the "
             "final navMap, so two fragments collapsing onto one document cannot leave "
-            "the playOrder contract violated.",
+            "the playOrder contract violated."
+            "\n\n"
+            'A link whose target is an `<a name="x">` anchor does not strip: '
+            "before the census, such anchors gain a matching `id` when the value is "
+            "a valid XML name that no existing id claims (Word's HTML export names "
+            "every note anchor this way), so the link keeps resolving. On EPUB 3 "
+            "the obsolete `name` attribute drops in the same edit; EPUB 2 keeps "
+            "both spellings. A name that cannot convert (a duplicate, or not a "
+            "valid XML name) keeps the plain behavior: its inbound hrefs strip as "
+            "unresolvable.",
             flag_field="strip_anchors",
             counters=(
+                "anchor_name_ids_added",
                 "broken_fragment_hrefs_stripped",
                 "ncx_fragments_stripped",
                 "guide_fragments_stripped",

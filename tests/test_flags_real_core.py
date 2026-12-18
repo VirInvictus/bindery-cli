@@ -368,7 +368,10 @@ def _fixtures() -> dict:
                 "OEBPS/content.opf": _opf(
                     [c1, _item("c2", "c2.xhtml")], [r1, _ref("c2")]
                 ),
-                "OEBPS/c1.xhtml": _doc('<a href="c2.xhtml#nope">text</a>'),
+                "OEBPS/c1.xhtml": _doc(
+                    '<a href="c2.xhtml#nope">text</a>'
+                    '<a href="#note1" name="note1">note</a>'
+                ),
                 "OEBPS/c2.xhtml": _doc("<p>no ids here</p>"),
             },
             "broken_fragment_hrefs_stripped",
@@ -974,6 +977,11 @@ class FlagEndToEndTests(unittest.TestCase):
         self.assertGreaterEqual(
             self._fixes_for("--strip-broken-anchors")["broken_fragment_hrefs_stripped"],
             1,
+        )
+        # issue #179: the name-only anchor converts before the census, and
+        # its inbound link survives the same argv-driven run
+        self.assertGreaterEqual(
+            self._fixes_for("--strip-broken-anchors")["anchor_name_ids_added"], 1
         )
 
     def test_prune_dangling_ncx_targets(self):
