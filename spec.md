@@ -1215,7 +1215,14 @@ spelling) and a stem whose stripped form differs from itself, since
 registration strips first and the row must name the placed file; a refused
 stem never leaves an unregistered copy in the book directory and receives
 the ordinary in-place repair without registering a row. Registration then
-uses `add_format()` after atomic file placement.
+runs through cquarry's transactional `add_format_file(adopt_untracked=True)`:
+the repaired file stages over the untracked stray inside the write batch, so
+row and file commit together and a failed batch restores the stray. cquarry
+derives the registered name from the book's own catalog (the first catalogued
+format's name, else constructed from the title and author); when that
+derivation differs from the stray's own name, the batch aborts and
+registration re-runs as a guarded `add_format()` after atomic file placement,
+so the stray registers under its own name.
 
 The Calibre ID is resolved through one read-only path-to-ID map per run.
 Without a catalogue match, a directory name ending in `(N)` supplies a

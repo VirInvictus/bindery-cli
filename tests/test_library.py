@@ -789,6 +789,196 @@ class TestInstallFormat(unittest.TestCase):
         self.assertEqual(self._rows(root), [("EPUB", "Title - Author", 8)])
         self.assertEqual(self._dirtied(root), [1])
 
+    def test_registration_adopts_transactionally_without_hand_placement(self):
+        # issue #169: a stray whose row was lost registers through cquarry's
+        # adopt-untracked mode, so the row and the placed file commit in one
+        # batch; bindery never hand-places with atomic_replace + add_format.
+        import os
+
+        from cquarry.write import WritableCalibreDB
+
+        adopt_calls = []
+
+        class SpyDB(WritableCalibreDB):
+            def add_format_file(self, *args, **kwargs):
+                adopt_calls.append(kwargs.get("adopt_untracked"))
+                return super().add_format_file(*args, **kwargs)
+
+        root = make_library(Path(self.tmp.name) / "lib11", dir_id=1)
+        book_dir = root / "Author" / "Title (1)"
+        stray = book_dir / "Title - Author.epub"
+        new = root / "repaired.epub"
+        new.write_bytes(b"REPAIRED")
+        con = sqlite3.connect(root / "metadata.db")
+        try:
+            con.execute("DELETE FROM data")
+            con.commit()
+        finally:
+            con.close()
+        env = {k: v for k, v in os.environ.items() if k != "CALIBRE_DBPATH"}
+        env["CALIBRE_DBPATH"] = str(root)
+        with (
+            mock.patch("cquarry.write.WritableCalibreDB", SpyDB),
+            mock.patch("bindery.library.atomic_replace") as hand_place,
+            mock.patch.dict(os.environ, env, clear=True),
+        ):
+            install_format(stray, new)
+        self.assertEqual(adopt_calls, [True])
+        self.assertEqual(hand_place.call_args_list, [])
+        self.assertEqual(stray.read_bytes(), b"REPAIRED")
+        self.assertEqual(
+            self._rows(root), [("EPUB", "Title - Author", len(b"REPAIRED"))]
+        )
+        self.assertEqual(self._dirtied(root), [1])
+
+    def test_registration_falls_back_when_the_derived_name_diverges(self):
+        # cquarry derives a registration name from the book's own metadata
+        # (constructed from its title and author here); a stray named anything
+        # else would come out of the adopt as a second file under the derived
+        # name with the stray left unregistered. The batch aborts and the
+        # guarded two-step registers the file under its own name, as this
+        # branch always has.
+        import contextlib
+        import io
+        import os
+
+        root = make_library(Path(self.tmp.name) / "lib12", dir_id=1)
+        book_dir = root / "Author" / "Title (1)"
+        stray = book_dir / "Hand Named.epub"
+        stray.write_bytes(b"STRAY")
+        derived = book_dir / "Title - Author.epub"
+        new = root / "repaired.epub"
+        new.write_bytes(b"REPAIRED")
+        con = sqlite3.connect(root / "metadata.db")
+        try:
+            con.execute("DELETE FROM data")
+            con.commit()
+        finally:
+            con.close()
+        env = {k: v for k, v in os.environ.items() if k != "CALIBRE_DBPATH"}
+        env["CALIBRE_DBPATH"] = str(root)
+        with mock.patch.dict(os.environ, env, clear=True):
+            with contextlib.redirect_stderr(io.StringIO()):
+                install_format(stray, new)
+        self.assertEqual(stray.read_bytes(), b"REPAIRED")
+        # the abort restored the untracked neighbor and the two-step placed
+        # the repair under the stray's own name, registered as such
+        self.assertEqual(derived.read_bytes(), b"EPUB")
+        self.assertEqual(
+            sorted(p.name for p in book_dir.glob("*.epub")),
+            ["Hand Named.epub", "Title - Author.epub"],
+        )
+        self.assertEqual(list(book_dir.glob(".cquarry-format-*")), [])
+        self.assertEqual(self._rows(root), [("EPUB", "Hand Named", len(b"REPAIRED"))])
+        self.assertEqual(self._dirtied(root), [1])
+
+    def test_adopt_commit_failure_rolls_back_and_saves_in_place(self):
+        # The adopt's transactional guarantee (issue #169): a failure at
+        # commit rolls the registration AND the staged file back, so the
+        # stray keeps no half-written bytes and no row lands; the repair is
+        # then saved in place by the registering failure handler. (The
+        # assertions pin the end state the handler produces; cquarry's own
+        # suite pins the undo of the staged file itself.)
+        import contextlib
+        import io
+        import os
+
+        from cquarry.write import WritableCalibreDB
+
+        def deny_commit(action, operation, *_):
+            if action == sqlite3.SQLITE_TRANSACTION and operation == "COMMIT":
+                return sqlite3.SQLITE_DENY
+            return sqlite3.SQLITE_OK
+
+        class CommitFailingDB(WritableCalibreDB):
+            def __enter__(self):
+                self.conn.set_authorizer(deny_commit)
+                return super().__enter__()
+
+        root = make_library(Path(self.tmp.name) / "lib13", dir_id=1)
+        book_dir = root / "Author" / "Title (1)"
+        stray = book_dir / "Title - Author.epub"
+        new = root / "repaired.epub"
+        new.write_bytes(b"REPAIRED")
+        con = sqlite3.connect(root / "metadata.db")
+        try:
+            con.execute("DELETE FROM data")
+            con.commit()
+        finally:
+            con.close()
+        env = {k: v for k, v in os.environ.items() if k != "CALIBRE_DBPATH"}
+        env["CALIBRE_DBPATH"] = str(root)
+        with (
+            mock.patch("cquarry.write.WritableCalibreDB", CommitFailingDB),
+            mock.patch.dict(os.environ, env, clear=True),
+            contextlib.redirect_stderr(io.StringIO()) as err,
+        ):
+            install_format(stray, new)
+        self.assertEqual(stray.read_bytes(), b"REPAIRED")
+        self.assertEqual(self._rows(root), [])
+        self.assertEqual(self._dirtied(root), [])
+        self.assertEqual(list(book_dir.glob(".cquarry-format-*")), [])
+        self.assertIn("catalog was not updated", err.getvalue())
+
+    def test_epub_row_in_the_retry_window_is_never_stomped(self):
+        # The fallback re-locks metadata.db in a second batch, and the window
+        # between the aborted adopt batch and that lock is not linearizable:
+        # a concurrent writer can register the book's EPUB there. The
+        # two-step then refuses rather than place and add_format over the new
+        # row (that would write this file's size over another writer's
+        # registration, the 2026-09-08 stray-size rule); the repair is saved
+        # in place and the concurrent row stands untouched.
+        import contextlib
+        import io
+        import os
+
+        from cquarry.write import WritableCalibreDB
+
+        locks = {"n": 0}
+
+        class ConcurrentWriterDB(WritableCalibreDB):
+            def __enter__(self):
+                locks["n"] += 1
+                if locks["n"] == 2:
+                    # the concurrent writer's registration lands just before
+                    # the fallback's lock; size 10, not this file's 8
+                    con = sqlite3.connect(Path(self.db_path))
+                    try:
+                        con.execute(
+                            "INSERT INTO data (book, format, name, "
+                            "uncompressed_size) VALUES (1, 'EPUB', "
+                            "'Title - Author', 10)"
+                        )
+                        con.commit()
+                    finally:
+                        con.close()
+                return super().__enter__()
+
+        root = make_library(Path(self.tmp.name) / "lib14", dir_id=1)
+        book_dir = root / "Author" / "Title (1)"
+        stray = book_dir / "Hand Named.epub"
+        stray.write_bytes(b"STRAY")
+        new = root / "repaired.epub"
+        new.write_bytes(b"REPAIRED")
+        con = sqlite3.connect(root / "metadata.db")
+        try:
+            con.execute("DELETE FROM data")
+            con.commit()
+        finally:
+            con.close()
+        env = {k: v for k, v in os.environ.items() if k != "CALIBRE_DBPATH"}
+        env["CALIBRE_DBPATH"] = str(root)
+        with (
+            mock.patch("cquarry.write.WritableCalibreDB", ConcurrentWriterDB),
+            mock.patch.dict(os.environ, env, clear=True),
+            contextlib.redirect_stderr(io.StringIO()) as err,
+        ):
+            install_format(stray, new)
+        self.assertEqual(stray.read_bytes(), b"REPAIRED")
+        self.assertEqual(self._rows(root), [("EPUB", "Title - Author", 10)])
+        self.assertEqual(self._dirtied(root), [])
+        self.assertIn("leaving the catalog row untouched", err.getvalue())
+
 
 class TestAtomicReplaceFailure(unittest.TestCase):
     """atomic_replace's failure path: temp cleaned, target untouched, and the

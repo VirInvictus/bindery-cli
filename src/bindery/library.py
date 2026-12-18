@@ -208,6 +208,12 @@ class _UnverifiedBookId(Exception):
     metadata.db: the data row must never be updated from this file."""
 
 
+class _ForeignRegistration(Exception):
+    """cquarry's transactional registration derived a destination name that is
+    not the stray's own. The batch is aborted so the guarded two-step can
+    register the file under its own name, as this branch always has."""
+
+
 def _same_catalogued_file(target: Path, catalogued: Path) -> bool:
     """True when `target` and `catalogued` name the same existing file.
 
@@ -225,14 +231,18 @@ def _same_catalogued_file(target: Path, catalogued: Path) -> bool:
         return False
 
 
-def _verify_guess(book, row, target: Path, db_path: Path, book_id: int) -> None:
+def _verify_guess(
+    book, catalogued: Path | None, target: Path, db_path: Path, book_id: int
+) -> None:
     """A guessed ``(id)`` directory fragment may only drive a data-row update
     when metadata.db agrees the target IS that book's EPUB: the book row must
     exist, the file must live in the book's own directory, and (when an EPUB is
     catalogued) carry its stored name. Anything else is a stray file inside a
     book directory, and updating the row from it wrote the stray's size over
     the catalogued file's (the 2026-09-08 stray-size incident: a 999-byte file
-    untouched on disk while ``data`` recorded 8123 bytes)."""
+    untouched on disk while ``data`` recorded 8123 bytes). ``catalogued`` is
+    the book's catalogued EPUB path as cquarry resolves it, or None when no
+    EPUB is catalogued."""
     if book is None:
         raise _UnverifiedBookId(
             f"book {book_id} does not exist in metadata.db (a stale (id) directory)"
@@ -242,15 +252,14 @@ def _verify_guess(book, row, target: Path, db_path: Path, book_id: int) -> None:
         raise _UnverifiedBookId(
             f"{target.name} is not in book {book_id}'s catalogued directory"
         )
-    if row is not None and target.name.lower() != (row["name"] + ".epub").lower():
+    if catalogued is not None and target.name.lower() != catalogued.name.lower():
         # The name check is case-insensitive, so a case-variant stray passes
         # it; identity is proven with samefile (issue #60).
-        catalogued = Path(db_path).parent / book["path"] / (row["name"] + ".epub")
         if catalogued.exists() and _same_catalogued_file(target, catalogued):
             return  # a case-variant spelling of the catalogued file itself
         raise _UnverifiedBookId(
             f"{target.name} is not the catalogued EPUB of book {book_id} "
-            f"(data.name is {row['name']})"
+            f"(data.name is {catalogued.stem})"
         )
 
 
@@ -259,10 +268,14 @@ def install_format(
 ) -> None:
     """Install a repaired EPUB through cquarry's writer.
 
-    A verified existing EPUB and its row are replaced together. Failed writes
+    A verified existing EPUB and its row are replaced together through
+    replace_format_file, and a stray whose row was lost is registered through
+    add_format_file's adopt-untracked mode, both transactional. Failed writes
     raise FormatInstallError and leave new_file with the caller. A loose file
     or unverified target is repaired in place without updating the catalogue.
-    New-format registration still uses the existing add_format path.
+    A stray whose name diverges from the name cquarry derives for its book
+    falls back to the guarded add_format two-step, registering under the
+    stray's own name.
     """
     calibre_id: str | None = None
     guess_only = False
@@ -308,19 +321,31 @@ def install_format(
 
     registering_new = False
     placed = False
+    name = target.stem
     try:
         # Hold the catalogue write lock from the identity check through
         # installation, so the verified book path and row cannot change.
         with WritableCalibreDB(str(db_path)) as wdb, wdb.batch():
+            # The one raw read left in this function: cquarry's write handle
+            # exposes no public book-directory reader (catalogued_format_path
+            # needs the format row), and the guess verification below needs
+            # books.path whether or not an EPUB is catalogued (issue #169).
             book = wdb.conn.execute(
                 "SELECT path FROM books WHERE id = ?", (int(calibre_id),)
             ).fetchone()
-            row = wdb.conn.execute(
-                "SELECT name FROM data WHERE book = ? AND upper(format) = 'EPUB'",
-                (int(calibre_id),),
-            ).fetchone()
+            # The catalogued path resolves through cquarry's write-side
+            # reader inside the lock; its ValueError means no EPUB is
+            # catalogued, the registering branch's shape. verify stays off:
+            # a missing catalogued file is this function's own message below,
+            # not a FileNotFoundError.
+            try:
+                catalogued = Path(
+                    wdb.catalogued_format_path(int(calibre_id), "EPUB", verify=False)
+                )
+            except ValueError:
+                catalogued = None
             if guess_only:
-                _verify_guess(book, row, target, db_path, int(calibre_id))
+                _verify_guess(book, catalogued, target, db_path, int(calibre_id))
             elif book is None:
                 # The resolver's id comes from the format map, so a missing
                 # books row means the catalog changed under us; same handling,
@@ -328,13 +353,11 @@ def install_format(
                 raise _UnverifiedBookId(
                     f"book {calibre_id} has no row in metadata.db (stale catalog)"
                 )
-            if row is not None:
-                # The resolver's index keys are lowercased, so the id match is
-                # name-shape evidence, not file identity: prove the target IS
-                # the catalogued file before its row is rewritten (issue #60).
-                catalogued = (
-                    Path(db_path).parent / book["path"] / (row["name"] + ".epub")
-                )
+            if catalogued is not None:
+                # The id match is name-shape evidence, not file identity — the
+                # guess path's name check passes case-variant spellings too —
+                # so prove the target IS the catalogued file before its row is
+                # rewritten (issue #60). samefile is the identity test.
                 if not _same_catalogued_file(target, catalogued):
                     if not catalogued.exists():
                         raise _UnverifiedBookId(
@@ -351,11 +374,9 @@ def install_format(
                 )
             else:
                 registering_new = True
-                dest_dir = Path(db_path).parent / book["path"]
                 # Register the format under the name the file already carries
                 # (Calibre's "Title - Author" convention), not the repaired
                 # temp file's throwaway stem.
-                name = target.stem
                 stem = name.strip()
                 if (
                     stem != name
@@ -379,10 +400,83 @@ def install_format(
                         f"format file name {name!r} is not registrable as a "
                         "Calibre format name"
                     )
+                # The transactional adopt stages the repaired file over the
+                # stray inside cquarry's batch, so row and file land together
+                # and a failed batch restores the stray. cquarry derives the
+                # registered name itself (the book's first catalogued
+                # format's name, else constructed from the title and
+                # author), so the adopt only stands when that derivation
+                # agrees with the stray's own name; a divergent name aborts
+                # the batch and the handler below re-registers through the
+                # guarded two-step, which places the file under its own name.
+                wdb.add_format_file(
+                    int(calibre_id), "EPUB", new_file, adopt_untracked=True
+                )
+                registered = Path(
+                    wdb.catalogued_format_path(int(calibre_id), "EPUB", verify=False)
+                )
+                if not _same_catalogued_file(registered, target):
+                    raise _ForeignRegistration(registered.name)
+    except _ForeignRegistration:
+        # The aborted batch rolled the row and any staged file back; re-run
+        # the two-step this branch served before the adopt mode existed, so
+        # a divergent-name stray still registers under its own name.
+        try:
+            with WritableCalibreDB(str(db_path)) as wdb, wdb.batch():
+                book = wdb.conn.execute(
+                    "SELECT path FROM books WHERE id = ?", (int(calibre_id),)
+                ).fetchone()
+                if book is None:
+                    raise _UnverifiedBookId(
+                        f"book {calibre_id} has no row in metadata.db (stale catalog)"
+                    )
+                # The window between the aborted batch and this lock is not
+                # linearizable: a concurrent writer may have registered the
+                # book's EPUB there. The two-step must then refuse, or its
+                # placement and add_format would stomp that registration (the
+                # 2026-09-08 stray-size rule).
+                try:
+                    wdb.catalogued_format_path(int(calibre_id), "EPUB", verify=False)
+                except ValueError:
+                    pass
+                else:
+                    raise _UnverifiedBookId(
+                        f"book {calibre_id} gained an EPUB row while the "
+                        "registration was being retried"
+                    )
+                dest_dir = Path(db_path).parent / book["path"]
                 dest_dir.mkdir(parents=True, exist_ok=True)
                 atomic_replace(dest_dir / f"{name}.epub", new_file)
                 placed = True
                 wdb.add_format(int(calibre_id), "EPUB", name, new_file.stat().st_size)
+        except _UnverifiedBookId as e:
+            import sys
+
+            if not placed:
+                # The repair is never lost to a catalog mismatch: save it in
+                # place (the path the file already lives at) and say what
+                # happened.
+                atomic_replace(target, new_file)
+                placed = True
+            print(
+                f"WARNING: {e}; saving the repaired file in place and leaving the "
+                "catalog row untouched.",
+                file=sys.stderr,
+            )
+        except (ValueError, sqlite3.Error) as e:
+            import sys
+
+            if not placed:
+                # The repair must never be lost to a database problem: save
+                # it in place (same path the library already knows) and say
+                # what happened.
+                atomic_replace(target, new_file)
+                placed = True
+            print(
+                f"WARNING: the repaired file for book {calibre_id} was saved in "
+                f"place, but the Calibre catalog was not updated ({e}).",
+                file=sys.stderr,
+            )
     except _UnverifiedBookId as e:
         import sys
 

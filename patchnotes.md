@@ -1,5 +1,24 @@
 # bindery-cli Patch Notes
 
+## v1.21.2 (2026-12-18): Install through cquarry's transactional format APIs
+
+`library --apply --install-to-calibre` finishes issue #169's write half on
+cquarry 2.14.0's new write-handle surfaces. A book whose EPUB row was lost
+registers through `add_format_file(adopt_untracked=True)`: the repaired file
+stages over the untracked stray inside the write batch, so row and file
+commit together and a failed batch restores the stray. The replace branch
+resolves the catalogued path through `catalogued_format_path()` instead of
+raw `metadata.db` reads. cquarry derives the registered name from the book's
+own catalog (the first catalogued format's name, else constructed from the
+title and author), so the adopt verifies it landed on the stray itself; a divergent
+name (an edited title, a hand-named stray) aborts the batch and re-runs the
+guarded two-step, registering the file under its own name as before. The
+stem preflight from v1.20.1 is unchanged, and one narrow `books.path` read
+remains for the guess-verification path, which no public cquarry API covers.
+The dependency floor rises to `cquarry>=2.14.0`.
+
+Suite: 1400 tests.
+
 ## v1.21.1 (2026-12-18): Retire the audit's raw metadata.db queries
 
 `audit --library` reads its book census through cquarry's public bulk
