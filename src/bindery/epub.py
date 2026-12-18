@@ -3158,6 +3158,68 @@ def strip_broken_anchors_doc(
     return _counted_map_outside_protected(text, fix_part)
 
 
+def convert_name_anchors_doc(text: str, epub3: bool) -> tuple[str, int]:
+    """Give `<a name="x">` targets a matching `id` so fragment links into
+    them resolve (issue #179: Word's HTML export names every note anchor
+    `name`-only, and the anchor pass's census counts `id`/`xml:id` alone,
+    so `--strip-broken-anchors` used to strip a whole note set's hrefs).
+    A name converts only when it is a valid XML name that no existing id
+    and no already-converted name claims; anything else keeps the current
+    behavior, and its inbound hrefs strip as unresolvable. On EPUB 3 the
+    obsolete `name` attribute drops in the same edit; EPUB 2 keeps both
+    spellings. Idempotent: a converted anchor carries an `id`, so a
+    second pass over the same document converts nothing new.
+    """
+    claimed = {
+        _decode_numeric_refs(_xml_unescape(value, _XML_ATTR_ENTITIES))
+        for tag in _START_TAG_RE.finditer(_mask_protected(text))
+        for aname, quote, value, *_ in walk_attrs(tag[0], 1)
+        if quote and aname.lower() in {"id", "xml:id"}
+    }
+
+    def fix_part(part: str) -> tuple[str, dict[str, int]]:
+        counts: dict[str, int] = {}
+        pieces: list[str] = []
+        pos = 0
+        for m in _ANCHOR_TAG_RE.finditer(part):
+            seen_name: tuple[str, str] | None = None
+            has_id = False
+            for aname, quote, value, *_ in walk_attrs(m.group(0), 1):
+                low = aname.lower()
+                if low in {"id", "xml:id"}:
+                    # xml:id counts as identity exactly as the claimed set
+                    # above does: an anchor already carrying either spelling
+                    # never gains a second, disagreeing id.
+                    has_id = True
+                elif low == "name" and quote and seen_name is None:
+                    seen_name = (value, quote)
+            if has_id or seen_name is None:
+                continue
+            value, quote = seen_name
+            if _is_invalid_ncname(value) or value in claimed:
+                continue
+            claimed.add(value)
+            counts["anchor_name_ids_added"] = counts.get("anchor_name_ids_added", 0) + 1
+            for aname, a_quote, a_value, a_start, a_end, _vs, _ve in walk_attrs(
+                m.group(0), 1
+            ):
+                if aname.lower() != "name" or a_quote != quote or a_value != value:
+                    continue
+                tag = m.group(0)
+                if epub3:
+                    new_tag = tag[:a_start] + f"id={quote}{value}{quote}" + tag[a_end:]
+                else:
+                    new_tag = tag[:a_end] + f" id={quote}{value}{quote}" + tag[a_end:]
+                pieces.append(part[pos : m.start()])
+                pieces.append(new_tag)
+                pos = m.end()
+                break
+        pieces.append(part[pos:])
+        return "".join(pieces), counts
+
+    return _counted_map_outside_protected(text, fix_part)
+
+
 def strip_ncx_broken_fragments(
     ncx_text: str, ncx_dir: str, ids_by_doc: dict[str, frozenset[str]]
 ) -> tuple[str, int]:
@@ -4467,6 +4529,17 @@ def _content_fix_pipeline(
         text, n = fix_duplicate_ids(text)
         if n:
             counts["fix_duplicate_ids"] = n
+    if flags.strip_anchors:
+        # The name-anchor conversion runs after the id repairs so its
+        # uniqueness set is judged on final id spellings; the census and
+        # the anchor pass both read this output (issue #179). A package
+        # with no version attribute takes the EPUB 2 spelling (keep the
+        # name alongside the new id), like every other pkg_major read.
+        text, acounts = convert_name_anchors_doc(
+            text, epub3=ctx.pkg_major is not None and ctx.pkg_major >= 3
+        )
+        if acounts:
+            counts.update(acounts)
     if flags.block_in_inline:
         text, n = unwrap_block_in_inline(text)
         if n:

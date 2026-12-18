@@ -520,6 +520,14 @@ stripped, the always-on playOrder pass re-runs on the final navMap, so two
 fragments collapsing onto one document cannot leave the playOrder contract
 violated.
 
+A link whose target is an `<a name="x">` anchor does not strip: before the
+census, such anchors gain a matching `id` when the value is a valid XML name
+that no existing id claims (Word's HTML export names every note anchor this
+way), so the link keeps resolving. On EPUB 3 the obsolete `name` attribute
+drops in the same edit; EPUB 2 keeps both spellings. A name that cannot convert
+(a duplicate, or not a valid XML name) keeps the plain behavior: its inbound
+hrefs strip as unresolvable.
+
 ### `--prune-dangling-ncx-targets`
 
 remove NCX navPoints/pageTargets whose content src is absent (RSC-007).

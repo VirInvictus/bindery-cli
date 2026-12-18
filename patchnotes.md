@@ -1,5 +1,21 @@
 # bindery-cli Patch Notes
 
+## v1.21.0 (2026-12-18): Keep name-anchor note links when stripping broken anchors
+
+`--strip-broken-anchors` no longer removes links whose target is an
+`<a name="x">` anchor. Before the id census, name-only anchors gain a
+matching `id` when the value is a valid XML name that no existing id or
+already-converted name claims, so the link keeps resolving; the new
+`anchor_name_ids_added` counter reports the conversions. On EPUB 3 the
+obsolete `name` attribute drops in the same edit; EPUB 2 keeps both
+spellings. A name that cannot convert (a duplicate, or not a valid XML
+name) keeps the plain behavior: its inbound hrefs strip as unresolvable.
+Word's HTML export names every note anchor `name`-only, so the strip used
+to remove all of a book's note links; the shape and the fix design were
+reported by Dmitry Verkhoturov (paskal) in #179.
+
+Suite: 1396 tests.
+
 ## v1.20.1 (2026-12-18): Preflight the format-stem guard before placing the file
 
 `library --apply --install-to-calibre` registering a fresh EPUB row now
