@@ -45,6 +45,17 @@ The plugin vendors the core and never gates (the epubcheck latency ruling).
   section). Status: 2.0-A is partly done. epubcheck 5.4.0 is the default oracle and
   its baseline re-run is complete. Remaining in 2.0-A: the version census as a
   first-class audit analyzer, and the annotations presence scan.
+- **2.0 retirement markers** (decided 2026-12-18, issue #117): under the 1.x
+  additive-only contract the three audited surfaces stay in 1.x and are marked for
+  2.0 retirement. `fast-sweep --mode extract` and `--epubveri` duplicate
+  `observe --no-preview` and `observe --oracle epubveri --against`; 2.0 keeps
+  `fast-sweep` only as the thin CSV producer `library --audit CSV` consumes, with
+  its comparison internals folded onto observe's shared harness as 2.0-program
+  work (the divergence that caused #93 is the argument for the fold). The no-op
+  `--non-interactive` flag on `run phase1`/`run phase3` retires with them.
+  `src/bindery/upgrade.py` stays staged for the 2.0-C ports; its unquoted
+  `lang=en` duplication bug (issue #97 item 5) fixes with the first flag that
+  wires it.
 - **NCX targets in the undeclared-resource census** (found 2026-11-20 from the 5.4
   observe sampling). The RSC-008 remainder is 20 books and 133 messages. The shape
   is content documents the NCX references and the OPF never declared (Courtship
