@@ -13,9 +13,46 @@ class CheckResult:
     errors: int
     warnings: int
     first_error: str | None = field(default=None, compare=False, repr=False)
+    # Per-site counts (#188), in epubcheck's text-summary scale: each JSON
+    # message entry aggregates one unique message, so the fatals/errors/
+    # warnings above are unique-message counts, not occurrences. None means
+    # the oracle did not report them (epubveri, the summary-line regex
+    # fallback, or a JSON document without a messages array). compare=False:
+    # the gate and every equality assertion measure the aggregated scale.
+    fatals_occurrences: int | None = field(default=None, compare=False)
+    errors_occurrences: int | None = field(default=None, compare=False)
+    warnings_occurrences: int | None = field(default=None, compare=False)
 
     def __str__(self) -> str:
         return f"{self.fatals}f/{self.errors}e/{self.warnings}w"
+
+
+def occurrences_from_messages(messages: object) -> tuple[int, int, int] | None:
+    """Sum per-site totals from an epubcheck JSON messages array.
+
+    Each entry is one unique message; its `locations` array carries the
+    sites, and epubcheck 5.4's per-message cap means an entry may also
+    carry `additionalLocations` for the overflow. An entry with no
+    location data still happened once. Mirrors the daemon's
+    messageOccurrences() helper, which observe pinned under #13; returns
+    None when no messages array exists (the scale is unknown, not zero).
+    """
+    if not isinstance(messages, list):
+        return None
+    totals = {"FATAL": 0, "ERROR": 0, "WARNING": 0}
+    for message in messages:
+        if not isinstance(message, dict):
+            continue
+        severity = message.get("severity")
+        if severity not in totals:
+            continue
+        locations = message.get("locations")
+        count = len(locations) if isinstance(locations, list) else 0
+        extra = message.get("additionalLocations")
+        if type(extra) is int and extra > 0:
+            count += extra
+        totals[severity] += max(count, 1)
+    return totals["FATAL"], totals["ERROR"], totals["WARNING"]
 
 
 def first_error(messages: object) -> str | None:
@@ -57,11 +94,18 @@ def counts_from_json(stdout: str, *, diagnostic: bool = False) -> CheckResult | 
         return None
     try:
         errors = int(checker["nError"])
+        occurrences = occurrences_from_messages(data.get("messages"))
+        fatals_o, errors_o, warnings_o = (
+            occurrences if occurrences is not None else (None, None, None)
+        )
         return CheckResult(
             int(checker["nFatal"]),
             errors,
             int(checker["nWarning"]),
             first_error(data.get("messages")) if diagnostic and errors else None,
+            fatals_o,
+            errors_o,
+            warnings_o,
         )
     except (KeyError, TypeError, ValueError):
         return None

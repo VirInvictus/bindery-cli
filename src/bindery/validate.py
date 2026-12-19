@@ -237,6 +237,8 @@ public class FastDaemon {
     // subprocess oracle by construction, never by imitation: the human
     // summary counts message occurrences while the JSON checker block
     // counts aggregated messages, and the gate is calibrated on the latter.
+    // The trailing occurrence fields (#188) ride the same document: per-site
+    // sums for display and triage only, never a gate input.
 """
     + JAVA_REPORT_FIELDS
     + """
@@ -272,7 +274,7 @@ public class FastDaemon {
             if (path.trim().isEmpty()) continue;
             File epub = new File(path);
             if (!epub.exists()) {
-                System.out.println("-1,-1,-1");
+                System.out.println("-1,-1,-1,-1,-1,-1");
                 continue;
             }
             try {
@@ -288,19 +290,54 @@ public class FastDaemon {
                 int e = countField(checker, "nError");
                 int w = countField(checker, "nWarning");
                 if (f < 0 || e < 0 || w < 0) {
-                    System.out.println("-1,-1,-1");
+                    System.out.println("-1,-1,-1,-1,-1,-1");
                 } else {
-                    System.out.println(f + "," + e + "," + w
+                    int fo = 0, eo = 0, wo = 0;
+                    for (var msg : document.path("messages")) {
+                        String severity = msg.path("severity").asText("");
+                        if (severity.equals("FATAL")) fo += messageOccurrences(msg);
+                        else if (severity.equals("ERROR")) eo += messageOccurrences(msg);
+                        else if (severity.equals("WARNING")) wo += messageOccurrences(msg);
+                    }
+                    System.out.println(f + "," + e + "," + w + "," + fo + "," + eo + "," + wo
                             + (diagnostic && e > 0 ? firstError(document.path("messages")) : ""));
                 }
             } catch (Exception e) {
-                System.out.println("-1,-1,-1");
+                System.out.println("-1,-1,-1,-1,-1,-1");
             }
         }
     }
 }
 """
 )
+
+_DAEMON_FAILURE = "-1,-1,-1,-1,-1,-1"
+
+
+def _parse_daemon_answer(res: str) -> CheckResult | None:
+    """One FastDaemon answer line: `f,e,w,fo,eo,wo` with an optional tab-
+    separated diagnostic sample. Both sides of the protocol ship from the
+    same release (the daemon source is written fresh at start), so the
+    six-field shape is exact; anything else is protocol drift, not data.
+    The occurrence fields ride for display and triage (#188); the aggregated
+    f/e/w remain the only numbers any gate or bar reads."""
+    counts, _, sample = res.partition("\t")
+    fields = counts.split(",")
+    if len(fields) != 6:
+        return None
+    try:
+        f, e, w, fo, eo, wo = map(int, fields)
+    except ValueError:
+        return None
+    if min(f, e, w, fo, eo, wo) < 0:
+        return None
+    detail = None
+    if e and sample:
+        try:
+            detail = first_error([json.loads(sample)])
+        except json.JSONDecodeError:
+            pass
+    return CheckResult(f, e, w, detail, fo, eo, wo)
 
 
 def _sweep_stale_daemon_dirs(max_age_s: int = 24 * 3600) -> None:
@@ -403,20 +440,19 @@ class _EpubcheckDaemon:
                     self.stop()
                     self._failed = True
                     return None
-                if res == "-1,-1,-1":
+                if res == _DAEMON_FAILURE:
                     # The daemon's per-book error sentinel: counts unparseable
                     # for this book only; the daemon itself is fine.
                     return None
-                counts, _, sample = res.partition("\t")
-                f, e, w = map(int, counts.split(","))
-                detail = None
-                if e and sample:
-                    try:
-                        detail = first_error([json.loads(sample)])
-                    except json.JSONDecodeError:
-                        pass
+                parsed = _parse_daemon_answer(res)
+                if parsed is None:
+                    # A non-sentinel unparseable answer is protocol drift
+                    # between the written daemon source and this parser; the
+                    # except clause tears the JVM down and the caller falls
+                    # back to the subprocess oracle.
+                    raise ValueError(f"unparseable daemon answer: {res!r}")
                 self.succeeded = True
-                return CheckResult(f, e, w, detail)
+                return parsed
             except TimeoutError:
                 # One slow BOOK wedged the roundtrip: tear this JVM down
                 # (its pipe state is unknown) and say so, but the toolchain

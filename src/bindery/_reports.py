@@ -33,6 +33,11 @@ class CheckCounts(TypedDict):
     fatals: int
     errors: int
     warnings: int
+    # Per-site counts beside the aggregated ones (#188); present only when
+    # the oracle reported them (the epubcheck paths, never epubveri).
+    fatals_occurrences: NotRequired[int]
+    errors_occurrences: NotRequired[int]
+    warnings_occurrences: NotRequired[int]
 
 
 class RepairMeasurements(TypedDict):
@@ -62,11 +67,18 @@ class RepairRecord(LibraryBookRecord):
 def _counts(result: CheckResult | None) -> CheckCounts | None:
     if result is None:
         return None
-    return {
+    counts: CheckCounts = {
         "fatals": result.fatals,
         "errors": result.errors,
         "warnings": result.warnings,
     }
+    if result.fatals_occurrences is not None:
+        counts["fatals_occurrences"] = result.fatals_occurrences
+    if result.errors_occurrences is not None:
+        counts["errors_occurrences"] = result.errors_occurrences
+    if result.warnings_occurrences is not None:
+        counts["warnings_occurrences"] = result.warnings_occurrences
+    return counts
 
 
 def _measurements(outcome: Outcome) -> RepairMeasurements:

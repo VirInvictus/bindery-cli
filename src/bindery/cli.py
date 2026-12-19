@@ -1557,6 +1557,24 @@ def run_doctor(args) -> int:
     return 0
 
 
+# The two oracle scales, stated in every acquisition payload (#188, observe's
+# #13 vocabulary): fatals/errors/warnings are epubcheck's aggregated unique
+# JSON messages (the scale the gate measures), while the *_occurrences fields
+# are per-site sums matching epubcheck's text summary. Occurrences are absent
+# wherever the oracle does not report them: the epubveri engine and the
+# summary-line fallback.
+_COUNTING_NOTE = {
+    "fatals_errors_warnings": (
+        "aggregated unique epubcheck JSON messages; the scale the repair gate measures"
+    ),
+    "occurrences": (
+        "per-site counts summed from each message's locations; matches epubcheck's "
+        "text summary; absent when the oracle does not report them (epubveri, the "
+        "summary-line fallback)"
+    ),
+}
+
+
 def run_phase1(args) -> int:
     root = Path(args.path).expanduser()
     if not root.is_dir():
@@ -1651,6 +1669,7 @@ def run_phase1(args) -> int:
             "root": str(root),
             "non_interactive": bool(getattr(args, "non_interactive", False)),
             "apply_lossy": apply,
+            "counting": _COUNTING_NOTE,
             "summary": {
                 "books": len(books),
                 "clean": sum(1 for b in books if b["status"] == "clean"),
@@ -1756,6 +1775,7 @@ def run_phase3(args) -> int:
             "root": str(root),
             "ids": ids_csv,
             "non_interactive": bool(getattr(args, "non_interactive", False)),
+            "counting": _COUNTING_NOTE,
             "summary": {
                 "scoped": len(scoped),
                 "swept": len(books),

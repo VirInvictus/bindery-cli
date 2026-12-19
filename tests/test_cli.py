@@ -2347,6 +2347,40 @@ class TestRunPhase1(unittest.TestCase):
         )
         self.assertNotIn("OPF-001", decision["detail"])
 
+    def test_occurrence_counts_ride_the_phase1_records_and_envelope(self):
+        # #188: the aggregated 1e is one unique message; its four sites ride
+        # beside it as errors_occurrences, and the payload states both scales
+        # in a counting block so a direct epubcheck run reconciles by
+        # inspection.
+        with tempfile.TemporaryDirectory() as td:
+            src = Path(td) / "book.epub"
+            _phase1_book(src, broken=False)
+            report = Path(td) / "phase1.json"
+            with (
+                mock.patch("bindery.cli.epubcheck_available", return_value=True),
+                mock.patch(
+                    "bindery.cli.run_epubcheck",
+                    side_effect=[
+                        CheckResult(0, 1, 0, None, 0, 4, 0),
+                        CheckResult(0, 1, 0, None, 0, 4, 0),
+                    ],
+                ),
+                redirect_stdout(io.StringIO()),
+                redirect_stderr(io.StringIO()),
+            ):
+                rc = main(["run", "phase1", td, "--json", str(report)])
+            data = json.loads(report.read_text())
+        (book,) = data["books"]
+        self.assertEqual(book["repair"]["before"]["errors"], 1)
+        self.assertEqual(book["repair"]["before"]["errors_occurrences"], 4)
+        self.assertEqual(book["repair"]["after"]["errors_occurrences"], 4)
+        self.assertIn(
+            "aggregated unique epubcheck JSON messages",
+            data["counting"]["fatals_errors_warnings"],
+        )
+        self.assertIn("text summary", data["counting"]["occurrences"])
+        self.assertEqual(rc, 0)
+
     def test_leading_dash_directory_and_backup_round_trip(self):
         with tempfile.TemporaryDirectory() as td, contextlib.chdir(td):
             root = Path("-incoming")
@@ -2623,6 +2657,132 @@ class TestWatermarkRefusalDecision(unittest.TestCase):
         self.assertIn("stranded.epub", " ".join(d["books"]))
 
 
+class TestPrePostOccurrenceTotals(unittest.TestCase):
+    """_pre_post_summary's occurrence aggregation (#188): totals ride beside
+    the aggregated fields when every swept record reported the scale; a run
+    with mixed coverage states no occurrence total at all, because a sum over
+    only the contributors would read as whole, and a partial total is exactly
+    the mis-tally class #188 closes."""
+
+    def test_occurrence_totals_sum_when_every_record_reports_the_scale(self):
+        books = [
+            {
+                "applied": True,
+                "status": "accept",
+                "before": {
+                    "fatals": 1,
+                    "errors": 2,
+                    "warnings": 0,
+                    "fatals_occurrences": 1,
+                    "errors_occurrences": 5,
+                    "warnings_occurrences": 0,
+                },
+                "after": {
+                    "fatals": 0,
+                    "errors": 1,
+                    "warnings": 0,
+                    "fatals_occurrences": 0,
+                    "errors_occurrences": 2,
+                    "warnings_occurrences": 0,
+                },
+            },
+            {
+                "applied": False,
+                "status": "nochange",
+                "before": {
+                    "fatals": 0,
+                    "errors": 3,
+                    "warnings": 1,
+                    "fatals_occurrences": 0,
+                    "errors_occurrences": 4,
+                    "warnings_occurrences": 1,
+                },
+                "after": {
+                    "fatals": 0,
+                    "errors": 3,
+                    "warnings": 1,
+                    "fatals_occurrences": 0,
+                    "errors_occurrences": 4,
+                    "warnings_occurrences": 1,
+                },
+            },
+        ]
+        before, after, projected = cli._pre_post_summary(books)
+        self.assertEqual(
+            before,
+            {
+                "fatals": 1,
+                "errors": 5,
+                "warnings": 1,
+                "fatals_occurrences": 1,
+                "errors_occurrences": 9,
+                "warnings_occurrences": 1,
+            },
+        )
+        # the unapplied book contributes its before counts to the after total
+        self.assertEqual(
+            after,
+            {
+                "fatals": 0,
+                "errors": 4,
+                "warnings": 1,
+                "fatals_occurrences": 0,
+                "errors_occurrences": 6,
+                "warnings_occurrences": 1,
+            },
+        )
+        self.assertEqual(projected, {"fatals": 0, "errors": 0, "warnings": 0})
+
+    def test_mixed_coverage_states_no_occurrence_total(self):
+        # one book measured by the summary-line fallback: a total over only
+        # the reporting book would read as whole, so the scale stays unstated
+        books = [
+            {
+                "applied": True,
+                "status": "accept",
+                "before": {
+                    "fatals": 1,
+                    "errors": 2,
+                    "warnings": 0,
+                    "fatals_occurrences": 1,
+                    "errors_occurrences": 5,
+                    "warnings_occurrences": 0,
+                },
+                "after": {
+                    "fatals": 0,
+                    "errors": 1,
+                    "warnings": 0,
+                    "fatals_occurrences": 0,
+                    "errors_occurrences": 2,
+                    "warnings_occurrences": 0,
+                },
+            },
+            {
+                "applied": False,
+                "status": "nochange",
+                "before": {"fatals": 0, "errors": 3, "warnings": 1},
+                "after": {"fatals": 0, "errors": 3, "warnings": 1},
+            },
+        ]
+        before, after, projected = cli._pre_post_summary(books)
+        for total in (before, after, projected):
+            self.assertEqual(set(total), {"fatals", "errors", "warnings"})
+        self.assertEqual((before["errors"], after["errors"]), (5, 4))
+
+    def test_a_run_without_reported_occurrences_has_no_occurrence_keys(self):
+        books = [
+            {
+                "applied": False,
+                "status": "nochange",
+                "before": {"fatals": 0, "errors": 2, "warnings": 0},
+                "after": {"fatals": 0, "errors": 2, "warnings": 0},
+            }
+        ]
+        before, after, projected = cli._pre_post_summary(books)
+        for total in (before, after, projected):
+            self.assertEqual(set(total), {"fatals", "errors", "warnings"})
+
+
 class TestRunPhase3(unittest.TestCase):
     """run phase3: the post-import scoped repair sweep. The phase-3 skill's
     step-10 scope warning is mechanized: no --ids, no sweep, exit 2."""
@@ -2811,6 +2971,11 @@ class TestRunPhase3(unittest.TestCase):
             {"fatals": 1, "errors": 24, "warnings": 0},
         )
         self.assertIn("rejected projections (not applied): 1f/24e", out.getvalue())
+        # the phase3 payload states both oracle scales in its counting block
+        self.assertIn(
+            "aggregated unique epubcheck JSON messages",
+            data["counting"]["fatals_errors_warnings"],
+        )
         statuses = {b["path"].split("/")[-1]: b["status"] for b in data["books"]}
         self.assertEqual(statuses["One - Author.epub"], "accept")
         self.assertEqual(statuses["Two - Author.epub"], "reject")
