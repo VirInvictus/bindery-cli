@@ -19,12 +19,13 @@ def _accepted_errors(rec: dict) -> int:
 
 
 def _measured_residual(rec: dict) -> bool:
-    """A no-change book whose sweep measurement found errors or fatals
-    (issue #62): the oracle flagged it, no bindery fix applied, and the
-    phase-1 vocabulary must say problem while the exit says trouble --
-    a clean-labeled batch that still exits 2 names nothing (review of
-    v1.3.2)."""
-    if rec.get("status") != "nochange":
+    """A no-change or equal book whose sweep measurement found errors or
+    fatals (issues #62, #191): the oracle flagged it and nothing measurably
+    improved -- for nochange no fix applied, for equal the fired fixes
+    gained nothing -- so the phase-1 vocabulary must say problem while the
+    exit says trouble -- a clean-labeled batch that still exits 2 names
+    nothing (review of v1.3.2)."""
+    if rec.get("status") not in ("nochange", "equal"):
         return False
     before = rec.get("before")
     return isinstance(before, dict) and (

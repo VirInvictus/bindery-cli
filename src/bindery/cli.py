@@ -1096,20 +1096,21 @@ def run_library(args, *, phase1: bool = False) -> int:
     # to open) IS trouble -- the run itself succeeded, but a book still needs
     # a human. phase1 already mapped partial to 2; library and phase3 (which
     # propagates this rc) now agree with it.
-    # A no-change book whose sweep measurement found errors or fatals is
-    # trouble too (issue #62): the sweep selected it BECAUSE the oracle
-    # flagged it, no bindery fix applied, and reporting that as clean exit 0
-    # told the operator an unsupported finding was absent. Warnings-only
+    # A no-change or equal book whose sweep measurement found errors or
+    # fatals is trouble too (issue #62; issue #191 extends the rule to
+    # equal, whose fixes fired but measured no gain): the sweep selected
+    # the book BECAUSE the oracle flagged it, and reporting it as clean
+    # exit 0 told the operator a flagged finding was absent. Warnings-only
     # residuals stay clean, matching the contract's trouble set.
-    nochange_measured = sum(
+    residual_measured = sum(
         1
         for o in records
-        if o.status == "nochange"
+        if o.status in ("nochange", "equal")
         and o.before is not None
         and (o.before.fatals > 0 or o.before.errors > 0)
     )
     return (
-        2 if (rejected + errors + unreadable + partials + nochange_measured) > 0 else 0
+        2 if (rejected + errors + unreadable + partials + residual_measured) > 0 else 0
     )
 
 
