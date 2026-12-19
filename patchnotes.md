@@ -27,6 +27,7 @@ absent rather than reading as zero. Console lines are unchanged, and the aggrega
 remain the only numbers any gate or bar measures.
 
 Suite: 1413 tests.
+
 ## v1.21.2 (2026-12-18): Install through cquarry's transactional format APIs
 
 `library --apply --install-to-calibre` finishes issue #169's write half on
