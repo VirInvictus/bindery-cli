@@ -1399,6 +1399,126 @@ class TestNoChangeMeasuredResiduals(unittest.TestCase):
             self.assertEqual(payload["books"], [])
 
 
+class TestEqualMeasuredResiduals(unittest.TestCase):
+    """issue #191: the equal lane of the #62 residual rule. A book whose
+    sweep fired fixes but measured no oracle gain lands status equal; when
+    its before measurement carried fatals or errors the phase-1 vocabulary
+    must say problem and the trouble exit must fire, because a flagged book
+    the fixes did not measurably improve is reported, never passed clean."""
+
+    def _equal_book(self, path: Path) -> bytes:
+        # A named entity: the always-on entity rewrite fires on the
+        # candidate, so the run reaches the gate with fired fixes, while the
+        # mocked oracle keeps the counts identical and the gate answers
+        # noop -> equal.
+        with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as z:
+            z.writestr("mimetype", "application/epub+zip")
+            z.writestr(
+                "META-INF/container.xml",
+                '<container><rootfiles><rootfile full-path="content.opf" '
+                'media-type="application/oebps-package+xml"/></rootfiles></container>',
+            )
+            z.writestr(
+                "content.opf",
+                '<package xmlns="http://www.idpf.org/2007/opf" unique-identifier="id">'
+                '<metadata xmlns:dc="http://purl.org/dc/elements/1.1/">'
+                '<dc:identifier id="id">u</dc:identifier></metadata>'
+                '<manifest><item id="c1" href="c1.xhtml" '
+                'media-type="application/xhtml+xml"/></manifest>'
+                '<spine><itemref idref="c1"/></spine></package>',
+            )
+            z.writestr(
+                "c1.xhtml",
+                '<?xml version="1.0"?>'
+                '<html xmlns="http://www.w3.org/1999/xhtml"><head><title>t</title>'
+                "</head><body><p>Text&nbsp;here.</p></body></html>",
+            )
+        return path.read_bytes()
+
+    def test_phase1_names_an_equal_residual_problem(self):
+        rec = {
+            "status": "equal",
+            "before": {"fatals": 0, "errors": 2, "warnings": 1},
+        }
+        self.assertEqual(_phase1_status(None, rec), "problem")
+        warn_only = {
+            "status": "equal",
+            "before": {"fatals": 0, "errors": 0, "warnings": 5},
+        }
+        self.assertEqual(_phase1_status(None, warn_only), "clean")
+        clean = {
+            "status": "equal",
+            "before": {"fatals": 0, "errors": 0, "warnings": 0},
+        }
+        self.assertEqual(_phase1_status(None, clean), "clean")
+        unmeasured = {"status": "equal", "before": None}
+        self.assertEqual(_phase1_status(None, unmeasured), "clean")
+
+    def test_equal_candidate_with_residuals_is_trouble(self):
+        with tempfile.TemporaryDirectory() as td:
+            book = Path(td) / "book.epub"
+            original = self._equal_book(book)
+            out, err = io.StringIO(), io.StringIO()
+            with (
+                mock.patch("bindery.cli.epubcheck_available", return_value=True),
+                mock.patch(
+                    "bindery.cli.run_epubcheck", return_value=CheckResult(0, 2, 1)
+                ),
+                redirect_stdout(out),
+                redirect_stderr(err),
+            ):
+                rc = main(
+                    [
+                        "library",
+                        td,
+                        "--sweep",
+                        "--apply",
+                        "--json",
+                        str(Path(td) / "r.json"),
+                    ]
+                )
+            self.assertEqual(rc, 2)
+            payload = json.loads((Path(td) / "r.json").read_text())
+            rec = payload["books"][0]
+            self.assertEqual(rec["status"], "equal")
+            self.assertEqual(rec["before"], {"fatals": 0, "errors": 2, "warnings": 1})
+            self.assertEqual(rec["after"], rec["before"])
+            self.assertFalse(rec["applied"])
+            # equal never writes: the bytes on disk are the sweep's input bytes
+            self.assertEqual(book.read_bytes(), original)
+
+    def test_warning_only_equal_stays_clean_exit_zero(self):
+        # The #62 contract's warnings carve-out holds on the equal lane too:
+        # fixes fired, no errors or fatals measured, nothing to escalate.
+        with tempfile.TemporaryDirectory() as td:
+            book = Path(td) / "book.epub"
+            self._equal_book(book)
+            out, err = io.StringIO(), io.StringIO()
+            with (
+                mock.patch("bindery.cli.epubcheck_available", return_value=True),
+                mock.patch(
+                    "bindery.cli.run_epubcheck", return_value=CheckResult(0, 0, 5)
+                ),
+                redirect_stdout(out),
+                redirect_stderr(err),
+            ):
+                rc = main(
+                    [
+                        "library",
+                        td,
+                        "--sweep",
+                        "--apply",
+                        "--json",
+                        str(Path(td) / "r.json"),
+                    ]
+                )
+            self.assertEqual(rc, 0)
+            payload = json.loads((Path(td) / "r.json").read_text())
+            rec = payload["books"][0]
+            self.assertEqual(rec["status"], "equal")
+            self.assertFalse(rec["applied"])
+
+
 class TestLimitIsLazy(unittest.TestCase):
     def test_limit_stops_the_scan_not_just_the_work(self):
         # --only ncx probes each archive during selection; with --limit 2 the scan
@@ -2379,7 +2499,11 @@ class TestRunPhase1(unittest.TestCase):
             data["counting"]["fatals_errors_warnings"],
         )
         self.assertIn("text summary", data["counting"]["occurrences"])
-        self.assertEqual(rc, 0)
+        # The fired container/uid fixes measure no gain, so the record is
+        # equal with a measured error: trouble since the #191 residual rule
+        # reached the equal lane (the rc-0 this test once pinned was the
+        # loophole #191 closes).
+        self.assertEqual(rc, 2)
 
     def test_leading_dash_directory_and_backup_round_trip(self):
         with tempfile.TemporaryDirectory() as td, contextlib.chdir(td):
@@ -3054,8 +3178,10 @@ class TestSweepWorkers(unittest.TestCase):
             checked.append(path.name)
             # Error-flat, never fatal: a fatal-flat book with a fired core
             # fix reads partial since the masked-axis rule (issue #22), and
-            # partial books are trouble (exit 2) rather than the rc-0 path
-            # this limit/window mechanic tests.
+            # partial books are trouble (exit 2). An error-flat one reads
+            # equal, which the #191 residual rule also reports as trouble;
+            # the limit/window mechanic under test is independent of the
+            # exit code either way.
             return CheckResult(0, 1, 0)
 
         with tempfile.TemporaryDirectory() as td:
@@ -3081,7 +3207,7 @@ class TestSweepWorkers(unittest.TestCase):
                         "2",
                     ]
                 )
-        self.assertEqual(rc, 0)
+        self.assertEqual(rc, 2)
         # the first window (a, b) is checked; the keeper limit of 1 stops the
         # sweep there: at most one window of overshoot, never the whole tree.
         # (2 sweep calls + 1 after-validation on the candidate: the fixture's
@@ -3109,7 +3235,8 @@ class TestSweepWorkers(unittest.TestCase):
                 redirect_stderr(err),
             ):
                 rc = main(["library", td, "--sweep", "--only", "all", "--limit", "1"])
-        self.assertEqual(rc, 0)
+        # equal with a measured error is trouble since #191 reached the lane
+        self.assertEqual(rc, 2)
         # 1 sweep call + 1 after-validation on the single candidate
         self.assertEqual(len(checked), 2)
 

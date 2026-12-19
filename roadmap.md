@@ -39,6 +39,7 @@ The plugin vendors the core and never gates (the epubcheck latency ruling).
 | Core architecture program | v1.7.1-v1.7.5 | Shared report and fixture builders, plugin validation, the `RepairSpec` registry, CLI and audit module boundaries, bounded source archive caching, and ordered repair stages that reuse the prepared content |
 | Validator selection and comparison | v1.7.0, v1.8.0–v1.9.0 | Fast-sweep comparison, optional epubveri repair validation, and observe comparisons between validators. Completed 2026-12-04. |
 | The 2026-12-18 issue sweep | v1.20.1-v1.22.0 | the format-stem preflight on registration (#182), the name-anchor conversion for `--strip-broken-anchors` (#179), both halves of the cquarry parity adoption (#169: the audit's public bulk readers, then `install_format` on the transactional `replace_format_file` / `add_format_file` APIs with the guarded two-step fallback for divergent registration names), the damaged-schema clean-line exit, the #117 2.0 retirement decisions, and the oracle occurrence counts beside the aggregated ones (#188) |
+| The 2026-12-19 #191 patch | v1.22.1 | the #62 residual rule reached the equal lane (#191): a flagged book whose fired fixes measured no gain reports phase-1 problem and drives the trouble exit |
 
 ## Open work
 

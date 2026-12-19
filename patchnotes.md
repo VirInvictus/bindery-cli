@@ -1,5 +1,25 @@
 # bindery-cli Patch Notes
 
+## v1.22.1 (2026-12-19): Extend the #62 residual rule to equal repair records
+
+Issue #191: the measured-residual rule from #62 guarded only `nochange`
+records, so a book whose sweep fired fixes but measured no oracle gain
+(status `equal`) passed phase 1 as `clean` even when its `before`
+measurement carried errors, and `library --sweep` exited 0 with a flagged
+book unrepaired. Same mis-triage class, one status over: the sweep selected
+the book because the oracle flagged it, the fired fixes did not measurably
+improve it, and the report named neither fact.
+
+`_measured_residual` now fires for `equal` beside `nochange`, and the sweep's
+trouble exit counts both lanes. An equal book with measured fatals or errors
+reports phase-1 `problem` and drives exit 2. An equal book on a clean or
+warnings-only measurement stays clean, matching the #62 carve-out, and the
+standalone `repair` probe still never exits 2. An equal record cannot carry
+fatals in practice (the masked-axis rule routes gate-noop-with-fatals to
+`partial`), so the rule reaches equal through its errors arm.
+
+Suite: 1416 tests.
+
 ## v1.22.0 (2026-12-18): Record occurrence counts beside the oracle's aggregated counts
 
 Issue #188: a phase-1 repair record's `before`/`after` counts are epubcheck's

@@ -1197,7 +1197,12 @@ inspection. A no-change
 book keeps its sweep measurement: the file is unchanged, so its before counts are
 its after counts, and measured errors or fatals on such a book drive the trouble
 exit like any other unrepaired finding (issue #62; a finding no bindery fix
-targets is reported, never reported absent). The standalone `repair` probe keeps
+targets is reported, never reported absent). The equal lane carries the same
+rule (issue #191): when fixes fired but the gate measured no gain, the book's
+measured errors or fatals drive the trouble exit and phase 1 reports the book
+problem, because a flagged book the fixes did not measurably improve is
+reported, never reported absent. Warnings-only residuals stay clean on both
+lanes. The standalone `repair` probe keeps
 its unmeasured null-count nochange, and `repair` never exits 2.
 
 `library --apply --all` carries the same lossy-strip backup warning as
