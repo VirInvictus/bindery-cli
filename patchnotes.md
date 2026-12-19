@@ -1,5 +1,32 @@
 # bindery-cli Patch Notes
 
+## v1.22.0 (2026-12-18): Record occurrence counts beside the oracle's aggregated counts
+
+Issue #188: a phase-1 repair record's `before`/`after` counts are epubcheck's
+aggregated unique-message counts, while epubcheck's own summary line counts
+occurrences, so a report reading 2e against a direct run reading 3e looked
+like a mis-tally (batch 38: three `RSC-005` sites over two distinct messages
+recorded 2e; four identical nested-`a` sites recorded 1e). The gate was never
+affected, since it compares like with like, but any consumer comparing the
+report against epubcheck had to rediscover the scale first.
+
+The repair oracle now records both scales. `CheckResult` carries
+`fatals_occurrences`/`errors_occurrences`/`warnings_occurrences`: per-site
+sums over each JSON message entry's `locations` array plus its
+`additionalLocations` overflow (epubcheck 5.4's per-message cap), the same
+rule observe pinned in the #13 schema. FastDaemon emits them beside the
+aggregated counters it already answered (six counters now; the gate still
+reads only the aggregated three), the subprocess `--json` oracle parses the
+same sums, and the `library`, `repair`, `run phase1`, and `run phase3`
+records carry the fields whenever the oracle reported them. The acquisition
+payloads state the two scales in a `counting` envelope block, the phase-3
+before/after totals gain occurrence sums when every swept book reported the
+scale (mixed coverage states no total rather than a partial sum), and a
+scale the oracle did not report (epubveri, the summary-line fallback) stays
+absent rather than reading as zero. Console lines are unchanged, and the aggregated f/e/w
+remain the only numbers any gate or bar measures.
+
+Suite: 1413 tests.
 ## v1.21.2 (2026-12-18): Install through cquarry's transactional format APIs
 
 `library --apply --install-to-calibre` finishes issue #169's write half on

@@ -197,10 +197,28 @@ def _pre_post_summary(books: list[dict]) -> tuple[dict, dict, dict]:
     from one REGRESSION reject's projection).
     """
     fields = ("fatals", "errors", "warnings")
+    # Occurrence totals (#188) ride beside the aggregated ones when the run's
+    # oracle reported them; a key with no contributing record stays absent,
+    # because an absent measurement is not a zero.
+    occurrence_fields = (
+        "fatals_occurrences",
+        "errors_occurrences",
+        "warnings_occurrences",
+    )
 
     def measured(b: dict, key: str) -> dict | None:
         v = b.get(key)
         return v if isinstance(v, dict) else None
+
+    def summed(records: list[dict]) -> dict:
+        out: dict = {f: sum(d[f] for d in records) for f in fields}
+        for f in occurrence_fields:
+            # A partially reported scale states no total at all: a sum over
+            # only the contributors would read as whole, and a partial total
+            # is exactly the mis-tally class #188 closes.
+            if records and all(f in d for d in records):
+                out[f] = sum(d[f] for d in records)
+        return out
 
     before: list[dict] = []
     after: list[dict] = []
@@ -219,8 +237,4 @@ def _pre_post_summary(books: list[dict]) -> tuple[dict, dict, dict]:
             post = measured(b, "after")
             if post is not None and b.get("status") in ("reject", "partial"):
                 projected.append(post)
-    return (
-        {f: sum(d[f] for d in before) for f in fields},
-        {f: sum(d[f] for d in after) for f in fields},
-        {f: sum(d[f] for d in projected) for f in fields},
-    )
+    return (summed(before), summed(after), summed(projected))

@@ -408,6 +408,13 @@ as a problem and lists the remaining error count with the preview. When
 available, it also shows an EPUBCheck code and location. After applying
 the repair, check `manual_repair` for books that still need attention.
 
+The `before` and `after` counts in the JSON report are EPUBCheck's aggregated
+unique-message counts, and each carries per-site totals beside it in the
+matching `*_occurrences` fields: a record reading `2e` against a direct
+`epubcheck` run reading `3e` reconciles through the occurrences (the same
+defect at three sites is one aggregated message). The report's `counting`
+block states both scales.
+
 ```sh
 bindery run phase1 ~/Downloads --json phase1-report.json               # read-only
 bindery run phase1 ~/Downloads --apply-lossy --backup /tmp/phase1-backups
@@ -418,7 +425,9 @@ import: exactly `library <that library> --id IDS --sweep --only all --apply --al
 --install-to-calibre`, plus a before-and-after validation summary. It refuses an
 unscoped library-wide sweep with exit 2 (a full-library sweep is a dedicated hours-long
 task, never a verb call), and books left partial or unreadable surface as
-`decisions_needed` in the JSON.
+`decisions_needed` in the JSON. The summary totals carry per-site occurrence
+counts beside the aggregated ones when EPUBCheck supplied them for every
+swept book.
 
 ```sh
 cd ~/MyLibrary && bindery run phase3 --ids 5071,5072 --json phase3-report.json

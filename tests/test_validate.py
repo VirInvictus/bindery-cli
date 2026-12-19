@@ -30,6 +30,7 @@ from bindery.validate import (
     _DaemonPool,
     _english_locale_env,
     _EpubcheckDaemon,
+    _parse_daemon_answer,
     _readline_timeout,
     gate,
     no_worse,
@@ -171,6 +172,74 @@ class JsonParsing(unittest.TestCase):
                 result = _counts_from_json(json.dumps(report), diagnostic=True)
                 self.assertEqual(result, CheckResult(0, 3, 0))
                 self.assertIsNone(result.first_error)
+
+    def test_occurrence_counts_are_parsed_beside_the_aggregated_counts(self):
+        # #188: each JSON message entry is one unique message, so the checker
+        # counts are aggregated while the sites live in locations. The
+        # cricket-batch shape: two distinct RSC-005 texts carry three sites.
+        report = json.loads(_json_output(0, 2, 1))
+        report["messages"] = [
+            {
+                "ID": "RSC-005",
+                "severity": "ERROR",
+                "locations": [{"path": "OPS/nav.xhtml", "line": 9}],
+            },
+            {
+                "ID": "RSC-005",
+                "severity": "ERROR",
+                "locations": [
+                    {"path": "OPS/nav.xhtml", "line": 41},
+                    {"path": "OPS/nav.xhtml", "line": 56},
+                ],
+            },
+            {
+                "ID": "OPF-001",
+                "severity": "WARNING",
+                "locations": [{"path": "content.opf"}],
+            },
+            # an untracked severity (INFO/USAGE) never enters the totals
+            {"ID": "CSS-001", "severity": "INFO", "locations": [{}, {}, {}]},
+        ]
+        result = _counts_from_json(json.dumps(report))
+        self.assertEqual((result.fatals, result.errors, result.warnings), (0, 2, 1))
+        self.assertEqual(
+            (
+                result.fatals_occurrences,
+                result.errors_occurrences,
+                result.warnings_occurrences,
+            ),
+            (0, 3, 1),
+        )
+
+    def test_cap_overflow_rides_additional_locations(self):
+        # epubcheck 5.4 caps the locations array per message; the overflow is
+        # reported as additionalLocations, and the true occurrence count sums
+        # both (the same rule the daemon's messageOccurrences() helper and
+        # the observe census use).
+        report = json.loads(_json_output(1, 1, 0))
+        report["messages"] = [
+            {
+                "ID": "RSC-001",
+                "severity": "FATAL",
+                "locations": [{"path": "missing.xhtml"}] * 5,
+                "additionalLocations": 3,
+            },
+            {"ID": "RSC-005", "severity": "ERROR", "locations": [{"path": "a.xhtml"}]},
+        ]
+        result = _counts_from_json(json.dumps(report))
+        self.assertEqual(result.fatals_occurrences, 8)
+        self.assertEqual(result.errors_occurrences, 1)
+
+    def test_occurrences_are_unknown_without_a_messages_array(self):
+        # A checker block without a messages array leaves the occurrence
+        # scale unknown, not zero; the aggregated counts still parse.
+        report = json.loads(_json_output(0, 4, 0))
+        del report["messages"]
+        result = _counts_from_json(json.dumps(report))
+        self.assertEqual((result.fatals, result.errors, result.warnings), (0, 4, 0))
+        self.assertIsNone(result.errors_occurrences)
+        self.assertIsNone(result.fatals_occurrences)
+        self.assertIsNone(result.warnings_occurrences)
 
     def test_json_counts_are_parsed(self) -> None:
         with mock.patch(
@@ -550,6 +619,10 @@ class DaemonMatchesJsonOracle(unittest.TestCase):
             # error are 4 occurrences but 2 aggregated messages, and the
             # daemon reports the aggregated count, not the occurrences
             self.assertEqual(daemon.errors, 2)
+            # the occurrence scale (#188) rides beside it and must agree with
+            # the subprocess oracle's messages-array sum: 4 sites, 2 messages
+            self.assertEqual(daemon.errors_occurrences, 4)
+            self.assertEqual(daemon.errors_occurrences, oracle.errors_occurrences)
             self.assertIsNotNone(daemon.first_error)
             self.assertEqual(daemon.first_error, oracle.first_error)
         finally:
@@ -718,6 +791,67 @@ class TestGateDirect(unittest.TestCase):
 
     def test_no_worse_allows_identical_counts(self) -> None:
         self.assertTrue(no_worse(CheckResult(0, 2, 5), CheckResult(0, 2, 5)))
+
+    def test_gate_and_no_worse_ignore_occurrence_counts(self) -> None:
+        # #188: the occurrence fields ride for triage and display; both bars
+        # keep reading the aggregated scale, and dataclass equality ignores
+        # them, so every existing verdict and assertion shape is unchanged.
+        before = CheckResult(0, 3, 0)
+        after = CheckResult(0, 1, 0)
+        loud = CheckResult(0, 3, 0, None, 9, 900, 0)
+        quiet = CheckResult(0, 1, 0, None, 9, 90, 0)
+        self.assertEqual(gate(before, after), gate(loud, quiet))
+        self.assertEqual(no_worse(before, after), no_worse(loud, quiet))
+        self.assertEqual(before, loud)
+
+
+class DaemonAnswerParsing(unittest.TestCase):
+    """The six-field answer protocol (#188), hermetic: the sentinel stays a
+    clean per-book failure, a real answer carries both scales, and protocol
+    drift never parses into data."""
+
+    def test_full_answer_with_diagnostic_sample(self) -> None:
+        sample = json.dumps(
+            {
+                "severity": "ERROR",
+                "ID": "RSC-005",
+                "locations": [{"path": "OPS/c.xhtml", "line": 7}],
+            }
+        )
+        result = _parse_daemon_answer(f"0,2,1,3,7,2\t{sample}")
+        self.assertEqual(
+            result,
+            CheckResult(0, 2, 1, "RSC-005 in 'OPS/c.xhtml' line 7", 3, 7, 2),
+        )
+
+    def test_count_only_answer_carries_both_scales(self) -> None:
+        result = _parse_daemon_answer("1,0,0,1,0,0")
+        self.assertEqual(
+            (
+                result.fatals,
+                result.errors,
+                result.warnings,
+                result.fatals_occurrences,
+                result.errors_occurrences,
+                result.warnings_occurrences,
+            ),
+            (1, 0, 0, 1, 0, 0),
+        )
+        self.assertIsNone(result.first_error)
+
+    def test_sentinel_is_not_data(self) -> None:
+        self.assertIsNone(_parse_daemon_answer("-1,-1,-1,-1,-1,-1"))
+
+    def test_protocol_drift_does_not_parse(self) -> None:
+        for res in ("-1,-1,-1", "0,2", "a,b,c,d,e,f", "", "0,2,1,3,7"):
+            with self.subTest(res=res):
+                self.assertIsNone(_parse_daemon_answer(res))
+
+    def test_bad_diagnostic_sample_keeps_the_counts(self) -> None:
+        # A broken diagnostic sample never discards a good measurement
+        # (the same rule the daemon comment states for firstError).
+        result = _parse_daemon_answer("0,2,1,3,7,2\t{broken")
+        self.assertEqual(result, CheckResult(0, 2, 1, None, 3, 7, 2))
 
 
 if __name__ == "__main__":

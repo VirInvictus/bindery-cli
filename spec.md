@@ -1048,7 +1048,10 @@ driving the warm JVM over a pipe. The daemon answers with the counts it reads fr
 the JSON that epubcheck's own `CheckingReport.generate()` serializes (the same
 document `--json` produces), so both paths measure identically by construction.
 (Epubcheck's JSON counts aggregated messages, not occurrences: a defect repeated
-three times is one error. The gate measures that scale.) Every daemon
+three times is one error. The gate measures that scale.) The parsed counts also
+carry per-site occurrence sums beside the aggregated ones (issue #188), so a
+report reconciles with epubcheck's text summary by inspection; the gate never
+reads them. Every daemon
 roundtrip is bounded by the caller's timeout, and any daemon failure tears it down
 and falls back to the subprocess for good.
 
@@ -1186,7 +1189,11 @@ as an absolute path to the same directory.
 `--json FILE` writes a machine-readable report of the run (per-book `status`,
 `applied`, before/after counts, the fix breakdown, summary totals), and
 `--manual-list FILE` writes the paths of every book that was not auto-repaired
-(nochange, equal, partial, reject, error, unreadable), one per line. A no-change
+(nochange, equal, partial, reject, error, unreadable), one per line. The
+before/after counts are epubcheck's aggregated unique-message counts, and each
+carries `*_occurrences` per-site sums beside them when the oracle reported
+them (issue #188), so the records reconcile with epubcheck's text summary by
+inspection. A no-change
 book keeps its sweep measurement: the file is unchanged, so its before counts are
 its after counts, and measured errors or fatals on such a book drive the trouble
 exit like any other unrepaired finding (issue #62; a finding no bindery fix
@@ -1477,7 +1484,9 @@ was clean. The relevant preview decision names the book and the remaining
 error count. After application, these books need `manual_repair`. When
 EPUBCheck supplies a diagnostic, the Phase 1 repair record and advice
 include `first_error` with a code and the first available location. The
-count still measures aggregated errors, even for a message with many locations.
+count still measures aggregated errors, even for a message with many locations;
+the per-site sums ride beside them as `*_occurrences`, and the payload states
+both scales in its `counting` block (issue #188).
 
 Exit 0 means clean. Exit 1 signals an invocation problem. Exit 2 covers flagged,
 rejected, partial, errored, or unreadable books, accepted repairs with remaining
@@ -1494,8 +1503,11 @@ no sweep, exit 2 (a library-wide sweep is a dedicated hours-long task, never a
 verb call). Books left partial or unreadable surface as `decisions_needed`.
 The summary's before/after totals sum real post-run states only (applied
 repairs at their after measurement; unapplied books at their before counts),
-and a refused candidate's projected after-state is carried as its own labeled
-line (`rejected_projection`), never summed into the totals.
+a refused candidate's projected after-state is carried as its own labeled
+line (`rejected_projection`), never summed into the totals, and the payload
+states both scales in its `counting` block. Occurrence totals ride beside
+the aggregated ones only when every swept record reported the scale; a
+partially reported scale states no total at all (issue #188).
 
 `bindery doctor` is the environment self-check and the one verb that must
 always work: it reports the Python floor and stack tier (full
