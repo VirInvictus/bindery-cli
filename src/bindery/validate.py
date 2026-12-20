@@ -615,6 +615,7 @@ def run_epubcheck(
     entry_count: int | None = None,
     *,
     diagnostic: bool = False,
+    evidence: bool = False,
 ) -> CheckResult | None:
     """Run epubcheck and return parsed counts, or None if it could not be parsed.
 
@@ -660,7 +661,7 @@ def run_epubcheck(
             timed_out = True
             continue
         timed_out = False
-        result = _counts_from_json(out.stdout, diagnostic=diagnostic)
+        result = _counts_from_json(out.stdout, diagnostic=diagnostic, evidence=evidence)
         if result is not None:
             return result
         m = _SUMMARY_RE.search(out.stdout + out.stderr)

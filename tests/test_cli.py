@@ -1293,6 +1293,99 @@ class TestRepairJson(unittest.TestCase):
         self.assertEqual(d2["status"], "reject")
         self.assertFalse(d2["applied"])
 
+    def test_evidence_names_the_rejected_finding(self):
+        # Issue #226: the opt-in evidence field carries the oracle's first
+        # FATAL or ERROR finding from the measurement the gate rejected
+        # against; the verdict, exit, and no-write contract are unchanged.
+        with tempfile.TemporaryDirectory() as td:
+            src = Path(td) / "in.epub"
+            dst = Path(td) / "out.epub"
+            build(src)
+            j = Path(td) / "r.json"
+            finding = {
+                "code": "RSC-005",
+                "severity": "ERROR",
+                "member": "OEBPS/c1.xhtml",
+                "line": 12,
+            }
+            results = [CheckResult(0, 4, 0, finding=finding), CheckResult(1, 2, 0)]
+            with (
+                mock.patch("bindery.cli.run_epubcheck", side_effect=results),
+                redirect_stdout(io.StringIO()),
+            ):
+                rc = main(
+                    [
+                        "repair",
+                        str(src),
+                        str(dst),
+                        "--json",
+                        str(j),
+                        "--evidence",
+                        "--reserialize",
+                    ]
+                )
+            self.assertEqual(rc, 1)
+            self.assertFalse(dst.exists())
+            record = json.loads(j.read_text())
+            self.assertEqual(record["status"], "reject")
+            self.assertEqual(record["evidence"], finding)
+
+    def test_evidence_is_absent_without_the_flag(self):
+        with tempfile.TemporaryDirectory() as td:
+            src = Path(td) / "in.epub"
+            dst = Path(td) / "out.epub"
+            build(src)
+            j = Path(td) / "r.json"
+            results = [CheckResult(0, 4, 0), CheckResult(1, 2, 0)]
+            with (
+                mock.patch("bindery.cli.run_epubcheck", side_effect=results),
+                redirect_stdout(io.StringIO()),
+            ):
+                rc = main(
+                    ["repair", str(src), str(dst), "--json", str(j), "--reserialize"]
+                )
+            self.assertEqual(rc, 1)
+            record = json.loads(j.read_text())
+            self.assertNotIn("evidence", record)
+
+    def test_evidence_is_null_when_counts_only(self):
+        # A measurement without a located finding (the summary-regex
+        # fallback, or a JSON document without messages) answers null.
+        with tempfile.TemporaryDirectory() as td:
+            src = Path(td) / "in.epub"
+            dst = Path(td) / "out.epub"
+            build(src)
+            j = Path(td) / "r.json"
+            results = [CheckResult(0, 4, 0), CheckResult(1, 2, 0)]
+            with (
+                mock.patch("bindery.cli.run_epubcheck", side_effect=results),
+                redirect_stdout(io.StringIO()),
+            ):
+                rc = main(
+                    [
+                        "repair",
+                        str(src),
+                        str(dst),
+                        "--json",
+                        str(j),
+                        "--evidence",
+                        "--reserialize",
+                    ]
+                )
+            self.assertEqual(rc, 1)
+            record = json.loads(j.read_text())
+            self.assertIsNone(record["evidence"])
+
+    def test_evidence_requires_validation(self):
+        with tempfile.TemporaryDirectory() as td:
+            src = Path(td) / "in.epub"
+            build(src)
+            err = io.StringIO()
+            with redirect_stdout(io.StringIO()), redirect_stderr(err):
+                rc = main(["repair", str(src), "--no-validate", "--evidence"])
+        self.assertEqual(rc, 1)
+        self.assertIn("--evidence requires validation", err.getvalue())
+
 
 class TestStructuredFixRecord(unittest.TestCase):
     """The per-book records carry the fix breakdown as data, not only the

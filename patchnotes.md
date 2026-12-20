@@ -1,5 +1,28 @@
 # bindery-cli Patch Notes
 
+## v1.25.0 (2026-12-20): Bounded validator evidence on rejected repairs
+
+A rejected single-book repair carries counts and a fix summary but no
+candidate location: identifying which chapter or package member needs
+manual work meant re-running the oracle by hand and diffing message lists
+(issue #226's forensics, and #21 before it).
+
+The opt-in `--evidence` flag (requires validation) adds one bounded
+`evidence` field to the reject record: the oracle's first FATAL or ERROR
+finding from the measurement the gate rejected against, carrying its code,
+severity, the archive member, and a positive line when available. The code
+is the stable part, so a finding without a usable location still answers
+with a null member; a counts-only measurement (the summary-regex fallback,
+or a JSON document without messages) and the epubveri oracle, whose
+evidence starts unavailable, both record null. The field rides the
+already-selected oracle measurement: no second oracle run, no gate
+arithmetic change, the record's other fields are unchanged, and no
+rejected candidate is ever retained. The existing `--bisect-on-reject`
+diagnostic stays complementary: it narrows which opt-in fired, the
+evidence names what the oracle objected to.
+
+Suite: 1477 tests.
+
 ## v1.24.5 (2026-12-20): Correct guard and fast-sweep paths; sync contributor docs
 
 The audit wave's remaining small corrections, all reproduced on v1.24.4 and
