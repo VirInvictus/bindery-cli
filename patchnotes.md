@@ -1,5 +1,19 @@
 # bindery-cli Patch Notes
 
+## v1.24.2 (2026-12-20): Bump the cquarry floor to 2.18.0
+
+The cquarry floor rises from 2.14.0 to 2.18.0 (issue #210). cquarry
+v2.17.1 and v2.18.0 changed `batch()` failure semantics: a failed batch
+now trims the deferred-op queue to the batch-entry watermark instead of
+clearing it, preserving committed retry tails across an unrelated
+failure. bindery's two `batch()` call sites in `library.py` were
+verified safe against the new behavior (the second runs as a fresh
+writer after an aborted batch), so no code changes were needed; the
+floor now states the version the suite runs against, and `uv.lock`
+resolves cquarry 2.18.0.
+
+Suite: 1446 tests.
+
 ## v1.24.1 (2026-12-20): Rebuild the plugin ZIP byte-identically
 
 Issue #199, from the 2026-12-20 audit wave, studied against Standard
