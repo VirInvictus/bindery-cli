@@ -1572,6 +1572,25 @@ def run_doctor(args) -> int:
         print(f"epubcheck:   {ver or '(version probe failed)'}  [{path}]")
         if ver is None:
             problems.append("epubcheck is on PATH but its version probe failed.")
+        # Issue #197: the batch verbs (fast-sweep, observe) need the JAR
+        # behind the launcher, and a working `epubcheck --version` says
+        # nothing about whether static discovery can find it. Report the two
+        # halves separately so a healthy executable no longer hides a batch
+        # setup that will fail; ordinary repair is unaffected either way.
+        try:
+            jar = fastsweep.find_jar(None)
+        except (fastsweep.FastSweepError, OSError, UnicodeError) as exc:
+            # Same set observe's probe catches: a launcher that cannot be
+            # read or decoded is a discovery failure, and doctor never
+            # raises (a diagnosis is not a failure).
+            print(f"epubcheck jar: not discoverable ({exc})")
+            problems.append(
+                "The batch verbs cannot discover the epubcheck JAR behind the "
+                "launcher. Set EPUBCHECK_JAR to the epubcheck.jar path, or "
+                "pass --jar to fast-sweep. Ordinary repair does not need it."
+            )
+        else:
+            print(f"epubcheck jar: {jar} (batch verbs ready)")
     elif selected == "epubcheck":
         problems.append(
             "epubcheck is the selected repair oracle and was not found on PATH. "

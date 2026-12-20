@@ -18,7 +18,7 @@ from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest import mock
 
-from bindery import cli
+from bindery import cli, fastsweep
 from bindery.cli import (
     _load_audit,
     _phase1_decisions,
@@ -1256,6 +1256,10 @@ class TestDoctor(unittest.TestCase):
             mock.patch("bindery.cli.epubcheck_available", return_value=True),
             mock.patch("bindery.cli.shutil.which", return_value="/usr/bin/java"),
             mock.patch("bindery.cli._probe_version", return_value="epubcheck v5.2.1"),
+            mock.patch(
+                "bindery.fastsweep.find_jar",
+                return_value=Path("/opt/epubcheck/epubcheck.jar"),
+            ),
             mock.patch("bindery.cli.resolve_library_root", return_value=Path("/lib")),
             redirect_stdout(out),
         ):
@@ -1264,7 +1268,74 @@ class TestDoctor(unittest.TestCase):
         self.assertEqual(rc, 0)
         self.assertIn("bindery doctor", text)
         self.assertIn("epubcheck:   epubcheck v5.2.1", text)
+        self.assertIn(
+            "epubcheck jar: /opt/epubcheck/epubcheck.jar (batch verbs ready)", text
+        )
         self.assertIn("no problems found", text)
+
+    def test_undiscoverable_jar_is_a_batch_only_problem(self):
+        # Issue #197: a launcher whose version probe succeeds but whose JAR
+        # path static discovery cannot parse must not read as a healthy
+        # setup; the diagnostic names the EPUBCHECK_JAR remedy and ordinary
+        # repair stays unaffected.
+        out = io.StringIO()
+        with (
+            mock.patch("bindery.cli.epubcheck_available", return_value=True),
+            mock.patch("bindery.cli._probe_version", return_value="epubcheck v5.4.0"),
+            mock.patch(
+                "bindery.fastsweep.find_jar",
+                side_effect=fastsweep.FastSweepError(
+                    "could not find the JAR path in the launcher"
+                ),
+            ),
+            mock.patch("bindery.cli.resolve_library_root", return_value=None),
+            redirect_stdout(out),
+        ):
+            rc = main(["doctor"])
+        text = out.getvalue()
+        self.assertEqual(rc, 0)
+        self.assertIn("epubcheck:   epubcheck v5.4.0", text, "the executable half")
+        self.assertIn("epubcheck jar: not discoverable", text)
+        self.assertIn("EPUBCHECK_JAR", text)
+        self.assertIn("Ordinary repair does not need it", text)
+        self.assertIn("1 problem(s) found", text)
+
+    def test_unreadable_launcher_is_a_clean_discovery_failure(self):
+        # The launcher read itself can fail (permissions, non-UTF-8 bytes);
+        # doctor must answer that with the problem line, never a traceback.
+        out = io.StringIO()
+        with (
+            mock.patch("bindery.cli.epubcheck_available", return_value=True),
+            mock.patch("bindery.cli._probe_version", return_value="epubcheck v5.4.0"),
+            mock.patch(
+                "bindery.fastsweep.find_jar",
+                side_effect=PermissionError(13, "Permission denied"),
+            ),
+            mock.patch("bindery.cli.resolve_library_root", return_value=None),
+            redirect_stdout(out),
+        ):
+            rc = main(["doctor"])
+        text = out.getvalue()
+        self.assertEqual(rc, 0)
+        self.assertIn("epubcheck jar: not discoverable", text)
+        self.assertIn("EPUBCHECK_JAR", text)
+
+    def test_missing_epubcheck_skips_the_jar_probe(self):
+        out = io.StringIO()
+        with (
+            mock.patch("bindery.cli.epubcheck_available", return_value=False),
+            mock.patch("bindery.cli.shutil.which", return_value=None),
+            mock.patch("bindery.cli.resolve_library_root", return_value=None),
+            mock.patch.dict(os.environ, {"EPUBVERI_BIN": ""}),
+            mock.patch(
+                "bindery.fastsweep.find_jar",
+                side_effect=AssertionError("no JAR probe without epubcheck"),
+            ),
+            redirect_stdout(out),
+        ):
+            rc = main(["doctor"])
+        self.assertEqual(rc, 0)
+        self.assertIn("NOT FOUND", out.getvalue())
 
     def test_missing_oracle_is_a_finding_not_a_failure(self):
         out = io.StringIO()
@@ -1322,6 +1393,11 @@ class TestDoctor(unittest.TestCase):
         with (
             real_find,
             mock.patch("bindery.cli.epubcheck_available", return_value=True),
+            mock.patch("bindery.cli.shutil.which", return_value="/usr/bin/java"),
+            mock.patch(
+                "bindery.fastsweep.find_jar",
+                return_value=Path("/opt/epubcheck/epubcheck.jar"),
+            ),
             mock.patch.object(sys, "version", "3.12.10 (main) [MSC v.]"),
             redirect_stdout(out),
         ):

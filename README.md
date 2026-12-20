@@ -167,17 +167,34 @@ separately with a Java runtime. Any of these works:
 
 - your package manager, where it ships: `apt install epubcheck` (Debian/Ubuntu),
   `brew install epubcheck` (macOS), `epubcheck` in the AUR (Arch); or
-- the release zip from [w3c/epubcheck](https://github.com/w3c/epubcheck/releases):
-  unzip it and put its `epubcheck` launcher script somewhere on `PATH`.
+- the release zip from [w3c/epubcheck](https://github.com/w3c/epubcheck/releases).
+  The zip ships `epubcheck.jar` and its companion libraries but no launcher
+  script, so unzip it somewhere and put a small wrapper on your `PATH` (quote
+  the jar path; an install directory with spaces is fine):
+
+  ```sh
+  # ~/.local/bin/epubcheck  (chmod +x)
+  #!/bin/sh
+  exec java -jar "/path/to/epubcheck-5.4.0/epubcheck.jar" "$@"
+  ```
 
 Verify with `epubcheck --version`. A repair that selects epubcheck and cannot
 find it exits 1 with "epubcheck not found".
+
+The batch commands (`fast-sweep`, `observe`) need the JAR itself, not just the
+wrapper: they take the jar from `EPUBCHECK_JAR` when it is set, or read the
+jar path out of the launcher. If your wrapper builds the path at runtime, or
+discovery cannot parse it, set `EPUBCHECK_JAR` to the `epubcheck.jar` path
+(or pass `--jar` to `fast-sweep`). Ordinary repair never needs this; it
+falls back to the wrapper.
 
 `bindery doctor` runs all of these checks for you. It reports the Python stack tier,
 the epubcheck version, Java, optional epubveri and html5lib, and whether a Calibre
 library is discoverable from the current directory. It looks for epubveri using
 `EPUBVERI_BIN` or `PATH` and reports its version when available. It also shows
-the configured repair oracle. The command always exits 0.
+the configured repair oracle. When the epubcheck executable is found on
+PATH, doctor also checks that the batch verbs can discover the JAR behind
+it and names `EPUBCHECK_JAR` when they cannot. The command always exits 0.
 
 On Python 3.12–3.13 you can use `repair`, `observe`, `fast-sweep`, `doctor`,
 `config`, and `library` scans of a directory, including `library DIR --sweep`.
