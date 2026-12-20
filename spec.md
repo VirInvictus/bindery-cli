@@ -74,11 +74,16 @@ Applied to content documents: every `.xhtml`, `.html`, and `.htm` outside `META-
    the root `<html>`. Either quote style is accepted. Text inside attribute
    values cannot supply a declaration.
 3. **escape_bare_amp**: replace a `&` that does not start a valid entity or character
-   reference with `&amp;`.
+   reference with `&amp;`. Documents with a DOCTYPE internal subset are skipped
+   wholesale: the subset can declare entities whose names read as bare to the
+   matcher, and escaping one would rewrite DTD-supplied text (issue #221).
 4. **fix_named_entities**: replace any HTML named entity that XML does not predefine
    (everything but `amp`, `lt`, `gt`, `quot`, `apos`) with its numeric character
    reference; the few entities that expand to several codepoints become one
-   reference per codepoint. Unknown names are left alone.
+   reference per codepoint. Unknown names are left alone. Documents with a DOCTYPE
+   internal subset are skipped wholesale for the same reason: the subset can declare
+   or redefine any name, so a table-driven rewrite would replace DTD-supplied text
+   with the table's meaning (issue #221).
 5. **self_close_void**: self-close void elements (`area base br col embed hr img input
    link meta param source track wbr`) that were left open. Orphaned **end tags** for
    void elements (`</br>`, `</col>`, ...) are removed outright: a void element can
@@ -88,7 +93,13 @@ Applied to content documents: every `.xhtml`, `.html`, and `.htm` outside `META-
 Applied to the NCX sidecar (`.ncx`): strip_prolog_junk, escape_bare_amp,
 fix_named_entities, plus **dtb:uid sync** (rewriting the NCX's `dtb:uid` meta to match
 the OPF's unique identifier when they drift, NCX-001; the matcher reads the meta under
-a namespace prefix too, since some producers spell every element `<ncx:meta>`; and the
+a namespace prefix too, since some producers spell every element `<ncx:meta>`; the
+comparison decodes both sides' entity spellings, so escaped-but-equal values never
+fire the sync, and the OPF's serialized spelling is decoded before the decoded value
+is encoded once for the destination quote, so an identifier carrying a raw quote,
+a bare ampersand, or an escaped spelling lands as valid attribute text whose value
+equals the OPF identifier's, and a second pass compares equal and writes nothing
+(issue #222); and the
 `--only ncx` selector reads the same matchers) and **fix_ncx_playorder** (resequencing
 `playOrder` values so the NCX satisfies epubcheck's playOrder contract: elements whose
 `<content src>` point at the same target share one value, distinct targets carry
@@ -884,7 +895,12 @@ Entries are copied one at a time; `mimetype` is written first and `ZIP_STORED`. 
 content is the OCF constant `application/epub+zip` (exact bytes, no trailing newline):
 a missing entry is added (`mimetype_added`) and wrong or whitespace-padded content is
 normalized (`mimetype_normalized`), both counted in the report and gate-checked like
-any other fix. The entry carries the source entry's timestamp, or 1980-01-01 when it
+any other fix. A layout violation is recorded too (`mimetype_layout`, issue #220):
+a deflated instead of stored entry, an entry that is not first in the archive, or an
+entry carrying an extra field is rebuilt to the conforming layout and counted, so the
+gate can evaluate the write instead of the callers reading "no fixes"; the epubcheck
+combinations that report nothing for the repaired layout stay gate-refused on the
+measured counts. The entry carries the source entry's timestamp, or 1980-01-01 when it
 is being added, never the wall clock: repairing one book twice must produce identical
 bytes, and this is the only entry not written from a source `ZipInfo`. It is built as
 a fresh `ZipInfo` rather than the source one because OCF requires the mimetype entry to

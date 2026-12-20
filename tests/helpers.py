@@ -2,7 +2,7 @@
 
 from collections.abc import Iterable, Mapping
 from pathlib import Path
-from zipfile import ZIP_STORED, ZipFile
+from zipfile import ZIP_STORED, ZipFile, ZipInfo
 
 
 def write_zip(
@@ -13,7 +13,18 @@ def write_zip(
 ) -> Path:
     with ZipFile(path, "w", compression) as archive:
         for name, data in entries:
-            archive.writestr(name, data)
+            if name == "mimetype":
+                # OCF: the mimetype entry is always ZIP_STORED. Issue #220
+                # made a layout violation a counted repair, so a fixture
+                # built with a non-stored archive default would otherwise
+                # carry an incidental mimetype fix; a test that wants a
+                # broken layout builds its own ZipInfo.
+                info = ZipInfo("mimetype")
+                info.compress_type = ZIP_STORED
+                info.external_attr = 0o600 << 16
+                archive.writestr(info, data)
+            else:
+                archive.writestr(name, data)
     return path
 
 

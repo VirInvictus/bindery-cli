@@ -117,6 +117,58 @@ class TestEscapeUnknownEntities(unittest.TestCase):
         self.assertIn("<!-- &foo; -->", out)
 
 
+class TestCoreEntityInternalSubsetGuards(unittest.TestCase):
+    """Issue #221: the CORE entity repairs skip internal-subset documents
+    wholesale, like the opt-in escape always has. A DTD declaration (custom,
+    or a redefinition of a table-known name) is authoritative; a table-driven
+    rewrite would replace DTD-supplied text."""
+
+    def test_named_entities_skip_redefined_name(self):
+        # The subset redefines &copy; as its own text; the table's numeric
+        # ref (&#169;) would overwrite the DTD's expansion.
+        doc = (
+            '<!DOCTYPE html [<!ENTITY copy "Editorial note">]>'
+            "<html><p>&copy;</p></html>"
+        )
+        self.assertEqual(fix_named_entities(doc), (doc, 0))
+
+    def test_bare_amp_skips_declared_underscore_name(self):
+        # The bare-amp matcher only accepts [a-zA-Z0-9] names, so a declared
+        # underscore entity reads as bare; escaping it would corrupt the text.
+        doc = (
+            '<!DOCTYPE html [<!ENTITY chapter_title "One">]>'
+            "<html><p>&chapter_title;</p></html>"
+        )
+        self.assertEqual(escape_bare_amp(doc), (doc, 0))
+
+    def test_plain_doctype_still_repairs(self):
+        doc = "<!DOCTYPE html><html><p>&copy; &chapter_title;</p></html>"
+        named, n1 = fix_named_entities(doc)
+        self.assertEqual(n1, 1)
+        self.assertIn("&#169;", named)
+        amp, n2 = escape_bare_amp(doc)
+        self.assertEqual(n2, 1)
+        self.assertIn("&amp;chapter_title;", amp)
+
+    def test_subset_after_quoted_system_literal_still_skips(self):
+        # The naive [^>\[]* scan stopped at the ">" inside the quoted system
+        # literal, defeating the skip; the span scanner honours quotes, so a
+        # real subset after one still guards (issue #221 review).
+        doc = (
+            '<!DOCTYPE html SYSTEM "a>b.dtd" [<!ENTITY copy "Editorial note">]>'
+            "<html><p>&copy;</p></html>"
+        )
+        self.assertEqual(fix_named_entities(doc), (doc, 0))
+
+    def test_quoted_system_literal_bracket_does_not_skip(self):
+        # A "[" inside a quoted system literal is not a subset; the document
+        # is subset-free and the core repairs run (issue #221 review).
+        doc = '<!DOCTYPE html SYSTEM "a[b.dtd"><html><p>&copy;</p></html>'
+        out, n = fix_named_entities(doc)
+        self.assertEqual(n, 1)
+        self.assertIn("&#169;", out)
+
+
 class TestVoidElements(unittest.TestCase):
     def test_unclosed_link_br_img(self):
         for frag in (

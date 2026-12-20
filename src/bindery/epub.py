@@ -4266,18 +4266,62 @@ def prune_orphaned_spine(
     return text, 0
 
 
+def _uid_text_eq(left: str, right: str) -> bool:
+    """Compare two serialized uid spellings by their decoded value.
+
+    The OPF side is element text (raw quotes legal, `&` escaped); the NCX
+    side is attribute text (quotes must be escaped). Both decode through the
+    shared attribute chain before comparing, so escaped-but-equal values do
+    not fire the sync (issue #222)."""
+    decoded_left = _decode_numeric_refs(_xml_unescape(left, _XML_ATTR_ENTITIES))
+    decoded_right = _decode_numeric_refs(_xml_unescape(right, _XML_ATTR_ENTITIES))
+    return decoded_left == decoded_right
+
+
+def _attr_escape(value: str, quote: str) -> str:
+    """XML-attribute-escape the decoded `value` for an attribute quoted with
+    `quote`.
+
+    A decoded uid value's spellings are legal as element text and illegal
+    inside an attribute: a raw `"` or `<`, a bare `&`. Encoding the VALUE
+    once for the destination quote (issue #222) makes the sync a fixed
+    point: the re-read attribute decodes back to the value, so a second pass
+    compares equal and writes nothing. The caller decodes the uid's
+    serialized spelling first; escaping the serialized text would
+    double-encode (`&amp;` becoming `&amp;amp;`).
+    """
+    escaped = value.replace("&", "&amp;").replace("<", "&lt;")
+    if quote == "'":
+        return escaped.replace("'", "&apos;")
+    return escaped.replace('"', "&quot;")
+
+
 def sync_ncx_uid(ncx_text: str, uid: str) -> tuple[str, bool]:
-    """Set the NCX dtb:uid meta to `uid`. Returns (text, changed)."""
+    """Set the NCX dtb:uid meta to `uid`. Returns (text, changed).
+
+    The comparison decodes both sides (issue #222: escaped-but-equal values
+    must not fire the sync). The insertion decodes the uid's SERIALIZED
+    spelling first (`opf_unique_id` returns the OPF element text with its
+    entities still escaped) and encodes the decoded value once for the
+    destination quote, so an identifier carrying a raw quote, a bare
+    ampersand, or an escaped spelling lands as valid attribute text whose
+    value equals the OPF identifier's value; a second pass compares equal
+    and writes nothing (issue #222: the raw insertion produced
+    `content="ID "edition A""`, invalid XML that every further pass
+    re-wrote, and the serialized insertion would have double-encoded).
+    """
     cur = _DTB_UID_RE.search(ncx_text) or _DTB_UID_RE_REV.search(ncx_text)
     if not cur:
         return ncx_text, False
-    if cur.group(3) == uid:
+    if _uid_text_eq(cur.group(3), uid):
         return ncx_text, False
 
     # Replace via a function so a uid containing backslashes is inserted literally
     # instead of being parsed as a regex replacement template.
+    decoded_uid = _decode_numeric_refs(_xml_unescape(uid, _XML_ATTR_ENTITIES))
+
     def repl(m: re.Match) -> str:
-        return m.group(1) + uid + m.group(4)
+        return m.group(1) + _attr_escape(decoded_uid, m.group(2)) + m.group(4)
 
     new = _DTB_UID_RE.sub(repl, ncx_text)
     if new == ncx_text:
@@ -4359,7 +4403,9 @@ def ncx_uid_mismatch(src: Path) -> bool:
                 return False
             text = z.read(ncx).decode("utf-8", "replace")
             m = _DTB_UID_RE.search(text) or _DTB_UID_RE_REV.search(text)
-            return bool(m and m.group(3) != uid)
+            # Issue #222: compare decoded values; escaped-but-equal spellings
+            # are the same uid, not a mismatch to repair.
+            return bool(m and not _uid_text_eq(m.group(3), uid))
     except (zipfile.BadZipFile, OSError, RuntimeError):
         # RuntimeError covers zip-encrypted entries, which raise out of
         # z.read: a DRM'd book is not a candidate, not a crash.
@@ -6026,6 +6072,18 @@ def repair_epub(
             report.files_changed += 1
         elif zin.read(src_mime) != MIMETYPE:
             report.add({"mimetype_normalized": 1})
+            report.files_changed += 1
+        elif (
+            src_mime.compress_type != zipfile.ZIP_STORED
+            or zin.infolist()[0].filename != "mimetype"
+            or src_mime.extra
+        ):
+            # Issue #220: a layout violation (deflated instead of stored, not
+            # the first entry, an extra field) is repaired by the unconditional
+            # rebuild below, but was silent: the archive changed with an empty
+            # report, the gate had nothing to evaluate, and the callers read
+            # "no fixes". Record the difference like the content repairs.
+            report.add({"mimetype_layout": 1})
             report.files_changed += 1
         # A bare string arcname would make zipfile stamp this entry with the current
         # clock, and it was the only such entry in the archive (every other one is

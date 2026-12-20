@@ -265,6 +265,65 @@ class TestParts(unittest.TestCase):
                 z.writestr("OEBPS/content.opf", OPF)
             self.assertFalse(ncx_uid_mismatch(src2))
 
+    def test_sync_ncx_uid_with_raw_quote_is_valid_xml(self):
+        # Issue #222: the OPF identifier is element text, where a raw quote is
+        # legal; inserted unescaped into the NCX attribute it produced
+        # content="ID "edition A"" (invalid XML), and every further pass
+        # re-wrote the prefix span, accumulating another copy. The insertion
+        # encodes for the destination quote, so the result parses and a
+        # second pass is a fixed point.
+        uid = 'ID "edition A"'
+        out, changed = sync_ncx_uid(NCX_BAD, uid)
+        self.assertTrue(changed)
+        ET.fromstring(out)
+        self.assertIn('content="ID &quot;edition A&quot;"', out)
+        _, changed2 = sync_ncx_uid(out, uid)
+        self.assertFalse(changed2)
+
+    def test_sync_ncx_uid_escaped_equal_does_not_fire(self):
+        # Issue #222: the OPF's element text carries &amp; and the NCX
+        # attribute spells the same ampersand numerically; decoded, the
+        # values are equal, so the sync must not fire.
+        ncx = '<ncx><head><meta name="dtb:uid" content="ID &#38; X"/></head></ncx>'
+        _, changed = sync_ncx_uid(ncx, "ID &amp; X")
+        self.assertFalse(changed)
+
+    def test_sync_ncx_uid_escape_carrying_uid_writes_the_value(self):
+        # Issue #222 (review finding): the uid arrives as the OPF's
+        # SERIALIZED text, so `&amp;` means a literal `&` in the value. The
+        # insertion decodes the uid once and encodes the value for the
+        # destination quote; escaping the serialized spelling would write
+        # `&amp;amp;` (a double-encoded value that never measures equal and
+        # re-fires on every pass).
+        uid = "ID &amp; X"
+        out, changed = sync_ncx_uid(NCX_BAD, uid)
+        self.assertTrue(changed)
+        ET.fromstring(out)
+        self.assertIn('content="ID &amp; X"', out)
+        _, changed2 = sync_ncx_uid(out, uid)
+        self.assertFalse(changed2)
+
+    def test_ncx_uid_mismatch_compares_decoded_values(self):
+        # The --only ncx selector rides the same comparison: a book whose
+        # NCX and OPF spell the same ampersand differently is in sync.
+        with tempfile.TemporaryDirectory() as td:
+            src = Path(td) / "in.epub"
+            opf = (
+                '<package xmlns="http://www.idpf.org/2007/opf" unique-identifier="uid">'
+                '<metadata xmlns:dc="http://purl.org/dc/elements/1.1/">'
+                '<dc:identifier id="uid">ID &amp; X</dc:identifier>'
+                "</metadata></package>"
+            )
+            ncx = (
+                '<ncx xmlns="http://www.daisy.org/z3986/2005/ncx/">'
+                '<head><meta name="dtb:uid" content="ID &#38; X"/></head></ncx>'
+            )
+            with zipfile.ZipFile(src, "w") as z:
+                z.writestr("OEBPS/c1.xhtml", CONTENT)
+                z.writestr("OEBPS/toc.ncx", ncx)
+                z.writestr("OEBPS/content.opf", opf)
+            self.assertFalse(ncx_uid_mismatch(src))
+
 
 class TestManifestIds(unittest.TestCase):
     def test_digit_led_ids_renamed_with_refs(self):
@@ -999,6 +1058,46 @@ class TestMimetypeRepair(unittest.TestCase):
         self.assertEqual(first.compress_type, zipfile.ZIP_STORED)
         self.assertEqual(data, b"application/epub+zip")
 
+    def test_compressed_mimetype_layout_recorded(self):
+        # Issue #220: the rebuild re-stores a deflated mimetype
+        # unconditionally; the repair must be counted so the gate evaluates
+        # the write and the callers stop reading "no fixes".
+        report, first, data = self._repair(b"application/epub+zip")
+        self.assertEqual(report.fixes.get("mimetype_layout"), 1)
+        self.assertEqual(first.compress_type, zipfile.ZIP_STORED)
+        self.assertEqual(data, b"application/epub+zip")
+
+    def test_misplaced_and_extra_field_mimetype_recorded(self):
+        # Issue #220: not-first and extra-field are OCF layout violations the
+        # rebuild fixes; both are recorded now.
+        with tempfile.TemporaryDirectory() as td:
+            src, dst = Path(td) / "in.epub", Path(td) / "out.epub"
+            with zipfile.ZipFile(src, "w", zipfile.ZIP_DEFLATED) as z:
+                z.writestr("OEBPS/c1.xhtml", CONTENT)
+                misplaced = zipfile.ZipInfo("mimetype")
+                # A structurally valid extra field (id 0xFECA, size 2), which
+                # zipfile validates on read: OCF forbids one on mimetype.
+                misplaced.extra = b"\xca\xfe\x02\x00xy"
+                z.writestr(misplaced, b"application/epub+zip")
+            report = repair_epub(src, dst)
+            self.assertEqual(report.fixes.get("mimetype_layout"), 1)
+            with zipfile.ZipFile(dst) as z:
+                self.assertEqual(z.infolist()[0].filename, "mimetype")
+                self.assertEqual(z.infolist()[0].extra, b"")
+
+    def test_conforming_mimetype_untouched(self):
+        with tempfile.TemporaryDirectory() as td:
+            src, dst = Path(td) / "in.epub", Path(td) / "out.epub"
+            with zipfile.ZipFile(src, "w") as z:
+                stored = zipfile.ZipInfo("mimetype", date_time=(2001, 2, 3, 4, 5, 6))
+                stored.compress_type = zipfile.ZIP_STORED
+                z.writestr(stored, b"application/epub+zip")
+                z.writestr("OEBPS/c1.xhtml", CONTENT)
+            report = repair_epub(src, dst)
+            self.assertNotIn("mimetype_added", report.fixes)
+            self.assertNotIn("mimetype_normalized", report.fixes)
+            self.assertNotIn("mimetype_layout", report.fixes)
+
     def test_mimetype_keeps_the_source_timestamp(self):
         # Written with a bare string arcname, zipfile stamped this entry with the
         # current clock, so two repairs of one book differed in exactly those bytes.
@@ -1355,14 +1454,17 @@ class TestOptInStructuralRepairs(unittest.TestCase):
 
     def test_empty_body_fix_is_opt_in(self):
         # A book with nothing else wrong: no OPF/NCX sidecars, so the default run
-        # must be a true noop (an empty RepairReport).
+        # must be a true noop (an empty RepairReport). The mimetype is written
+        # STORED so the conforming layout does not count as a fix (issue #220).
         content = (
             '<?xml version="1.0"?><html '
             'xmlns="http://www.w3.org/1999/xhtml">'
             "<head><title>t</title></head><body> </body></html>"
         )
-        with zipfile.ZipFile(self.src, "w", zipfile.ZIP_DEFLATED) as z:
-            z.writestr("mimetype", b"application/epub+zip")
+        with zipfile.ZipFile(self.src, "w") as z:
+            stored = zipfile.ZipInfo("mimetype", date_time=(2001, 2, 3, 4, 5, 6))
+            stored.compress_type = zipfile.ZIP_STORED
+            z.writestr(stored, b"application/epub+zip")
             z.writestr("OEBPS/c1.xhtml", content)
         self.assertFalse(repair_epub(self.src, self.dst))
         report = repair_epub(self.src, self.dst, RepairFlags(empty_body=True))
