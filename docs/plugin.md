@@ -9,6 +9,13 @@ The plugin applies the CLI's default repairs on import, including the five
 well-formedness fixes, NCX cleanup, and the mimetype fix. Use the CLI for the
 structural repairs and lossy strips.
 
+Rebuild contract: the zip is a pure function of its source. Every member
+carries a fixed ZIP timestamp (1980-01-01) and 0644 permissions in a fixed
+order, so rebuilding from the tagged source with the same Python
+runtime and zlib matches the release asset byte-for-byte; a zlib version
+difference produces different but equally valid bytes, so reviewers compare
+member payloads, not just archive digests, across toolchains.
+
 Compatibility: the plugin declares a minimum Calibre of **7.0**, and
 `supported_platforms` is Linux. Both floors state what is verified. Released
 Calibre embeds Python 3.11 through the 8.x series and 3.14 from 9.0 on. CI

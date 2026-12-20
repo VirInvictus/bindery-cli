@@ -168,6 +168,32 @@ class TestPluginBuild(unittest.TestCase):
         self.assertEqual(out.parent, self.build_plugin.REPO / "dist")
         self.assertTrue(out.name.startswith("BinderyRepair-v"))
 
+    def test_rebuild_matches_byte_for_byte_across_clocks(self):
+        # Issue #199: the release asset and a rebuild from the same source
+        # used to diverge at the first wall-clock ZIP time field. The clock
+        # is pushed absurdly far forward for the second build: any wall-clock
+        # dependency in the write path would change the bytes.
+        other = pathlib.Path(self.tmp.name) / "rebuild.zip"
+        with patch("time.localtime", return_value=(2035, 6, 15, 12, 0, 0, 0, 1, 1)):
+            self.build_plugin.build(other)
+        self.assertEqual(other.read_bytes(), self.zip_path.read_bytes())
+
+    def test_every_member_carries_the_fixed_stamp_and_permissions(self):
+        with zipfile.ZipFile(self.zip_path) as z:
+            infos = z.infolist()
+        self.assertEqual(
+            [info.filename for info in infos],
+            [
+                self.build_plugin.IMPORT_NAME_MARKER,
+                "__init__.py",
+                *self.build_plugin.VENDOR_MODULES,
+            ],
+            "member order is the documented fixed sequence",
+        )
+        for info in infos:
+            self.assertEqual(info.date_time, (1980, 1, 1, 0, 0, 0), info.filename)
+            self.assertEqual((info.external_attr >> 16) & 0o777, 0o644, info.filename)
+
 
 class TestPluginRun(unittest.TestCase):
     """run() behavior against synthetic EPUBs, under the calibre stubs."""
