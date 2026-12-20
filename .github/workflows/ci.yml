@@ -37,6 +37,48 @@ jobs:
       # --reserialize tests instead of skipping them.
       - run: pip install . html5lib
       - run: PYTHONPATH=src python -m unittest discover -s tests -b
+  integration:
+    # Issue #202: the real-oracle classes (the Java report readers, the
+    # fast-sweep audit/extract runs, observe, daemon/subprocess counting
+    # parity) are toolchain-gated and skipped on every other leg. This job
+    # provides a pinned EPUBCheck 5.4.0 and Java through the README's own
+    # wrapper route, proves both are usable before the suite runs, and then
+    # runs the whole suite so a skip would mean a broken job, not a hidden
+    # regression.
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.14"
+      - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5.7.0
+        with:
+          distribution: temurin
+          java-version: "21"
+      - run: pip install . html5lib
+      - name: Install a pinned EPUBCheck distribution behind the documented wrapper
+        run: |
+          curl -fsSL -o /tmp/epubcheck.zip \
+            https://github.com/w3c/epubcheck/releases/download/v5.4.0/epubcheck-5.4.0.zip
+          echo "33350c61038e71dfb3d45a76aed04bf5481e6d5500cb780f6e98db8bbd15a28c  /tmp/epubcheck.zip" \
+            | sha256sum -c -
+          unzip -q /tmp/epubcheck.zip -d /opt/epubcheck
+          mkdir -p "$HOME/.local/bin"
+          printf '#!/bin/sh\nexec java -jar "/opt/epubcheck/epubcheck-5.4.0/epubcheck.jar" "$@"\n' \
+            > "$HOME/.local/bin/epubcheck"
+          chmod +x "$HOME/.local/bin/epubcheck"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          echo "EPUBCHECK_JAR=/opt/epubcheck/epubcheck-5.4.0/epubcheck.jar" >> "$GITHUB_ENV"
+      - name: Prove the wrapper and the JAR are usable before the suite runs
+        run: |
+          epubcheck --version | grep -q "EPUBCheck v5.4.0"
+          java -jar "$EPUBCHECK_JAR" --version | grep -q "EPUBCheck v5.4.0"
+      - name: Fail clearly if the integration toolchain would silently skip
+        run: >
+          PYTHONPATH=src python -c
+          "from tests.test_fastsweep import _java_toolchain_available as t; assert t(), 'integration toolchain missing: the JVM-gated tests would skip instead of run'"
+      - run: PYTHONPATH=src python -m unittest discover -s tests -b
   core-compat:
     name: Run the stack-free suite on the 3.12/3.13 floor
     runs-on: ubuntu-latest
