@@ -490,5 +490,34 @@ class TestAuditCsvQuoting(unittest.TestCase):
             self.assertIn("Garbage, the Second", out.getvalue())
 
 
+class TestRunResolvesRelativePaths(unittest.TestCase):
+    def test_run_resolves_relative_paths_before_the_feed(self):
+        # Issue #216: the JVM's working directory is a tempdir, so a relative
+        # path fed as-is resolved against the tempdir inside the JVM and
+        # produced no row. Resolve while the caller's cwd is current.
+        rel = "some/relative/book.epub"
+        seen: dict = {}
+
+        def fake_run(cmd, **kw):
+            seen["input"] = kw["input"]
+            return subprocess.CompletedProcess(
+                cmd, 0, stdout=f"0,0,0,{rel}\n", stderr=""
+            )
+
+        with (
+            patch.object(fastsweep.subprocess, "run", side_effect=fake_run),
+            patch.object(
+                fastsweep,
+                "classpath",
+                return_value="stub",
+            ),
+        ):
+            fastsweep.run([rel], "audit", Path("fake.jar"))
+        fed = seen["input"].strip().splitlines()
+        self.assertEqual(len(fed), 1)
+        self.assertTrue(Path(fed[0]).is_absolute())
+        self.assertEqual(Path(fed[0]).name, "book.epub")
+
+
 if __name__ == "__main__":
     unittest.main()

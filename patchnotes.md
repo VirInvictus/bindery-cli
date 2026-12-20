@@ -1,5 +1,40 @@
 # bindery-cli Patch Notes
 
+## v1.24.5 (2026-12-20): Correct guard and fast-sweep paths; sync contributor docs
+
+The audit wave's remaining small corrections, all reproduced on v1.24.4 and
+fixed in one release:
+
+- The Calibre process probe reads pgrep's own contract (issue #217): 0 is a
+  match and 1 is no match; any other completed status (a 2 or 3, a killed
+  probe) says nothing about Calibre and reads "can't tell", which the
+  fail-closed guard answers as running. It used to read any completed
+  nonzero status as "closed".
+- `audit --tag` with a directory argument is refused as a usage error
+  (exit 2, before the closed-Calibre guard and the scan) instead of running
+  the guard and then tagging nothing; the tag writer is wired to the
+  catalog-backed runners only (issue #218, the issue's Option A). README,
+  spec, and the flag help carry the scope.
+- The fast-sweep JVM feed resolves every path while the caller's working
+  directory is current (issue #216): the JVM runs inside a tempdir, so a
+  relative root or stdin line resolved against the tempdir and produced no
+  row (the comparison route already resolved).
+- The epubcheck-only fallback names a requested `--oracle-out` sidecar it
+  skipped instead of staying silent (issue #225).
+- The internal phase reports ride an in-memory capture (issue #227):
+  `run phase1`, `run phase3`, and `observe` stopped round-tripping their
+  reports through a temp JSON file, and the capture can no longer collide
+  with a user path. The public `--json` writer and every exit contract are
+  unchanged.
+- Contributor docs carry the real CI shape (issue #223): AGENTS.md and
+  CONTRIBUTING.md name all five jobs, including the JVM-gated integration
+  job against the SHA-pinned EPUBCheck 5.4.0, and link
+  `.github/workflows/ci.yml`. The roadmap opening links the archived prose
+  by commit and points the standing rules at their owning documents instead
+  of restating them, retiring the false absolute "never gates" (issue #224).
+
+Suite: 1473 tests.
+
 ## v1.24.4 (2026-12-20): Stop DTD text rewrites and NCX UID corruption in the repair core
 
 The audit wave's repair-core findings, all reproduced on v1.24.3 and fixed

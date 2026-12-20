@@ -14,7 +14,10 @@ uv sync --extra reserialize   # a plain `uv sync` drops the html5lib extra
 
 The suite builds its own synthetic EPUBs and needs no Calibre library. The
 epubcheck gate is tested against a mocked oracle, so `epubcheck` is optional
-for the suite; a few tests also run against the real one when it is installed.
+for the suite locally; the JVM-gated `integration` job in
+[.github/workflows/ci.yml](.github/workflows/ci.yml) runs the oracle-backed
+tests against a SHA-pinned EPUBCheck 5.4.0 on every push, so the real gate
+is exercised in CI even without a local install.
 
 ## The rules
 
@@ -44,8 +47,10 @@ the spec entry and tests.
 ## Pull requests
 
 - Tests for the behavior you changed or added.
-- CI green: the suite on 3.14, the stack-free modules on 3.12 and 3.13, and
-  the plugin parse-check.
+- CI green: the suite on 3.14, the stack-free modules on 3.12 and 3.13, the
+  plugin parse-check under the interpreters Calibre embeds, and the
+  JVM-gated integration job (all in
+  [.github/workflows/ci.yml](.github/workflows/ci.yml)).
 - A commit message that says what changed and why.
 - No em-dashes in prose the reader sees rendered: README, spec, roadmap,
   patchnotes, commit messages, PR text.

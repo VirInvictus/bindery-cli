@@ -3523,6 +3523,7 @@ def run_directory(
     thin_chars: int,
     max_doc_chars: int = DEFAULT_MAX_DOC_CHARS,
     json_path: str | Path | None = None,
+    json_sink: dict | None = None,
 ) -> int:
     if not directory.is_dir():
         print(f"ERROR: {directory} is not a directory.")
@@ -3610,7 +3611,7 @@ def run_directory(
     print()
 
     json_ok = True
-    if json_path is not None:
+    if json_path is not None or json_sink is not None:
         json_ok = write_audit_json(
             json_path,
             json_records,
@@ -3621,6 +3622,7 @@ def run_directory(
             max_doc_chars=max_doc_chars,
             scanned=len(epubs) - errors,
             error_count=errors,
+            sink=json_sink,
         )
 
     rc = 0 if json_ok else 2

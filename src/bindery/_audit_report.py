@@ -191,7 +191,7 @@ def _record_verdict(
 
 
 def write_audit_json(
-    json_path: str | Path,
+    json_path: str | Path | None,
     records: list[dict],
     *,
     root: Path,
@@ -201,6 +201,7 @@ def write_audit_json(
     max_doc_chars: int,
     scanned: int,
     error_count: int,
+    sink: dict | None = None,
 ) -> bool:
     """Emit the machine-readable audit report (audit --json FILE).
 
@@ -209,6 +210,10 @@ def write_audit_json(
     contract every downstream consumer of the phase-1 EPUB slice reads.
     Returns False (and reports) when the write fails: the caller turns that
     into a trouble exit instead of losing the run's summary to a traceback.
+    An in-memory capture rides `sink` (issue #227): the payload is built the
+    same way and stored instead of written when `json_path` is None, so the
+    internal phase-1 capture stops round-tripping a temp report file while
+    the public `audit --json FILE` shape is untouched.
     """
     payload = {
         "mode": "audit",
@@ -226,6 +231,10 @@ def write_audit_json(
         },
         "books": records,
     }
+    if sink is not None:
+        sink["payload"] = payload
+    if json_path is None:
+        return True
     try:
         write_json(Path(json_path).expanduser(), payload)
         return True

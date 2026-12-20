@@ -779,6 +779,33 @@ class TestReportDestinationCollisions(unittest.TestCase):
             self.assertFalse(target.exists())
             self.assertIn("--json report at the same path", err.getvalue())
 
+    def test_repair_sweep_captures_in_memory(self):
+        # Issue #227: the internal phase captures ride a sink, not a temp
+        # report file; the payload matches the public library --json shape
+        # and no report file appears in the tree.
+        with tempfile.TemporaryDirectory() as td:
+            book = Path(td) / "in.epub"
+            build(book)
+            payload, rc = cli._repair_sweep(["library", td, "--no-validate"])
+            self.assertEqual(rc, 0)
+            self.assertEqual(len(payload.get("books", [])), 1)
+            record = payload["books"][0]
+            self.assertEqual(
+                list(record),
+                [
+                    "path",
+                    "status",
+                    "before",
+                    "after",
+                    "summary",
+                    "fixes",
+                    "ncx_uid_synced",
+                    "watermark_refusals",
+                    "applied",
+                ],
+            )
+            self.assertEqual([p.name for p in Path(td).iterdir()], ["in.epub"])
+
     def test_audit_directory_refuses_json_on_audited_book(self):
         with tempfile.TemporaryDirectory() as td:
             book = Path(td) / "in.epub"
@@ -4234,6 +4261,30 @@ class TestFastSweepVerb(unittest.TestCase):
         self.assertEqual(args.theme, "hacker")
         with self.assertRaises(SystemExit):
             build_parser().parse_args(["--theme", "bogus", "repair", "x.epub"])
+
+    def test_fallback_names_the_skipped_oracle_sidecar(self):
+        # Issue #225: the epubcheck-only fallback cannot write the epubveri
+        # sidecar a requested --oracle-out names; say so instead of silence.
+        with tempfile.TemporaryDirectory() as td:
+            oracle_out = Path(td) / "epubveri.txt"
+            args = build_parser().parse_args(
+                ["fast-sweep", td, "--epubveri", "--oracle-out", str(oracle_out)]
+            )
+            err = io.StringIO()
+            with (
+                mock.patch.object(fastsweep, "find_jar", return_value=Path("x.jar")),
+                mock.patch.object(fastsweep, "find_epubveri", return_value=None),
+                mock.patch.object(
+                    fastsweep, "run", return_value=["fatals,errors,warnings,path"]
+                ),
+                redirect_stderr(err),
+                redirect_stdout(io.StringIO()),
+            ):
+                rc = cli.run_fast_sweep(args)
+            self.assertEqual(rc, 0)
+            self.assertIn("skipped", err.getvalue())
+            self.assertIn(str(oracle_out), err.getvalue())
+            self.assertFalse(oracle_out.exists())
 
 
 class TestDiffPreview(unittest.TestCase):
