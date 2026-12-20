@@ -1,6 +1,7 @@
 """Summaries and decisions from the acquisition run records."""
 
 from ._repair_options import LOSSY_FIX_MARKERS
+from ._reports import measured_residual
 
 # Repair outcomes that mean a phase-1 book is in trouble: the gate rejected the
 # candidate repair, the oracle failed, the file could not be read, or the book
@@ -24,12 +25,14 @@ def _measured_residual(rec: dict) -> bool:
     improved -- for nochange no fix applied, for equal the fired fixes
     gained nothing -- so the phase-1 vocabulary must say problem while the
     exit says trouble -- a clean-labeled batch that still exits 2 names
-    nothing (review of v1.3.2)."""
-    if rec.get("status") not in ("nochange", "equal"):
-        return False
+    nothing (review of v1.3.2). The rule itself lives in
+    _reports.measured_residual (issue #201); this adapts the serialized
+    record to it."""
     before = rec.get("before")
-    return isinstance(before, dict) and (
-        before.get("fatals", 0) > 0 or before.get("errors", 0) > 0
+    if not isinstance(before, dict):
+        return False
+    return measured_residual(
+        rec.get("status", ""), before.get("fatals"), before.get("errors")
     )
 
 

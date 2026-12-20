@@ -46,6 +46,7 @@ from ._reports import (
     Outcome,
     RepairRecord,
     library_record,
+    measured_residual,
     repair_record,
     report_collision,
     write_json,
@@ -515,8 +516,9 @@ class _HelpJsonAction(argparse.Action):
                 "audit: FINDINGS (the inverse contract, per spec.md); "
                 "lock-class refusals (Calibre open at a metadata.db door)",
                 "2": "library/run slices: trouble found (rejected/error/"
-                "unreadable/partial books; a no-change book whose sweep "
-                "measurement found errors or fatals; unscoped phase3 "
+                "unreadable/partial books; a no-change or equal book whose "
+                "sweep measurement found errors or fatals, warnings-only "
+                "stays clean; unscoped phase3 "
                 "sweep); audit: usage/environment errors; argparse usage "
                 "errors; missing vir_tui/cquarry on Python < 3.14",
                 "3": "audit: findings PLUS a failed --json/--tag write",
@@ -530,10 +532,11 @@ class _HelpJsonAction(argparse.Action):
                     "audit": "0 clean; 1 findings; 2 usage/environment; "
                     "3 findings + failed report write",
                     "library": "0 clean; 2 trouble (rejected/error/"
-                    "unreadable/partial; a measured no-change residual); "
+                    "unreadable/partial; a measured no-change or equal "
+                    "residual); "
                     "1 invocation problem",
                     "run phase1": "0 clean; 2 trouble (audit-flagged, "
-                    "rejected, partial, measured no-change residual, "
+                    "rejected, partial, measured no-change or equal residual, "
                     "accepted repair with remaining errors, error, "
                     "unreadable); 1 invocation",
                     "observe": "0 artifact written; 1 invocation problem "
@@ -541,8 +544,9 @@ class _HelpJsonAction(argparse.Action):
                     "root, --against schema mismatch); 2 the census harness "
                     "failed mid-run",
                     "run phase3": "the library contract: 0 clean; 2 trouble "
-                    "(rejected/error/unreadable/partial) and an unscoped "
-                    "sweep; 1 invocation problem",
+                    "(rejected/error/unreadable/partial; the library's "
+                    "measured no-change or equal residual rule) and an "
+                    "unscoped sweep; 1 invocation problem",
                     "fast-sweep": "0 swept (a missing audit row warns on "
                     "stderr; the books stay candidates; missing optional epubveri "
                     "warns and falls back to epubcheck); 1 invocation problem "
@@ -1147,13 +1151,17 @@ def run_library(args, *, phase1: bool = False) -> int:
     # equal, whose fixes fired but measured no gain): the sweep selected
     # the book BECAUSE the oracle flagged it, and reporting it as clean
     # exit 0 told the operator a flagged finding was absent. Warnings-only
-    # residuals stay clean, matching the contract's trouble set.
+    # residuals stay clean, matching the contract's trouble set. The rule
+    # itself lives in _reports.measured_residual (issue #201); this counts
+    # the records it flags.
     residual_measured = sum(
         1
         for o in records
-        if o.status in ("nochange", "equal")
-        and o.before is not None
-        and (o.before.fatals > 0 or o.before.errors > 0)
+        if measured_residual(
+            o.status,
+            o.before.fatals if o.before else None,
+            o.before.errors if o.before else None,
+        )
     )
     return (
         2 if (rejected + errors + unreadable + partials + residual_measured) > 0 else 0
