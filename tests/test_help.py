@@ -7,6 +7,7 @@ import argparse
 import contextlib
 import io
 import json
+import tempfile
 import unittest
 from types import SimpleNamespace
 from unittest import mock
@@ -86,6 +87,41 @@ class TestCalibreGuard(unittest.TestCase):
             rc = cli.run_audit_cmd(args)
         self.assertEqual(rc, 1)
         self.assertIn("audit --tag", err.getvalue())
+
+    def test_probe_returncode_contract(self):
+        # Issue #217: pgrep's own codes are 0 (match) and 1 (no match); any
+        # other completed status says nothing about Calibre and must read
+        # "can't tell" (fail closed), not "closed".
+        def probe(status):
+            with mock.patch.object(
+                cli.subprocess,
+                "run",
+                return_value=cli.subprocess.CompletedProcess(
+                    args=["pgrep"], returncode=status
+                ),
+            ):
+                return cli._calibre_running()
+
+        self.assertTrue(probe(0))
+        self.assertFalse(probe(1))
+        for status in (2, 3, 4, None):
+            with self.subTest(status=status):
+                self.assertTrue(probe(status))
+
+    def test_audit_directory_with_tag_is_usage_refusal(self):
+        # Issue #218 (Option A): directory mode never tags; the combination
+        # is refused before the closed-Calibre guard and the scan.
+        with tempfile.TemporaryDirectory() as td:
+            args = SimpleNamespace(tag="X", path=td, id=None)
+            err = io.StringIO()
+            with (
+                mock.patch.object(cli, "_calibre_running") as probe,
+                contextlib.redirect_stderr(err),
+            ):
+                rc = cli.run_audit_cmd(args)
+        self.assertEqual(rc, 2)
+        probe.assert_not_called()
+        self.assertIn("catalog-backed", err.getvalue())
 
 
 class TestHelpTruth(unittest.TestCase):

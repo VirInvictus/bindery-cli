@@ -2,7 +2,8 @@
 
 > Collapsed 2026-11-24, the first application here of the every-pass cleanup rule:
 > shipped work lives in the ledger below, in `patchnotes.md`, and in the git tags.
-> The full per-phase prose this replaced is one commit back in git history. "Open
+> The full per-phase prose this replaced is commit `157afc9` in git history; the
+> minimization itself landed in `e3ab983`. "Open
 > work" is the only living part of this file. New work starts there as a dated item,
 > ships, and collapses back into the ledger in the same pass.
 
@@ -10,10 +11,11 @@ Phase numbers in the ledger are historical identifiers, not an order: the campai
 added phases non-monotonically, and two distinct efforts both carry "Phase 4".
 Cross-repo notes cite them, so the ledger keeps the identifiers.
 
-Standing rules: `spec.md` is the contract (deterministic, semantics-preserving,
-validator-gated repairs with epubcheck as the default; an opt-in lossy lane;
-dry-run default; atomic replacement).
-The plugin vendors the core and never gates (the epubcheck latency ruling).
+Standing rules live in the authorities that own them: `spec.md` is the contract
+(deterministic, semantics-preserving, validator-gated repairs; an opt-in lossy
+lane; dry-run default; atomic replacement), and `docs/plugin.md` carries the
+plugin's vendoring and gate rules (its validator runs under the conditions the
+epubcheck latency ruling defines; the shipped default is ungated).
 `tests/test_version.py` pins the version carriers.
 
 ## Shipped

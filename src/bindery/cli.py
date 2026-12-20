@@ -691,7 +691,7 @@ def _repair_prerequisites(args, root: Path) -> tuple[Path | None, str | None]:
     return backup_dir, epubveri_binary
 
 
-def run_library(args, *, phase1: bool = False) -> int:
+def run_library(args, *, phase1: bool = False, json_sink: dict | None = None) -> int:
     root = Path(args.path).expanduser()
     if args.apply and args.install_to_calibre:
         rc = _require_closed_calibre("--apply --install-to-calibre")
@@ -1148,7 +1148,7 @@ def run_library(args, *, phase1: bool = False) -> int:
             f"manual list: {len(manual)} book(s) -> {args.manual_list}",
             file=sys.stderr,
         )
-    if args.json:
+    if args.json or json_sink is not None:
         payload = {
             "mode": "apply" if args.apply else "dry-run",
             "root": str(root),
@@ -1172,7 +1172,11 @@ def run_library(args, *, phase1: bool = False) -> int:
         }
         if epubveri_binary is not None:
             payload["oracle"] = "epubveri"
-        if not _write_json_report(args.json, payload):
+        if json_sink is not None:
+            # Issue #227: the internal phase captures ride the sink instead
+            # of a temp report file; the public --json writer is unchanged.
+            json_sink["payload"] = payload
+        if args.json and not _write_json_report(args.json, payload):
             return 1
 
     # 2 lets scripts and cron distinguish "ran fine but some books are in trouble"
@@ -1501,31 +1505,25 @@ def _library_argv(argv: list[str]) -> argparse.Namespace:
     return build_parser().parse_args(argv)
 
 
-def _load_json_file(path: Path) -> dict:
-    return json.loads(path.read_text())
-
-
 def _run_phase1_audit(root: Path) -> tuple[list[dict], int]:
     """Stage 1: the read-only audit battery (corruption sweep, content
     battery, monolithic, completeness spot-check) exactly as
-    `bindery audit all DIR` runs it, with the report captured through its
-    own --json payload in a temp file."""
-    with tempfile.TemporaryDirectory() as td:
-        out = Path(td) / "audit.json"
-        rc = run_directory(
-            root, list(ALL), DEFAULT_MIN_CHARS, DEFAULT_THIN_CHARS, json_path=out
-        )
-        records = _load_json_file(out)["books"] if out.exists() else []
-    return records, rc
+    `bindery audit all DIR` runs it, with the report captured in memory
+    (issue #227) instead of a temp-file round trip."""
+    captured: dict = {}
+    rc = run_directory(
+        root, list(ALL), DEFAULT_MIN_CHARS, DEFAULT_THIN_CHARS, json_sink=captured
+    )
+    payload = captured.get("payload") or {}
+    return payload.get("books", []), rc
 
 
 def _repair_sweep(argv: list[str], *, phase1: bool = False) -> tuple[dict, int]:
-    """Drive the shipped library runner and capture its --json payload."""
-    with tempfile.TemporaryDirectory() as td:
-        out = Path(td) / "repair.json"
-        rc = run_library(_library_argv(argv + ["--json", str(out)]), phase1=phase1)
-        payload = _load_json_file(out) if out.exists() else {}
-    return payload, rc
+    """Drive the shipped library runner and capture its report payload in
+    memory (issue #227); the public `--json` writer is untouched."""
+    captured: dict = {}
+    rc = run_library(_library_argv(argv), phase1=phase1, json_sink=captured)
+    return captured.get("payload") or {}, rc
 
 
 def _probe_version(cmd: list[str]) -> str | None:
@@ -1970,16 +1968,21 @@ def _calibre_running() -> bool:
     """pgrep -x calibre. Fail-closed: this gates a metadata.db write, and
     an unrunnable or timed-out pgrep means "can't tell", so the safe
     answer is running (refusing costs a closed-Calibre re-run; guessing
-    wrong writes underneath a live Calibre)."""
+    wrong writes underneath a live Calibre). A completed status other than
+    pgrep's own 0 (match) and 1 (no match) also says nothing about Calibre
+    -- a 2 or 3 is a pgrep problem, not an empty process table -- so it
+    reads "can't tell" too (issue #217)."""
     try:
-        return (
-            subprocess.run(
-                ["pgrep", "-x", "calibre"], capture_output=True, timeout=10
-            ).returncode
-            == 0
+        proc = subprocess.run(
+            ["pgrep", "-x", "calibre"], capture_output=True, timeout=10
         )
     except (OSError, subprocess.TimeoutExpired):
         return True
+    if proc.returncode == 0:
+        return True
+    if proc.returncode == 1:
+        return False
+    return True
 
 
 def _require_closed_calibre(door: str) -> int:
@@ -1998,6 +2001,21 @@ def _require_closed_calibre(door: str) -> int:
 
 
 def run_audit_cmd(args: argparse.Namespace) -> int:
+    # Issue #218 (Option A): directory mode never tags -- the tag writer is
+    # wired to the catalog-backed runners only, so accepting --tag there ran
+    # the closed-Calibre guard and then tagged nothing. Refuse the
+    # combination before the guard and the scan.
+    if (
+        getattr(args, "tag", None)
+        and getattr(args, "path", None) is not None
+        and getattr(args, "id", None) is None
+    ):
+        print(
+            "error: --tag audits catalog-backed books; drop the directory "
+            "argument, or scope the run with --id",
+            file=sys.stderr,
+        )
+        return 2
     if getattr(args, "tag", None):
         rc = _require_closed_calibre("audit --tag")
         if rc:
@@ -2112,6 +2130,15 @@ def run_fast_sweep(args) -> int:
                     file=sys.stderr,
                 )
             lines = fastsweep.run(paths, args.mode, jar)
+            if args.oracle_out:
+                # Issue #225: the comparison branch writes the epubveri
+                # sidecar; the epubcheck-only fallback cannot, and the skip
+                # used to be silent.
+                print(
+                    f"warning: --oracle-out {args.oracle_out} skipped: "
+                    "epubveri is unavailable, so there is no sidecar to write",
+                    file=sys.stderr,
+                )
         else:
             comparison = fastsweep.run_comparison(paths, jar, binary)
             checker, veri = comparison
@@ -2324,7 +2351,8 @@ def build_parser() -> argparse.ArgumentParser:
         default=None,
         metavar="TAG",
         help="after a library-mode audit, tag every flagged book in metadata.db "
-        "via cquarry's write module (Calibre must be closed; books are queued "
+        "via cquarry's write module (catalog-backed modes only: a directory "
+        "argument refuses it; Calibre must be closed; books are queued "
         "for OPF regeneration automatically)",
     )
     audit.add_argument(

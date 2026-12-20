@@ -371,7 +371,9 @@ verdicts machine-readably.
 
 Tagging is the audit's only write path, and it is opt-in. `--tag "Audit Flagged"` tags
 every flagged book, and the write is refused with exit 1 while Calibre is running:
-close Calibre and re-run.
+close Calibre and re-run. Tagging is catalog-backed: it scopes through the whole-library
+or `--id` modes, and a directory of loose files combined with `--tag` is refused
+(directory mode never tags).
 
 The analyzer detail (thresholds, the `--json` shape, spine and archive integrity
 verdicts, the tagging contract) is in [docs/audits.md](docs/audits.md).

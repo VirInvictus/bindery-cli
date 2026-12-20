@@ -96,10 +96,13 @@ house convention for live-library-free testing across the Calibre CLI repos
 | `test_version.py` | The version carriers, the syntax-floor grammar guard, the newest patchnotes heading |
 | `test_repairs_doc.py` | `docs/repairs.md` equals the live flag table |
 
-CI runs three legs: `test` on 3.14 (the whole suite), `core-compat` on 3.12 and 3.13
-(a hand-listed set of stack-free modules in `ci.yml`; a new stack-free test module
-joins that list), and `plugin-compat` (the built zip byte-compiled under 3.11 to
-3.14). The suite count goes into the patchnotes entry as `Suite: N tests.`,
+CI runs five jobs (`.github/workflows/ci.yml`): `lint` and `test` on 3.14 (the
+whole suite), `core-compat` on 3.12 and 3.13 (a hand-listed set of stack-free
+modules in `ci.yml`; a new stack-free test module joins that list),
+`plugin-compat` (the built zip byte-compiled under 3.11 to 3.14), and the
+JVM-gated `integration` job, which exercises the epubcheck-gated tests
+against a SHA-pinned EPUBCheck 5.4.0. The suite count goes into the
+patchnotes entry as `Suite: N tests.`,
 written last, after the final count is known.
 
 ### Environment traps

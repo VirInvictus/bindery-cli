@@ -1390,6 +1390,10 @@ separate trigger-safe write module (it registers Calibre's `title_sort`/`uuid4` 
 bumps `books.last_modified`, and cleans link tables before tag deletion). THIN emptytext,
 low-resolution fixed layouts, and catalogued foreign-language content stay untagged.
 An injection signature flags the book regardless of its declared language. The tag write is lock-class: REFUSED with exit 1 while Calibre is running.
+`--tag` combined with a directory argument is a usage refusal (exit 2, before the
+guard and the scan): directory mode never tags, so the combination used to run the
+guard and then silently tag nothing (issue #218). Tagging scopes through the
+whole-library and `--id` modes only.
 `--id` scopes the run to comma-separated Calibre book ids through cquarry's single-entity
 `get_book()` fetch (no library-wide cache; incompatible with the directory argument).
 

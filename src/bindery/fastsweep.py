@@ -242,6 +242,11 @@ def run(paths: list[str], mode: str, jar: Path) -> list[str]:
         raise FastSweepError(f"unknown mode: {mode}")
     if not paths:
         return []
+    # Issue #216: the JVM runs with its working directory in a tempdir, so a
+    # relative path resolves against the tempdir inside the JVM and produces
+    # no row. Resolve every path while the caller's cwd is current (the
+    # comparison route already does).
+    paths = [str(Path(p).expanduser().resolve()) for p in paths]
     workdir = tempfile.mkdtemp(prefix="bindery-fastsweep-")
     try:
         java_file = Path(workdir) / "FastSweep.java"
