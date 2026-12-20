@@ -1448,7 +1448,11 @@ gate.
 `bindery library --audit CSV` consumes, header line included, so the census
 round-trips into a gated repair pass (the 2026-12-01 sweep: 7,749 books in
 about 26 minutes multi-core against the serial sweep's books-per-second tail).
-A book the JVM cannot read produces no row, stays a candidate on the bindery
+Rows are csv-quoted (issue #194): a comma or quote in a book's path stays one
+four-field row, in the JVM audit output and the comparison route alike, and the
+consumer decodes the CSV as UTF-8, refusing an undecodable or unreadable census
+with a usage error before any book runs (issue #195). A book the JVM cannot
+read produces no row, stays a candidate on the bindery
 side, and the stderr warning names the missing-row count. `--mode extract`
 prints `path ||| CODE,CODE` for every book with findings; `--summary`
 aggregates it per code (occurrences and distinct books). `--out PATH` writes

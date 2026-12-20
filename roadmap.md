@@ -43,6 +43,14 @@ The plugin vendors the core and never gates (the epubcheck latency ruling).
 
 ## Open work
 
+- **Per-row census skips stay silent** (found 2026-12-20 in the v1.23.1 review of
+  `_load_audit`): a row whose field count is not four, or whose counts fail
+  `int()`, is dropped without any warning; only the total zero-overlap case
+  warns (`TestAuditPathMatching.test_zero_overlap_warns`). A partially corrupt
+  census, including rows left over from a pre-v1.23.1 producer with
+  comma-split paths, still silently excludes those books from `--only fatals`
+  selection. The fix shape is a skipped-row count beside the load, warning
+  when it is nonzero.
 - **The 2.0 program: the library updater** (planned 2026-11-20; the plan is the next
   section). Status: 2.0-A is partly done. epubcheck 5.4.0 is the default oracle and
   its baseline re-run is complete. Remaining in 2.0-A: the version census as a

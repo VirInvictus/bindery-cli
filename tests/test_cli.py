@@ -1446,6 +1446,74 @@ class TestLoadAudit(unittest.TestCase):
             headerless.write_text(f"1,0,0,{base}/y.epub\n")
             self.assertEqual(_load_audit(headerless), {f"{base}/y.epub": (1, 0, 0)})
 
+    def test_quoted_rows_parse_back_to_four_fields(self):
+        # Issue #194's consumer side: the producer quotes comma and quote
+        # names, and csv.reader answers them; a quoted row is still one row.
+        with tempfile.TemporaryDirectory() as td:
+            base = Path(td).resolve()
+            census = Path(td) / "c.csv"
+            census.write_text(
+                "fatals,errors,warnings,path\n"
+                f'1,2,3,"{base}/Book, Vol ""2"".epub"\n'
+                f"0,0,0,{base}/Plain.epub\n",
+                encoding="utf-8",
+            )
+            data = _load_audit(census)
+        self.assertEqual(data[f'{base}/Book, Vol "2".epub'], (1, 2, 3))
+        self.assertEqual(data[f"{base}/Plain.epub"], (0, 0, 0))
+
+    def test_unreadable_census_is_a_usage_error_before_any_book_runs(self):
+        # Issue #195: a census that exists but cannot be decoded is a clean
+        # invocation error at the load boundary, not a traceback from the
+        # middle of a run; with --apply nothing has been touched either.
+        with tempfile.TemporaryDirectory() as td:
+            book = Path(td) / "in.epub"
+            build(book)
+            original = book.read_bytes()
+            census = Path(td) / "census.csv"
+            census.write_bytes(b"\xff")
+            report = Path(td) / "r.json"
+            out, err = io.StringIO(), io.StringIO()
+            with redirect_stdout(out), redirect_stderr(err):
+                rc = main(
+                    [
+                        "library",
+                        td,
+                        "--no-validate",
+                        "--audit",
+                        str(census),
+                        "--only",
+                        "fatals",
+                        "--apply",
+                        "--json",
+                        str(report),
+                    ]
+                )
+            self.assertEqual(rc, 1)
+            self.assertEqual(book.read_bytes(), original)
+            errors = [s for s in err.getvalue().splitlines() if s.startswith("error:")]
+            self.assertEqual(len(errors), 1)
+            self.assertIn("cannot read audit CSV", errors[0])
+            self.assertIn(str(census), errors[0])
+            self.assertFalse(report.exists())
+
+    def test_oversized_field_is_a_usage_error(self):
+        # The csv.Error arm of the load boundary: a quoted path field past
+        # the reader's size limit is a census this tool cannot parse, so it
+        # exits with the same clean one-line refusal.
+        with tempfile.TemporaryDirectory() as td:
+            book = Path(td) / "in.epub"
+            build(book)
+            census = Path(td) / "census.csv"
+            census.write_text(f'1,0,0,"{"x" * (131073)}"\n', encoding="utf-8")
+            out, err = io.StringIO(), io.StringIO()
+            with redirect_stdout(out), redirect_stderr(err):
+                rc = main(["library", td, "--no-validate", "--audit", str(census)])
+            self.assertEqual(rc, 1)
+            errors = [s for s in err.getvalue().splitlines() if s.startswith("error:")]
+            self.assertEqual(len(errors), 1)
+            self.assertIn("cannot read audit CSV", errors[0])
+
 
 class TestAuditPathMatching(unittest.TestCase):
     def test_zero_overlap_warns(self):
