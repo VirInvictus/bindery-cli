@@ -1815,7 +1815,12 @@ class TestNoChangeMeasuredResiduals(unittest.TestCase):
 
     def _noedit_book(self, path: Path) -> bytes:
         with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as z:
-            z.writestr("mimetype", "application/epub+zip")
+            # Issue #220 made a mimetype layout violation a counted repair;
+            # these books must be conforming so only the residual rule is
+            # under test.
+            stored = zipfile.ZipInfo("mimetype", date_time=(2001, 2, 3, 4, 5, 6))
+            stored.compress_type = zipfile.ZIP_STORED
+            z.writestr(stored, "application/epub+zip")
             z.writestr(
                 "META-INF/container.xml",
                 '<container><rootfiles><rootfile full-path="content.opf" '

@@ -219,14 +219,53 @@ def _entity_refs(name: str) -> str | None:
     return "".join(f"&#{ord(c)};" for c in ch)
 
 
+def _has_internal_subset(text: str) -> bool:
+    """True when the document's DOCTYPE carries a bracketed internal subset.
+
+    A subset can declare a name the entity tables treat as unknown, or
+    redefine one they treat as known, so every entity rewrite skips such
+    documents wholesale; a genuine undeclared entity inside an internal-subset
+    document is left for manual repair (issue #221). The walk is quote-aware:
+    the naive `[^>\\[]*\\[` scan this replaces stopped at the `>` inside a
+    quoted system literal before a real subset (defeating the skip) and saw a
+    `[` inside a quoted literal as a subset opener (false-skipping a
+    subset-free document). Only the subset's PRESENCE is in question, so the
+    first unquoted `[` after `<!DOCTYPE` answers it; the closing `>` (or a
+    `<` that starts the next tag) answers "no" without walking the whole
+    document."""
+    masked = _mask_protected(text)
+    m = re.search(r"<!DOCTYPE(?=\s)", masked, re.IGNORECASE)
+    if m is None:
+        return False
+    quote: str | None = None
+    for ch in masked[m.end() :]:
+        if quote is not None:
+            if ch == quote:
+                quote = None
+            continue
+        if ch == '"' or ch == "'":
+            quote = ch
+        elif ch == "[":
+            return True
+        elif ch == ">" or ch == "<":
+            return False
+    return False
+
+
 @_outside_protected
 def fix_named_entities(s: str) -> tuple[str, int]:
     """Replace undeclared HTML named entities with numeric refs (`&nbsp;` -> `&#160;`).
 
     XML only predefines five entity names; everything else (`&nbsp;`, `&deg;`,
     `&eacute;`, ...) is a fatal "entity not declared" unless turned into a numeric
-    reference, which every XML parser understands.
+    reference, which every XML parser understands. Documents with a DOCTYPE
+    internal subset are skipped wholesale: the subset can declare or redefine
+    any name, so a table-driven rewrite would replace DTD-supplied text with
+    the table's meaning (issue #221: a redefined `&copy;` became the copyright
+    sign instead of the DTD's own expansion).
     """
+    if _has_internal_subset(s):
+        return s, 0
     count = 0
 
     def repl(m: re.Match) -> str:
@@ -241,11 +280,6 @@ def fix_named_entities(s: str) -> tuple[str, int]:
         return refs
 
     return _NAMED_ENTITY_RE.sub(repl, s), count
-
-
-# A DOCTYPE internal subset can declare custom entities (<!DOCTYPE x [<!ENTITY ...>]>),
-# making an "unknown" name legitimate; the escape skips such documents wholesale.
-_INTERNAL_SUBSET_RE = re.compile(r"<!DOCTYPE[^>\[]*\[", re.IGNORECASE)
 
 
 @_outside_protected
@@ -273,7 +307,7 @@ def escape_unknown_entities(s: str) -> tuple[str, int]:
     any document carrying an internal subset is skipped wholesale. Opt-in
     (--escape-unknown-entities), never a core transform.
     """
-    if _INTERNAL_SUBSET_RE.search(s):
+    if _has_internal_subset(s):
         return s, 0
     return _escape_unknown_part(s)
 
@@ -314,7 +348,15 @@ def add_img_alt(s: str) -> tuple[str, int]:
 
 @_outside_protected
 def escape_bare_amp(s: str) -> tuple[str, int]:
-    """Escape a `&` that does not begin a valid entity/character reference."""
+    """Escape a `&` that does not begin a valid entity/character reference.
+
+    Documents with a DOCTYPE internal subset are skipped wholesale: the
+    subset can declare entities whose names the bare-amp matcher reads as
+    bare (`_` and other non-alphanumeric names), and escaping one would
+    rewrite DTD-supplied text (issue #221).
+    """
+    if _has_internal_subset(s):
+        return s, 0
     return _BARE_AMP_RE.subn("&amp;", s)
 
 

@@ -1,5 +1,46 @@
 # bindery-cli Patch Notes
 
+## v1.24.4 (2026-12-20): Stop DTD text rewrites and NCX UID corruption in the repair core
+
+The audit wave's repair-core findings, all reproduced on v1.24.3 and fixed
+in one release:
+
+- The two default entity repairs skip documents with a DOCTYPE internal
+  subset, exactly as the opt-in `--escape-unknown-entities` always has
+  (issue #221). A subset can declare a name the tables treat as unknown, or
+  redefine one they treat as known (`&copy;` became the copyright sign
+  instead of the DTD's own expansion), and the bare-amp matcher read a
+  declared underscore name as bare. The guard runs inside the transforms,
+  so the HTML core, the NCX/OPF XML transforms, and the plugin share it.
+  The documented trade-off: a genuine undeclared entity inside an
+  internal-subset document is left for manual repair, because any
+  table-driven answer could contradict the DTD.
+- The NCX dtb:uid sync compares decoded values and encodes the decoded
+  uid once for the destination quote (issue #222). The OPF identifier is
+  element text, where a raw quote is legal; inserted raw into the NCX
+  attribute it produced `content="ID "edition A""` (invalid XML), and the
+  prefix-span matcher then re-wrote the attribute on every further pass,
+  accumulating another copy each time while reporting success. The uid's
+  serialized spelling is decoded first, so an escaped identifier
+  (`&amp;`) lands as its value's minimal attribute encoding instead of a
+  double-encoded one that never measured equal. The synced attribute is
+  now a fixed point, and `ncx_uid_mismatch` (the `--only ncx` selector's
+  probe) reads the same comparison.
+- The internal-subset skip scans the DOCTYPE span through the shared
+  span scanner, honouring quoted system and public literals, instead of a
+  naive `[^>\[]*` scan that a `>` inside a quoted literal defeated and a
+  `[` inside one false-triggered (issue #221 review).
+- A mimetype layout violation is recorded in the report
+  (`mimetype_layout`, issue #220): the rebuild always re-stores a deflated
+  entry, moves a misplaced one first, and strips an extra field, but the
+  repair was silent, so the gate had nothing to evaluate and the sweep and
+  the plugin read "no fixes" on books whose archives did change. The
+  recorded fix makes the gate measure the write; the compressed variant
+  still measures no epubcheck delta and stays gate-refused on the measured
+  counts.
+
+Suite: 1468 tests.
+
 ## v1.24.3 (2026-12-20): Guard report destinations against library state and census inputs
 
 The audit wave's report-integrity findings, all reproduced on v1.24.2 and
