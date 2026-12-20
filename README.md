@@ -273,7 +273,8 @@ bindery library ~/MyLibrary --id 5071,5072 --sweep --only all --apply --all --in
   error, never a silent fallback to the whole library.
 - `--sweep` selects candidates with a live check by the selected validator and reuses each result as
   that book's "before" measurement, so no book is checked twice. `--audit CSV` takes
-  the `fatals,errors,warnings,path` file a previous sweep produced instead. A CSV that
+  the `fatals,errors,warnings,path` file a previous sweep produced instead (read as
+  UTF-8; an undecodable or unreadable census is a clean usage error). A CSV that
   matches nothing triggers a loud warning instead of silently selecting zero books.
 - `--limit N` processes at most N candidates. `--workers N` runs that many validator
   checks at once during the sweep; the repair step itself is always serial, because
@@ -550,7 +551,8 @@ library; this verb turns that census into minutes). Paths ride the same walker t
 library commands use, so `.caltrash` is never swept.
 
 - `--mode=audit` (the default) emits the `fatals,errors,warnings,path` CSV that
-  `bindery library --audit` reads, with aggregated epubcheck counts for the epubcheck gate. A book the JVM cannot read produces
+  `bindery library --audit` reads, with aggregated epubcheck counts for the epubcheck gate. Paths with
+  commas or quotes in them are csv-quoted, so every book stays one row. A book the JVM cannot read produces
   no row, stays a candidate, and the warning names the count.
 - `--mode=extract` emits per-book error codes; `--summary` prints the per-code report.
 - `--epubveri` compares the census with a user-installed epubveri 0.55.0 or newer. Set `EPUBVERI_BIN`

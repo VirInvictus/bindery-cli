@@ -1,5 +1,28 @@
 # bindery-cli Patch Notes
 
+## v1.23.1 (2026-12-20): Quote fast-sweep CSV paths and report unreadable audit files
+
+Issues #194 and #195, from the 2026-12-20 audit wave: two defects at either
+end of the documented census-to-repair handoff, the `fatals,errors,warnings,
+path` CSV that `fast-sweep` writes and `library --audit` reads.
+
+The producers built each row by plain concatenation, so a book whose path
+carried a comma split the row in two and the consumer silently dropped it:
+a `--only fatals` pass skipped a book whose census row contained a fatal,
+with no warning. Both writers now quote through the rule csv.reader answers
+(the embedded JVM audit row gained a `csvQuote` helper; the Python comparison
+route rides the csv writer), and a regression test walks a fatal-bearing
+comma-named book through the real JEP 330 sweep into the selector.
+
+The consumer opened the census with the platform default encoding and no
+error handling, so a file that existed but could not be decoded raised
+`UnicodeDecodeError` as a traceback from the middle of the run. The census is
+now read as UTF-8 (what the producer writes), and an undecodable or
+unreadable file is one clean usage error naming the path, returned before
+any book runs: with `--apply` nothing has been touched.
+
+Suite: 1437 tests.
+
 ## v1.23.0 (2026-12-20): Refuse report collisions and stage forced repair copies
 
 Issues #193 and #200, found by the 2026-12-20 audit wave: two ways a repair

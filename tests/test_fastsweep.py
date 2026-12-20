@@ -3,6 +3,7 @@ iter_epubs (.caltrash excluded), the classpath spells the jar and its lib/,
 the summary aggregates per code, and the JEP 330 launch answers real
 epubcheck counts when a Java toolchain is present."""
 
+import csv
 import io
 import json
 import os
@@ -419,6 +420,74 @@ class TestRun(unittest.TestCase):
             # format holds and a zero-finding book produces no row
             for line in lines:
                 self.assertIn(" ||| ", line)
+
+
+class TestAuditCsvQuoting(unittest.TestCase):
+    """Issue #194: the audit CSV is the documented census-to-repair handoff,
+    and its path field is the only field that can carry a comma. Both
+    producers (the embedded JVM audit row and the Python comparison route)
+    quote through the same rule csv.reader answers."""
+
+    def test_comparison_output_quotes_and_round_trips(self):
+        comma = "/lib/Book, Volume 2.epub"
+        quoted = '/lib/Plain "2".epub'
+        plain = "/lib/Plain.epub"
+        checker = {
+            comma: fastsweep.EpubcheckBook((1, 2, 3), {"RSC-005": 1}),
+            quoted: fastsweep.EpubcheckBook((0, 0, 0), {}),
+            plain: fastsweep.EpubcheckBook((0, 1, 4), {"HTM-001": 1}),
+        }
+        lines = fastsweep.comparison_output(checker, "audit")
+        rows = list(csv.reader(lines))
+        self.assertEqual(rows[0], ["fatals", "errors", "warnings", "path"])
+        parsed = {row[3]: (row[0], row[1], row[2]) for row in rows[1:]}
+        self.assertEqual(len(rows[1:]), 3, "every book stays one row")
+        self.assertEqual(parsed[comma], ("1", "2", "3"))
+        self.assertEqual(parsed[quoted], ("0", "0", "0"))
+        self.assertEqual(parsed[plain], ("0", "1", "4"))
+
+    def test_java_audit_row_quotes_the_path(self):
+        # The embedded JVM source is the default sweep's producer; pin the
+        # quoting call beside the row construction so the plain concatenation
+        # cannot come back.
+        self.assertIn(
+            "csvQuote(epub.getCanonicalPath())",
+            fastsweep._FASTSWEEP_JAVA,
+        )
+
+    @unittest.skipUnless(_java_toolchain_available(), "java or epubcheck not installed")
+    def test_comma_named_fatals_reach_library_audit_selection(self):
+        # The real JEP 330 handoff: a fatal-bearing book whose name carries a
+        # comma must survive the CSV round trip and be selected by
+        # `library --audit --only fatals` (the old writer split the row and
+        # silently dropped the book from selection).
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "lib"
+            root.mkdir()
+            garbage = root / "Garbage, the Second.epub"
+            garbage.write_bytes(b"not a zip at all")
+            jar = fastsweep.find_jar(None)
+            lines = fastsweep.run([str(garbage)], "audit", jar)
+            census = root.parent / "census.csv"
+            census.write_text("\n".join(lines) + "\n", encoding="utf-8")
+            rows = list(csv.reader(census.read_text(encoding="utf-8").splitlines()))
+            self.assertEqual(rows[1][3], str(garbage))
+            self.assertGreaterEqual(int(rows[1][0]), 1, "the garbage book is fatal")
+            out, err = io.StringIO(), io.StringIO()
+            with redirect_stdout(out), redirect_stderr(err):
+                rc = main(
+                    [
+                        "library",
+                        str(root),
+                        "--no-validate",
+                        "--audit",
+                        str(census),
+                        "--only",
+                        "fatals",
+                    ]
+                )
+            self.assertEqual(rc, 2, "the selected fatal book fails processing")
+            self.assertIn("Garbage, the Second", out.getvalue())
 
 
 if __name__ == "__main__":

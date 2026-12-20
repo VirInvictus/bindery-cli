@@ -26,6 +26,8 @@ pending Calibre's own cleanup) is never swept.
 
 from __future__ import annotations
 
+import csv
+import io
 import json
 import os
 import re
@@ -96,6 +98,17 @@ import com.fasterxml.jackson.databind.ObjectMapper;
  *                   error-code profile the candidate REPORT aggregates.
  */
 public class FastSweep {
+    // Issue #194: the audit CSV's path field rides the same quoting rule
+    // csv.reader answers, so a comma or quote in a book's name stays one
+    // four-field row instead of splitting and dropping the book.
+    static String csvQuote(String field) {
+        if (field.indexOf(',') < 0 && field.indexOf('"') < 0
+                && field.indexOf('\r') < 0 && field.indexOf('\n') < 0) {
+            return field;
+        }
+        return '"' + field.replace("\"", "\"\"") + '"';
+    }
+
     private static String comparisonRow(String path, JsonNode report) throws Exception {
         JsonNode checker = report.path("checker");
         JsonNode messages = report.path("messages");
@@ -181,7 +194,7 @@ public class FastSweep {
                         return;
                     }
                     String res = f + "," + e + "," + w + ","
-                            + epub.getCanonicalPath();
+                            + csvQuote(epub.getCanonicalPath());
                     synchronized (System.out) {
                         System.out.println(res);
                     }
@@ -320,9 +333,19 @@ def run_comparison(
 
 def comparison_output(checker: dict[str, EpubcheckBook], mode: str) -> list[str]:
     if mode == "audit":
-        return ["fatals,errors,warnings,path"] + [
-            f"{f},{e},{w},{path}" for path, ((f, e, w), _) in sorted(checker.items())
-        ]
+        # Issue #194: rows ride the csv writer so a comma or quote in a
+        # book's path stays one four-field row for `library --audit`, the
+        # same rule the embedded Java audit row applies. The returned list
+        # stays one line per book because a newline can never reach the
+        # path field: both producers are fed by the line-based JVM stdin
+        # list, so a newline-named path dies at the feed and surfaces in
+        # the missing-row warning instead.
+        buf = io.StringIO()
+        writer = csv.writer(buf, lineterminator="\n")
+        writer.writerow(["fatals", "errors", "warnings", "path"])
+        for path, ((f, e, w), _) in sorted(checker.items()):
+            writer.writerow([f, e, w, path])
+        return buf.getvalue().splitlines()
     return [
         f"{path} ||| {_code_list(book.codes)}"
         for path, book in sorted(checker.items())

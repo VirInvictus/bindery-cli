@@ -260,7 +260,10 @@ def process_book(
 
 def _load_audit(path: Path) -> dict[str, tuple[int, int, int]]:
     out: dict[str, tuple[int, int, int]] = {}
-    with path.open() as fh:
+    # The producer (fast-sweep) writes UTF-8; the platform default here once
+    # raised UnicodeDecodeError from the middle of the run on a non-UTF-8
+    # census (issue #195). Decode failures surface at the call boundary.
+    with path.open(encoding="utf-8") as fh:
         for row in csv.reader(fh):
             if len(row) != 4:
                 continue
@@ -747,7 +750,17 @@ def run_library(args, *, phase1: bool = False) -> int:
     if audit_path is not None and not audit_path.is_file():
         print(f"error: no such audit file: {audit_path}", file=sys.stderr)
         return 1
-    audit = _load_audit(audit_path) if audit_path else None
+    if audit_path is not None:
+        try:
+            audit = _load_audit(audit_path)
+        except (OSError, UnicodeDecodeError, csv.Error) as exc:
+            # Issue #195: an unreadable census is a usage error, not a
+            # traceback from the middle of the run; nothing has been read
+            # yet, so no book can have been touched.
+            print(f"error: cannot read audit CSV {audit_path}: {exc}", file=sys.stderr)
+            return 1
+    else:
+        audit = None
     wants_backup = backup_dir is not None or args.backup_inplace
     if wants_backup and not args.apply:
         print(
