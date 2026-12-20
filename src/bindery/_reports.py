@@ -6,6 +6,7 @@ import json
 import os
 import stat
 import tempfile
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal, NotRequired, TypedDict
@@ -139,3 +140,23 @@ def write_json(path: Path, payload: object) -> None:
     finally:
         if temporary is not None:
             temporary.unlink(missing_ok=True)
+
+
+def report_collision(json_path: str | Path, protected: Iterable[Path]) -> Path | None:
+    """The protected path a report destination would overwrite, or None.
+
+    write_json resolves its destination before replacing it, so a relative
+    path or symlink alias reaches the same file as its target (issue #193);
+    comparing resolved paths is the only comparison that matches the writer.
+    """
+    try:
+        target = Path(json_path).expanduser().resolve()
+    except (OSError, RuntimeError):
+        return None
+    for path in protected:
+        try:
+            if path.resolve() == target:
+                return path
+        except (OSError, RuntimeError):
+            continue
+    return None

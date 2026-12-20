@@ -120,6 +120,8 @@ bindery audit all ~/Downloads/epubs --json vetting-report.json
 ```
 
 With `--id`, `--json` accepts exactly one book id (each single-book run writes the file wholesale).
+A `--json FILE` that resolves onto one of the audited EPUBs is refused with a usage
+error before any book is read, so a report can never replace a book.
 
 ## Thresholds
 

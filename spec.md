@@ -1209,6 +1209,9 @@ its unmeasured null-count nochange, and `repair` never exits 2.
 selecting a lossy strip explicitly. Either backup option silences the warning.
 JSON reports are written atomically. A report write failure returns exit 1
 with a stderr diagnostic on `repair`, `library`, `run phase1`, and `run phase3`.
+A `--json` or `--manual-list` destination that resolves onto a scanned EPUB, or
+onto the `--audit` CSV the run is consuming, is refused as a usage error before
+the run touches any book (issue #193).
 
 ### Native format installation (`--install-to-calibre`)
 
@@ -1377,6 +1380,8 @@ docs read as empty text, so an EMPTY verdict there would be the wrong disease),
 and a scan error becomes its own record (`status: "error"`, an `error` message, no verdicts).
 All three modes write it (directory, library, and single-book); `--json` with `--id` accepts
 exactly one book id, since each single-book run writes the file wholesale.
+A `--json FILE` destination that resolves onto an audited EPUB is refused as
+a usage error (exit 2) before any book is read (issue #193).
 
 Audit exits 0 on a clean run, 1 for findings or scan errors, 2 for usage or setup
 errors or a failed `--json` or `--tag` write, and 3 when findings or scan errors
@@ -1408,7 +1413,8 @@ The artifact uses `schema: bindery-observe-v2` and records the selected
 `oracle`, the version under `tool`, the engine's counting scales, library
 aggregates, and a row for every book. Output defaults to
 `observe-<timestamp>.observe` in the current directory. The writer refuses
-output inside the scanned root.
+output inside the scanned root, and refuses an `--output` that resolves onto
+the `--against` baseline before the census runs (issue #193).
 
 `--against FILE` accepts v2 and v1 artifacts. An artifact predating the
 `oracle` key is treated as epubcheck. Runs from the same engine carry the
@@ -1421,7 +1427,8 @@ A baseline without book rows still supplies aggregate comparisons and has a
 null `books` block. Cross-engine output carries no error-mass delta.
 
 Exit codes: 0 artifact written, 1 invocation problem (no EPUBs, unavailable
-validator, output inside the scanned root, or unsupported `--against` schema),
+validator, output inside the scanned root, output resolving onto the
+`--against` baseline, or unsupported `--against` schema),
 2 the census failed mid-run.
 
 ## Fast sweep subcommand
@@ -1476,7 +1483,9 @@ of the configured repair oracle.
 runs the read-only audit battery and then the gated repair sweep over the same
 directory. `--apply-lossy` allows the sweep to write accepted repairs.
 `--backup DIR` mirrors originals before replacement and belongs outside the
-vetted directory.
+vetted directory. A `--json FILE` destination that resolves onto a scanned
+EPUB is refused as a usage error (exit 1) before either stage runs
+(issue #193).
 
 A read-only run records `apply_lossy` in `decisions_needed` if an accepted
 repair fires a lossy strip or `--strip-dead-font-faces`. Other accepted repairs
@@ -1512,7 +1521,9 @@ a refused candidate's projected after-state is carried as its own labeled
 line (`rejected_projection`), never summed into the totals, and the payload
 states both scales in its `counting` block. Occurrence totals ride beside
 the aggregated ones only when every swept record reported the scale; a
-partially reported scale states no total at all (issue #188).
+partially reported scale states no total at all (issue #188). A `--json
+FILE` destination that resolves onto a scoped book is refused as a usage
+error before the sweep runs (issue #193).
 
 `bindery doctor` is the environment self-check and the one verb that must
 always work: it reports the Python floor and stack tier (full
@@ -1530,7 +1541,8 @@ crash), never raises, and always exits 0: a diagnosis is not a failure.
 the fix `summary`, and the structured fix breakdown: the `fixes` dict plus
 `ncx_uid_synced` and `watermark_refusals`) on every processing outcome,
 including nochange and reject; usage refusals (missing input, existing
-output) precede any record. The structured fields are the machine-readable
+output, a report destination that resolves onto a book) precede any
+record. The structured fields are the machine-readable
 half of the same information: consumers narrow lossy consent by fix class
 as data, never by substring-matching the rendered summary (the
 phase1 payload inherits them through its per-book repair records).
@@ -1549,6 +1561,14 @@ prints unified diffs for changed, added, deleted, and renamed text entries,
 including extensionless manifest content documents. It lists binary additions,
 deletions, and renames by name. The preview caps each text diff at 3,000 lines
 and does not affect the gate.
+
+The report and the writes never share a destination: a `--json FILE` that
+resolves onto SRC or DST is refused as a usage error before the gate runs
+(issue #193). The rescue form stages the accepted bytes beside DST and
+installs them with a rename (issue #200): a failed copy leaves DST
+byte-identical, a fresh DST absent, and no staging file behind. A symlinked
+DST keeps its referent semantics: the link survives and the referent is
+replaced.
 
 ## The Calibre plugin (Bindery Repair)
 

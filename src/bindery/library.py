@@ -127,12 +127,18 @@ def atomic_replace(target: Path, new_file: Path) -> None:
         tmp.unlink(missing_ok=True)
         raise
     # fsync the directory too, so the rename itself survives a crash (either the old
-    # or the new file is durable; never a missing or partial one).
-    dfd = os.open(target.parent, os.O_RDONLY)
+    # or the new file is durable; never a missing or partial one). Best effort:
+    # some filesystems (FUSE/sshfs shapes) reject a directory fsync, and raising
+    # after a successful rename would report a write that actually happened as a
+    # failure.
     try:
-        os.fsync(dfd)
-    finally:
-        os.close(dfd)
+        dfd = os.open(target.parent, os.O_RDONLY)
+        try:
+            os.fsync(dfd)
+        finally:
+            os.close(dfd)
+    except OSError:
+        pass
 
 
 class CalibreIdResolver:

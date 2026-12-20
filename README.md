@@ -230,7 +230,9 @@ bindery repair broken.epub fixed.epub --force           # overwrite an existing 
 uses: `status`, `applied`, the before and after counts, the fix `summary`, and a
 structured breakdown of every fix that fired. It is written on every outcome,
 including nothing-to-do and rejected. On a probe, `output` is null and `applied` is
-false.
+false. A report pointed at the input or the output path is refused instead of
+overwriting a book, and a forced replacement is staged beside the output and
+renamed into place, so a failed write never truncates the file it was replacing.
 
 `--bisect-on-reject` is available for single-book repairs with validation.
 If a candidate is rejected after at least two opt-in fixes fired, Bindery

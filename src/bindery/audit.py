@@ -114,6 +114,7 @@ from ._audit_report import _shell_dir as _shell_dir
 from ._audit_report import _spine_verdict as _spine_verdict
 from ._audit_report import _tocdrift_dir as _tocdrift_dir
 from ._audit_report import write_audit_json as write_audit_json
+from ._reports import report_collision
 from .library import iter_epubs
 
 
@@ -3091,6 +3092,17 @@ def run_library(
     finally:
         db.close()
 
+    # Issue #193: a report destination that resolves onto any library book
+    # is refused before the scan loop reads a single one of them.
+    if json_path is not None:
+        hit = report_collision(json_path, [full for _, _, full in epubs])
+        if hit is not None:
+            print(
+                f"ERROR: refusing the --json report {json_path}: "
+                f"it would overwrite the audited EPUB {hit}"
+            )
+            return 2
+
     analyzers = _selected_analyzers(selected)
     analyzer_hits: dict[str, list[_AuditHit]] = {key: [] for key, _ in analyzers}
     corrupt_hits: list[tuple] = []
@@ -3509,6 +3521,16 @@ def run_directory(
     if not epubs:
         print(f"No .epub files found under {directory}")
         return 2
+    # Issue #193: the report writer replaces its destination wholesale, so a
+    # report pointed at an audited book is refused before any book is read.
+    if json_path is not None:
+        hit = report_collision(json_path, epubs)
+        if hit is not None:
+            print(
+                f"ERROR: refusing the --json report {json_path}: "
+                f"it would overwrite the audited EPUB {hit}"
+            )
+            return 2
 
     print(f"Auditing {len(epubs)} EPUB(s) in {directory}\n")
     multi = len(selected) > 1
@@ -3648,6 +3670,17 @@ def run_single(
             return 2
     finally:
         db.close()
+
+    # Issue #193: a single-book audit refuses a report destination that
+    # resolves onto that book before reading it.
+    if json_path is not None:
+        hit = report_collision(json_path, (path,))
+        if hit is not None:
+            print(
+                f"ERROR: refusing the --json report {json_path}: "
+                f"it would overwrite the audited EPUB {hit}"
+            )
+            return 2
 
     try:
         book = load_book(path)

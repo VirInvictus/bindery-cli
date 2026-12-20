@@ -1,5 +1,36 @@
 # bindery-cli Patch Notes
 
+## v1.23.0 (2026-12-20): Refuse report collisions and stage forced repair copies
+
+Issues #193 and #200, found by the 2026-12-20 audit wave: two ways a repair
+invocation could destroy the very file it was reporting on.
+
+The JSON report writer resolves its destination and replaces it wholesale, but
+nothing checked that destination against the inputs a verb reads. `bindery
+repair sample.epub --json sample.epub` replaced the input with the report while
+the console said nothing was written; a library dry run could overwrite a
+scanned EPUB the same way, and a report sharing a path with the repaired output
+replaced the fresh EPUB. Every report-writing verb now refuses a destination
+that resolves onto something it reads, before any work runs: `repair` guards
+its input and output, `library` guards `--json` and `--manual-list` against the
+scan and the `--audit` CSV it consumes, `run phase1` and `run phase3` guard
+against their scanned and scoped books, `audit` guards all three of its
+runners, and `observe` refuses an `--output` that resolves onto its `--against`
+baseline. The comparison resolves paths, matching the writer's
+alias-following behavior.
+
+Separately, `repair SRC DEST --force` copied the accepted bytes straight onto
+the destination, so a copy that failed mid-write left a truncated EPUB where
+the caller's file had been. The copy now stages beside the destination and
+installs with a rename, the same contract the library's own replacement has
+always had: a failed write leaves the previous bytes in place, a fresh
+destination absent, and no staging file behind. A symlinked destination keeps
+its old semantics (the link survives, the referent is replaced), and the
+shared replacement helper now treats a rejected directory fsync as best-effort
+instead of failing a rename that already happened.
+
+Suite: 1431 tests.
+
 ## v1.22.1 (2026-12-19): Extend the #62 residual rule to equal repair records
 
 Issue #191: the measured-residual rule from #62 guarded only `nochange`

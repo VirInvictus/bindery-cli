@@ -1019,6 +1019,26 @@ class TestAtomicReplaceFailure(unittest.TestCase):
             )
             self.assertEqual(len(calls), 1)
 
+    def test_directory_fsync_failure_does_not_fail_the_replace(self):
+        # Filesystems that reject a directory fsync (FUSE/sshfs shapes) must
+        # not turn a completed rename into a reported failure: the file holds
+        # the new bytes either way.
+        with tempfile.TemporaryDirectory() as td:
+            d = Path(td)
+            target = d / "book.epub"
+            target.write_bytes(b"ORIGINAL")
+            new = d / "new.epub"
+            new.write_bytes(b"REPAIRED")
+            with mock.patch(
+                "bindery.library.os.open",
+                side_effect=OSError(95, "Operation not supported"),
+            ):
+                atomic_replace(target, new)
+            self.assertEqual(target.read_bytes(), b"REPAIRED")
+            self.assertEqual(
+                sorted(p.name for p in d.iterdir()), ["book.epub", "new.epub"]
+            )
+
 
 class TestInstallToCalibreWiring(unittest.TestCase):
     def test_flag_exists_and_defaults_off(self):

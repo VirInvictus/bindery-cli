@@ -491,6 +491,323 @@ class TestRepairRefusesOverwrite(unittest.TestCase):
             self.assertEqual(rc, 0)
             self.assertNotEqual(dst.read_bytes(), b"precious")
 
+    def test_json_report_refused_on_input(self):
+        # Issue #193: the report writer resolves aliases, so a report pointed
+        # at the source (directly or through a symlink) would replace the
+        # input with its own JSON while the console said nothing was written.
+        with tempfile.TemporaryDirectory() as td:
+            src = Path(td) / "in.epub"
+            build(src)
+            original = src.read_bytes()
+            alias = Path(td) / "alias.epub"
+            alias.symlink_to(src)
+            out, err = io.StringIO(), io.StringIO()
+            with redirect_stdout(out), redirect_stderr(err):
+                for report in (src, alias):
+                    with self.subTest(report=report):
+                        rc = main(
+                            [
+                                "repair",
+                                str(src),
+                                "--no-validate",
+                                "--json",
+                                str(report),
+                            ]
+                        )
+                        self.assertEqual(rc, 1)
+                        self.assertEqual(src.read_bytes(), original)
+                errors = [
+                    s for s in err.getvalue().splitlines() if s.startswith("error:")
+                ]
+            self.assertEqual(len(errors), 2)
+            self.assertIn("input EPUB", errors[0])
+
+    def test_json_report_refused_on_output(self):
+        # The repaired output and the report are emitted independently, so a
+        # shared path would let the report replace the freshly written EPUB
+        # (issue #193). The refusal fires before either is written.
+        with tempfile.TemporaryDirectory() as td:
+            src = Path(td) / "in.epub"
+            build(src)
+            original = src.read_bytes()
+            dst = Path(td) / "out.epub"
+            out, err = io.StringIO(), io.StringIO()
+            with redirect_stdout(out), redirect_stderr(err):
+                rc = main(
+                    [
+                        "repair",
+                        str(src),
+                        str(dst),
+                        "--no-validate",
+                        "--force",
+                        "--json",
+                        str(dst),
+                    ]
+                )
+            self.assertEqual(rc, 1)
+            self.assertFalse(dst.exists())
+            self.assertEqual(src.read_bytes(), original)
+            self.assertIn("output EPUB", err.getvalue())
+
+
+class TestRepairForceAtomicWrite(unittest.TestCase):
+    """Issue #200: a forced replacement stages the accepted bytes beside the
+    destination and installs them with a rename; a copy that dies mid-write
+    must leave the previous file byte-identical (or a fresh destination
+    absent) and no staging file behind."""
+
+    @staticmethod
+    def _explode(new_file, tmp):
+        tmp.write_bytes(b"XXXXXXXX")
+        raise OSError(28, "No space left on device")
+
+    def test_failed_copy_leaves_existing_destination_intact(self):
+        with tempfile.TemporaryDirectory() as td:
+            src = Path(td) / "in.epub"
+            build(src)
+            dst = Path(td) / "out.epub"
+            dst.write_bytes(b"precious original bytes")
+            with (
+                mock.patch(
+                    "bindery.library.shutil.copyfile", side_effect=self._explode
+                ),
+                redirect_stdout(io.StringIO()),
+                redirect_stderr(io.StringIO()) as err,
+            ):
+                rc = main(["repair", str(src), str(dst), "--no-validate", "--force"])
+            self.assertEqual(rc, 1)
+            self.assertEqual(dst.read_bytes(), b"precious original bytes")
+            self.assertIn("cannot write", err.getvalue())
+            self.assertEqual(
+                sorted(p.name for p in Path(td).iterdir()), ["in.epub", "out.epub"]
+            )
+
+    def test_failed_copy_leaves_fresh_destination_absent(self):
+        with tempfile.TemporaryDirectory() as td:
+            src = Path(td) / "in.epub"
+            build(src)
+            dst = Path(td) / "out.epub"
+            with (
+                mock.patch(
+                    "bindery.library.shutil.copyfile", side_effect=self._explode
+                ),
+                redirect_stdout(io.StringIO()),
+                redirect_stderr(io.StringIO()),
+            ):
+                rc = main(["repair", str(src), str(dst), "--no-validate", "--force"])
+            self.assertEqual(rc, 1)
+            self.assertFalse(dst.exists())
+            self.assertEqual(sorted(p.name for p in Path(td).iterdir()), ["in.epub"])
+
+    def test_symlinked_destination_keeps_referent_semantics(self):
+        # The replaced copyfile wrote through a symlinked destination
+        # (referent updated, link preserved); the staged rename keeps that
+        # contract by installing at the referent.
+        with tempfile.TemporaryDirectory() as td:
+            src = Path(td) / "in.epub"
+            build(src)
+            real = Path(td) / "real.epub"
+            real.write_bytes(b"precious")
+            dst = Path(td) / "link.epub"
+            dst.symlink_to(real)
+            out, err = io.StringIO(), io.StringIO()
+            with redirect_stdout(out), redirect_stderr(err):
+                rc = main(["repair", str(src), str(dst), "--no-validate", "--force"])
+            self.assertEqual(rc, 0)
+            self.assertTrue(dst.is_symlink())
+            self.assertNotEqual(real.read_bytes(), b"precious")
+            self.assertEqual(dst.read_bytes(), real.read_bytes())
+            self.assertEqual(
+                sorted(p.name for p in Path(td).iterdir()),
+                ["in.epub", "link.epub", "real.epub"],
+            )
+
+
+class TestReportDestinationCollisions(unittest.TestCase):
+    """Issue #193 across the report-writing verbs: a report destination that
+    resolves onto a book the verb reads (or onto the repair output) is a
+    usage error refused before any work runs. The shared rule lives in
+    _reports.report_collision, whose resolved-path comparison matches the
+    writer's alias-following behavior."""
+
+    def test_library_refuses_json_and_manual_list_on_scanned_book(self):
+        with tempfile.TemporaryDirectory() as td:
+            book = Path(td) / "in.epub"
+            build(book)
+            original = book.read_bytes()
+            for option in ("--json", "--manual-list"):
+                with (
+                    self.subTest(option=option),
+                    redirect_stdout(io.StringIO()),
+                    redirect_stderr(io.StringIO()) as err,
+                ):
+                    rc = main(["library", td, "--no-validate", option, str(book)])
+                    self.assertEqual(rc, 1)
+                    self.assertEqual(book.read_bytes(), original)
+                self.assertIn("scanned EPUB", err.getvalue())
+
+    def test_phase1_refuses_json_on_scanned_book(self):
+        with tempfile.TemporaryDirectory() as td:
+            book = Path(td) / "in.epub"
+            build(book)
+            original = book.read_bytes()
+            out, err = io.StringIO(), io.StringIO()
+            with redirect_stdout(out), redirect_stderr(err):
+                rc = main(["run", "phase1", td, "--json", str(book)])
+            self.assertEqual(rc, 1)
+            self.assertEqual(book.read_bytes(), original)
+            self.assertIn("scanned EPUB", err.getvalue())
+
+    def test_phase3_refuses_json_on_scoped_book(self):
+        with tempfile.TemporaryDirectory() as td:
+            book = Path(td) / "in.epub"
+            build(book)
+            original = book.read_bytes()
+            with (
+                mock.patch("bindery.cli.resolve_library_root", return_value=Path(td)),
+                mock.patch.object(cli, "_epubs_for_ids", return_value=[book]),
+                mock.patch.object(cli, "_repair_sweep") as sweep,
+                redirect_stdout(io.StringIO()),
+                redirect_stderr(io.StringIO()) as err,
+            ):
+                rc = main(["run", "phase3", "--ids", "1", "--json", str(book)])
+            self.assertEqual(rc, 1)
+            self.assertEqual(book.read_bytes(), original)
+            self.assertIn("scoped EPUB", err.getvalue())
+            sweep.assert_not_called()
+
+    def test_audit_directory_refuses_json_on_audited_book(self):
+        with tempfile.TemporaryDirectory() as td:
+            book = Path(td) / "in.epub"
+            build(book)
+            original = book.read_bytes()
+            out, err = io.StringIO(), io.StringIO()
+            with redirect_stdout(out), redirect_stderr(err):
+                rc = main(["audit", "emptytext", td, "--json", str(book)])
+            self.assertEqual(rc, 2)
+            self.assertEqual(book.read_bytes(), original)
+            # The audit's ERROR lines print to stdout, like its other refusals.
+            self.assertIn("audited EPUB", out.getvalue())
+
+    def test_report_collision_compares_resolved_paths(self):
+        from bindery._reports import report_collision
+
+        with tempfile.TemporaryDirectory() as td:
+            book = Path(td) / "in.epub"
+            book.write_bytes(b"x")
+            alias = Path(td) / "alias.epub"
+            alias.symlink_to(book)
+            self.assertEqual(report_collision(str(alias), (book,)), book)
+            self.assertIsNone(report_collision("./elsewhere.json", (book,)))
+
+    def test_audit_library_refuses_json_on_audited_book(self):
+        with tempfile.TemporaryDirectory() as td:
+            book = Path(td) / "in.epub"
+            build(book)
+            original = book.read_bytes()
+            with (
+                mock.patch("bindery.audit.resolve_library_root", return_value=Path(td)),
+                mock.patch("cquarry.db.CalibreDB") as db_cls,
+                redirect_stdout(io.StringIO()) as out,
+                redirect_stderr(io.StringIO()),
+            ):
+                db = db_cls.return_value
+                db.get_all_books.return_value = [
+                    {
+                        "id": 5,
+                        "title": "T",
+                        "tags": [],
+                        "languages": [],
+                        "formats": ["EPUB"],
+                    }
+                ]
+                db.get_format_path.return_value = book
+                rc = main(["audit", "all", "--json", str(book)])
+            self.assertEqual(rc, 2)
+            self.assertEqual(book.read_bytes(), original)
+            self.assertIn("audited EPUB", out.getvalue())
+
+    def test_audit_single_refuses_json_on_audited_book(self):
+        with tempfile.TemporaryDirectory() as td:
+            book = Path(td) / "in.epub"
+            build(book)
+            original = book.read_bytes()
+            with (
+                mock.patch("bindery.audit.resolve_library_root", return_value=Path(td)),
+                mock.patch("cquarry.db.CalibreDB") as db_cls,
+                redirect_stdout(io.StringIO()) as out,
+                redirect_stderr(io.StringIO()),
+            ):
+                db = db_cls.return_value
+                db.get_book.return_value = {
+                    "id": 5,
+                    "title": "T",
+                    "tags": [],
+                    "languages": [],
+                    "formats": ["EPUB"],
+                }
+                db.get_format_path.return_value = book
+                rc = main(["audit", "all", "--id", "5", "--json", str(book)])
+            self.assertEqual(rc, 2)
+            self.assertEqual(book.read_bytes(), original)
+            self.assertIn("audited EPUB", out.getvalue())
+
+    def test_library_refuses_report_on_audit_csv(self):
+        with tempfile.TemporaryDirectory() as td:
+            book = Path(td) / "in.epub"
+            build(book)
+            csv_path = Path(td) / "counts.csv"
+            csv_path.write_text(f"fatals,errors,warnings,path\n0,1,0,{book}\n")
+            original = csv_path.read_bytes()
+            out, err = io.StringIO(), io.StringIO()
+            with redirect_stdout(out), redirect_stderr(err):
+                rc = main(
+                    [
+                        "library",
+                        td,
+                        "--no-validate",
+                        "--audit",
+                        str(csv_path),
+                        "--json",
+                        str(csv_path),
+                    ]
+                )
+            self.assertEqual(rc, 1)
+            self.assertEqual(csv_path.read_bytes(), original)
+            self.assertIn("audit CSV", err.getvalue())
+
+    def test_observe_refuses_output_on_against_baseline(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td) / "lib"
+            root.mkdir()
+            build(root / "in.epub")
+            baseline = Path(td) / "baseline.observe"
+            baseline.write_text(json.dumps({"schema": "bindery-observe-v2"}))
+            original = baseline.read_bytes()
+            out, err = io.StringIO(), io.StringIO()
+            with (
+                mock.patch(
+                    "bindery.observe.shutil.which", return_value="/usr/bin/java"
+                ),
+                redirect_stdout(out),
+                redirect_stderr(err),
+            ):
+                rc = cli.run_observe(
+                    build_parser().parse_args(
+                        [
+                            "observe",
+                            str(root),
+                            "--output",
+                            str(baseline),
+                            "--against",
+                            str(baseline),
+                        ]
+                    )
+                )
+            self.assertEqual(rc, 1)
+            self.assertEqual(baseline.read_bytes(), original)
+            self.assertIn("--against baseline", err.getvalue())
+
 
 class TestRepairProbeForm(unittest.TestCase):
     """repair without an output path is a probe (issue #7): the gate runs,
