@@ -1578,7 +1578,7 @@ shows the configured repair oracle and flags an unavailable selection. It
 imports none of the VirInvictus stack (their absence is the finding, not a
 crash), never raises, and always exits 0: a diagnosis is not a failure.
 
-`bindery repair SRC [DST] [--json FILE] [--diff] [--force] [--no-validate] [--oracle ORACLE]` writes its record in the
+`bindery repair SRC [DST] [--json FILE] [--diff] [--force] [--no-validate] [--oracle ORACLE] [--evidence]` writes its record in the
 `library --json` per-book vocabulary (`status`, `applied`, `before`/`after`,
 the fix `summary`, and the structured fix breakdown: the `fixes` dict plus
 `ncx_uid_synced` and `watermark_refusals`) on every processing outcome,
@@ -1588,6 +1588,14 @@ record. The structured fields are the machine-readable
 half of the same information: consumers narrow lossy consent by fix class
 as data, never by substring-matching the rendered summary (the
 phase1 payload inherits them through its per-book repair records).
+On the reject outcome, the opt-in `--evidence` adds one bounded `evidence`
+field to the record: the oracle's first FATAL or ERROR finding from the
+measurement the gate rejected against, carrying its code, severity, the
+member, and a positive line when available, and null when the measurement
+carried no located finding or under the epubveri oracle, whose evidence
+starts unavailable (issue #226). The flag requires validation; the gate
+arithmetic is untouched and the record's other fields are unchanged, and
+no rejected candidate is ever retained.
 
 DST is optional, and the two forms have different write contracts. With a
 DST the verb is the rescue form: the gate-accepted bytes are written there

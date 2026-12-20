@@ -146,6 +146,7 @@ def process_book(
     *,
     epubveri_binary: str | None = None,
     diagnostic: bool = False,
+    evidence: bool = False,
 ) -> Outcome:
     """Repair `epub` into a temp file and decide whether the result is acceptable.
 
@@ -189,11 +190,13 @@ def process_book(
 
     if before is None:
         try:
+            options = {"evidence": True} if evidence and not epubveri_binary else {}
             before = _measure(
                 epub,
                 epubveri_binary,
                 entry_count=report.entry_count,
                 report_failure=True,
+                **options,
             )
         except OracleTimeout:
             timed_out = True
@@ -1385,6 +1388,9 @@ def run_repair(args) -> int:
     if args.no_validate and getattr(args, "bisect_on_reject", False):
         print("error: --bisect-on-reject requires validation", file=sys.stderr)
         return 1
+    if args.no_validate and getattr(args, "evidence", False):
+        print("error: --evidence requires validation", file=sys.stderr)
+        return 1
 
     epubveri_binary = _epubveri_for_gate(args)
     if not args.no_validate and epubveri_binary is None and not epubcheck_available():
@@ -1410,6 +1416,7 @@ def run_repair(args) -> int:
                 validate=not args.no_validate,
                 flags=flags,
                 epubveri_binary=epubveri_binary,
+                evidence=getattr(args, "evidence", False),
             )
             reverted = None
             if getattr(args, "bisect_on_reject", False):
@@ -1432,6 +1439,12 @@ def run_repair(args) -> int:
             print(
                 f"repair REJECTED (regression): {o.before} -> {o.after}; nothing written."
             )
+            # Issue #226: the opt-in evidence names the oracle's first FATAL
+            # or ERROR finding from the measurement the gate rejected
+            # against; null when no located finding is available or under
+            # epubveri (its evidence starts unavailable).
+            if getattr(args, "evidence", False):
+                base_record["evidence"] = o.before.finding if o.before else None
             emit(base_record)
             return 1
         if o.status == "error":
@@ -2278,6 +2291,14 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="on validation rejection, retry up to six times while omitting one "
         "fired opt-in flag at a time. Requires validation",
+    )
+    rc.add_argument(
+        "--evidence",
+        action="store_true",
+        help="with --json on a REJECTED repair, name the oracle's first fatal or "
+        "error finding (code, severity, member, line) from the measurement the "
+        "gate rejected against; null when no located finding is available or "
+        "under epubveri. Requires validation",
     )
     r.add_argument(
         "--diff",

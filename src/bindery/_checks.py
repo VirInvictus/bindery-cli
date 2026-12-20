@@ -22,6 +22,11 @@ class CheckResult:
     fatals_occurrences: int | None = field(default=None, compare=False)
     errors_occurrences: int | None = field(default=None, compare=False)
     warnings_occurrences: int | None = field(default=None, compare=False)
+    # The opt-in evidence finding (#226): the first FATAL or ERROR message
+    # with its code, severity, and available member/line, structured and
+    # bounded to one entry. Populated only when the measurement was asked
+    # for it; never part of gate comparisons.
+    finding: dict | None = field(default=None, compare=False, repr=False)
 
     def __str__(self) -> str:
         return f"{self.fatals}f/{self.errors}e/{self.warnings}w"
@@ -78,7 +83,43 @@ def first_error(messages: object) -> str | None:
     return None
 
 
-def counts_from_json(stdout: str, *, diagnostic: bool = False) -> CheckResult | None:
+def first_finding(messages: object) -> dict | None:
+    """The first FATAL or ERROR finding, structured and bounded to one entry
+    (issue #226): the candidate finding a rejected repair's report can name
+    without retaining the whole message array. The code is the stable part,
+    so an entry without a usable location still answers with a null member;
+    a located entry carries the member and a positive line when it has one."""
+    if not isinstance(messages, list):
+        return None
+    for message in messages:
+        if not isinstance(message, dict):
+            continue
+        severity = message.get("severity")
+        if severity not in ("FATAL", "ERROR"):
+            continue
+        code = message.get("ID")
+        if not isinstance(code, str) or not re.fullmatch(r"[A-Z]{3}-\d{3}", code):
+            continue
+        finding: dict = {"code": code, "severity": severity, "member": None}
+        locations = message.get("locations")
+        for loc in locations if isinstance(locations, list) else ():
+            if not isinstance(loc, dict):
+                continue
+            path = loc.get("path")
+            if not isinstance(path, str) or not path:
+                continue
+            finding["member"] = path
+            line = loc.get("line")
+            if type(line) is int and line > 0:
+                finding["line"] = line
+            break
+        return finding
+    return None
+
+
+def counts_from_json(
+    stdout: str, *, diagnostic: bool = False, evidence: bool = False
+) -> CheckResult | None:
     """Parse counts from epubcheck's locale-independent `--json -` output.
 
     epubcheck 5.x puts the totals under "checker" (nFatal/nError/nWarning,
@@ -106,6 +147,7 @@ def counts_from_json(stdout: str, *, diagnostic: bool = False) -> CheckResult | 
             fatals_o,
             errors_o,
             warnings_o,
+            first_finding(data.get("messages")) if evidence else None,
         )
     except (KeyError, TypeError, ValueError):
         return None
