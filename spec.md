@@ -1538,7 +1538,12 @@ vir_tui+cquarry vs the 3.12/3.13 stack-free core), the epubcheck oracle and
 its version, Java (the daemon's viability), optional epubveri and html5lib,
 and whether a Calibre library is discoverable from the current directory.
 It probes epubveri through the same `EPUBVERI_BIN` or `PATH` lookup as
-`fast-sweep` and reports its version, absence, or probe failure. It also
+`fast-sweep` and reports its version, absence, or probe failure. When the
+epubcheck executable is found on PATH, doctor also probes the batch JAR
+discovery the fast verbs use (`EPUBCHECK_JAR` when set, else the launcher's
+embedded path): an undiscoverable JAR, including a launcher that cannot be
+read or decoded, is a batch-only problem naming the setting, and ordinary
+repair is unaffected (issue #197). It also
 shows the configured repair oracle and flags an unavailable selection. It
 imports none of the VirInvictus stack (their absence is the finding, not a
 crash), never raises, and always exits 0: a diagnosis is not a failure.

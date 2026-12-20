@@ -1,5 +1,36 @@
 # bindery-cli Patch Notes
 
+## v1.24.0 (2026-12-20): Doctor diagnoses undiscoverable EPUBCheck JARs; the ZIP setup route documented
+
+Issues #197 and #198, from the 2026-12-20 audit wave: the two halves of one
+setup story, a diagnostic that lied and an instruction that could not be
+followed.
+
+`bindery doctor` reported a healthy installation whenever the `epubcheck`
+launcher answered a version probe, but the batch verbs (`fast-sweep`,
+`observe`) need the JAR behind that launcher, and a launcher that quotes a
+jar path with spaces (or computes the path at runtime) passes the probe
+while every batch run fails with "could not find the JAR path". Doctor now
+reports the two halves separately: when the epubcheck executable is found
+on PATH it also probes the batch JAR discovery, prints the resolved jar,
+and an undiscoverable one (including a launcher that cannot be read or
+decoded) is a batch-only problem naming the `EPUBCHECK_JAR`
+setting (or `fast-sweep --jar` for one invocation). Ordinary repair is
+unaffected either way, static discovery is unchanged, and doctor still
+always exits 0: a diagnosis is not a failure. The README's doctor
+paragraph names the check.
+
+The same README told upstream-ZIP users to "put its `epubcheck` launcher
+script somewhere on `PATH`", but the v5.4.0 zip contains no launcher: it
+ships the jar and its companions, and upstream invokes `java -jar`. The
+install section now shows the wrapper that a ZIP install actually needs
+(with the jar path quoted for install directories with spaces), documents
+the `EPUBCHECK_JAR` route the batch verbs take when discovery needs help,
+and keeps the package-manager route unchanged. Working it through requires
+only the upstream zip and a Java runtime, in a clean directory.
+
+Suite: 1444 tests.
+
 ## v1.23.2 (2026-12-20): Share the measured-residual rule and document equal residuals
 
 Issues #201 and #196, from the 2026-12-20 audit wave. One is a refactor that
