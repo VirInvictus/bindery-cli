@@ -1,5 +1,30 @@
 # bindery-cli Patch Notes
 
+## v1.24.1 (2026-12-20): Rebuild the plugin ZIP byte-identically
+
+Issue #199, from the 2026-12-20 audit wave, studied against Standard
+Ebooks' reproducible-EPUB tooling: the plugin builder let every archive
+member carry the wall clock, so the release asset and a rebuild from the
+same tagged source diverged at the first ZIP time field even though all
+ten member names, their order, and every payload byte already matched.
+Reviewers verifying a release had to compare members individually to
+tell packaging noise from real drift.
+
+`build_plugin.py` now stamps every member through an explicit `ZipInfo`
+with the fixed 1980-01-01 timestamp the ZIP format defines as zero, plus
+plain 0644 permissions, in the same fixed member sequence as before. Two
+builds from one source now compare byte-for-byte regardless of clock
+time. The promise is deliberately scoped to matched runtime and
+compression tooling: the DEFLATE streams come from the interpreter's
+zlib, so a different zlib produces different (equally valid) bytes; the
+rebuild contract in `docs/plugin.md` and the spec tells reviewers to
+compare member payloads across toolchains. Paths, the embedded version
+substitution, the import-name marker, and the vendored byte-equality the
+suite pins are all unchanged, and timestamps on release assets carry no
+information they ever promised to carry.
+
+Suite: 1446 tests.
+
 ## v1.24.0 (2026-12-20): Doctor diagnoses undiscoverable EPUBCheck JARs; the ZIP setup route documented
 
 Issues #197 and #198, from the 2026-12-20 audit wave: the two halves of one

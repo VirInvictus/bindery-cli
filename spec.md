@@ -1593,7 +1593,13 @@ so their relative imports resolve unchanged; a suite drift test pins the
 equality) plus the plugin entry `plugin/__init__.py` with the version tuple
 substituted from the single-source version, `VERSION` in
 `src/bindery/__init__.py` (this repo deliberately has no VERSION file;
-`pyproject.toml` mirrors it and the pin test enforces the pair).
+`pyproject.toml` mirrors it and the pin test enforces the pair). Builds are
+reproducible (issue #199): member order, names, and payload bytes are a pure
+function of the source tree, and every member carries a fixed ZIP timestamp
+(1980-01-01) with 0644 permissions, so a rebuild from the tagged source
+compares byte-for-byte with the release asset across clock times. The
+promise is scoped to matched runtime/compression tooling: the DEFLATE
+streams come from the interpreter's zlib.
 
 Identity and shape: the plugin is `Bindery Repair` (import name
 `bindery_repair`, via the `plugin-import-name-` marker), a
