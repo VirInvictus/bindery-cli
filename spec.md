@@ -1184,7 +1184,10 @@ Backups are opt-in and are taken before any replacement:
 
 `library --audit CSV` matches books by resolved path. A relative or symlinked
 library root reuses the same CSV counts for selection and the before measurement
-as an absolute path to the same directory.
+as an absolute path to the same directory. Malformed rows (a wrong field count
+or non-integer counts) are rejected with one stderr warning naming the rejected
+count, never silently (issue #214); the producer's header line is not a
+rejection.
 
 `--json FILE` writes a machine-readable report of the run (per-book `status`,
 `applied`, before/after counts, the fix breakdown, summary totals), and
@@ -1209,9 +1212,12 @@ its unmeasured null-count nochange, and `repair` never exits 2.
 selecting a lossy strip explicitly. Either backup option silences the warning.
 JSON reports are written atomically. A report write failure returns exit 1
 with a stderr diagnostic on `repair`, `library`, `run phase1`, and `run phase3`.
-A `--json` or `--manual-list` destination that resolves onto a scanned EPUB, or
-onto the `--audit` CSV the run is consuming, is refused as a usage error before
-the run touches any book (issue #193).
+A `--json` or `--manual-list` destination that resolves onto a scanned EPUB,
+onto the `--audit` CSV the run is consuming, onto the library catalogue
+(`metadata.db`, issue #213), or onto the other report flag's destination when
+both flags are passed (issue #215), is refused before the run touches any
+book: exit 1 on `library` and the phase runners, exit 2 on the audit runners
+(issue #193).
 
 ### Native format installation (`--install-to-calibre`)
 
@@ -1417,7 +1423,11 @@ output inside the scanned root, and refuses an `--output` that resolves onto
 the `--against` baseline before the census runs (issue #193).
 
 `--against FILE` accepts v2 and v1 artifacts. An artifact predating the
-`oracle` key is treated as epubcheck. Runs from the same engine carry the
+`oracle` key is treated as epubcheck. A baseline that is undecodable as
+UTF-8, or whose consumed fields are missing or the wrong shape (`library`,
+`severity`, `codes`, `codes.books`, a non-object `tool`, a malformed `books`
+row), is refused with one clean stderr line and exit 1 before the census
+runs (issue #219). Runs from the same engine carry the
 existing `trend` block with deltas for library totals, error mass, and per-code
 book counts. Across engines the artifact carries a `comparison` block with each
 engine's labeled library totals, error mass, counting scale, and code-to-book

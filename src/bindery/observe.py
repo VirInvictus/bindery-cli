@@ -449,6 +449,41 @@ def tabulate(records: list[CensusRecord], root: Path) -> dict:
     }
 
 
+def _baseline_field_problem(artifact: dict) -> str | None:
+    """The first consumed-field defect in an --against artifact, or None.
+
+    build_trend and build_comparison index `library`, `severity.error_mass`,
+    and `codes.books` directly (plus `books` rows and `tool` on the
+    cross-engine path), so a truncated or hand-edited baseline must be
+    refused here rather than raised from the middle of the run (issue #219).
+    """
+    for key in ("library", "severity", "codes"):
+        if not isinstance(artifact.get(key), dict):
+            return f"{key} is missing or not an object"
+    for key in ("epubs_total", "clean", "with_findings", "unreadable"):
+        if not isinstance(artifact["library"].get(key), int):
+            return f"library.{key} is missing or not an integer"
+    if not isinstance(artifact["severity"].get("error_mass"), (int, float)):
+        return "severity.error_mass is missing or not a number"
+    if not isinstance(artifact["codes"].get("books"), dict):
+        return "codes.books is missing or not an object"
+    if "tool" in artifact and not isinstance(artifact["tool"], dict):
+        return "tool is not an object"
+    books = artifact.get("books")
+    if books is not None:
+        if not isinstance(books, list):
+            return "books is not a list"
+        for row in books:
+            if (
+                not isinstance(row, dict)
+                or not isinstance(row.get("path"), str)
+                or "unreadable" not in row
+                or "codes" not in row
+            ):
+                return "a books row is missing path, unreadable, or codes"
+    return None
+
+
 def build_trend(previous: dict, current: dict) -> dict:
     """The delta block for --against: library totals, then per-code changes.
 
@@ -641,8 +676,12 @@ def run_observe(args) -> int:
     previous = None
     if args.against:
         try:
-            previous = json.loads(Path(args.against).expanduser().read_text())
-        except (OSError, json.JSONDecodeError) as e:
+            previous = json.loads(
+                Path(args.against).expanduser().read_text(encoding="utf-8")
+            )
+        except (OSError, ValueError) as e:
+            # ValueError covers both JSONDecodeError and the UTF-8
+            # UnicodeDecodeError an unencoded read raised mid-run (issue #219).
             print(
                 f"error: cannot read --against artifact {args.against}: {e}",
                 file=sys.stderr,
@@ -665,6 +704,13 @@ def run_observe(args) -> int:
             print(
                 f"error: refusing --output {output}: it would overwrite "
                 f"the --against baseline {hit}",
+                file=sys.stderr,
+            )
+            return 1
+        problem = _baseline_field_problem(previous)
+        if problem is not None:
+            print(
+                f"error: --against artifact {args.against} is damaged: {problem}",
                 file=sys.stderr,
             )
             return 1

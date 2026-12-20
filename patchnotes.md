@@ -1,5 +1,30 @@
 # bindery-cli Patch Notes
 
+## v1.24.3 (2026-12-20): Guard report destinations against library state and census inputs
+
+The audit wave's report-integrity findings, all reproduced on v1.24.2 and
+fixed in one release:
+
+- A `--json` or `--manual-list` report destination that resolves onto the
+  library catalogue (`metadata.db`) is refused before any book is touched,
+  on `library` with and without `--id`, on `run phase3`, and on both audit
+  runners. The #193 collision work protected books and the census CSV; the
+  catalogue itself stayed reachable through a report path (issue #213).
+- `--manual-list` and `--json` given the same path refuse with exit 1
+  instead of the second write silently replacing the first report
+  (issue #215).
+- `library --audit CSV` warns on stderr when it rejects malformed census
+  rows, naming the rejected count; the producer's header line is not a
+  rejection. A partially corrupt census no longer silently excludes its
+  damaged rows' books from `--only` selection (issue #214).
+- `observe --against` baselines are validated before the census runs:
+  undecodable UTF-8, a missing or wrongly-typed `library`, `severity`,
+  `codes`, or `codes.books`, a non-object `tool`, or a malformed `books`
+  row each get one clean stderr line and exit 1 instead of a TypeError or
+  KeyError traceback mid-run (issue #219).
+
+Suite: 1456 tests.
+
 ## v1.24.2 (2026-12-20): Bump the cquarry floor to 2.18.0
 
 The cquarry floor rises from 2.14.0 to 2.18.0 (issue #210). cquarry
