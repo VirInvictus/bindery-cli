@@ -40,6 +40,7 @@ The plugin vendors the core and never gates (the epubcheck latency ruling).
 | Validator selection and comparison | v1.7.0, v1.8.0–v1.9.0 | Fast-sweep comparison, optional epubveri repair validation, and observe comparisons between validators. Completed 2026-12-04. |
 | The 2026-12-18 issue sweep | v1.20.1-v1.22.0 | the format-stem preflight on registration (#182), the name-anchor conversion for `--strip-broken-anchors` (#179), both halves of the cquarry parity adoption (#169: the audit's public bulk readers, then `install_format` on the transactional `replace_format_file` / `add_format_file` APIs with the guarded two-step fallback for divergent registration names), the damaged-schema clean-line exit, the #117 2.0 retirement decisions, and the oracle occurrence counts beside the aggregated ones (#188) |
 | The 2026-12-19 #191 patch | v1.22.1 | the #62 residual rule reached the equal lane (#191): a flagged book whose fired fixes measured no gain reports phase-1 problem and drives the trouble exit |
+| The 2026-12-20 issue sweep | v1.23.0-v1.24.1 | eleven audit-wave issues in five releases: the report-collision refusals across every report-writing verb and the staged forced repair copy (#193, #200), the csv-quoted fast-sweep rows and the clean unreadable-census error (#194, #195), the shared measured-residual predicate and the equal-residual help/spec text (#201, #196), doctor's batch-JAR split and the ZIP-setup route (#197, #198), and the reproducible plugin zip (#199); plus the JVM-gated integration CI job (#202) and the plugin.md accuracy pass (#203) without releases |
 
 ## Open work
 
@@ -51,6 +52,14 @@ The plugin vendors the core and never gates (the epubcheck latency ruling).
   comma-split paths, still silently excludes those books from `--only fatals`
   selection. The fix shape is a skipped-row count beside the load, warning
   when it is nonzero.
+- **Relative-root fast-sweep produces zero rows** (found 2026-12-20 during the
+  v1.23.1 release smoke test): `collect_paths` yields the paths `iter_epubs`
+  answers, and for a relative root (`bindery fast-sweep .`) those are
+  relative, while the JVM runs with its working directory in a tempdir, so
+  every book resolves against the tempdir and produces no row: the run
+  prints only the header plus the missing-row warning and exits 0. Present
+  since the fold (45a9549); an absolute root works. The fix shape is
+  resolving each path before the stdin feed.
 - **The 2.0 program: the library updater** (planned 2026-11-20; the plan is the next
   section). Status: 2.0-A is partly done. epubcheck 5.4.0 is the default oracle and
   its baseline re-run is complete. Remaining in 2.0-A: the version census as a

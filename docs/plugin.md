@@ -1,9 +1,9 @@
 # The Calibre plugin (Bindery Repair)
 
 Each release also ships **BinderyRepair-v<VERSION>.zip**, a Calibre plugin that
-repairs EPUBs as they are imported. It is attached to the GitHub release beside
-the PyPI wheel; install it through Calibre's Preferences, Plugins, "Load plugin
-from file".
+repairs EPUBs as they are imported. The plugin zip is the release's only
+attached asset; the Python distribution ships separately through PyPI. Install
+the zip through Calibre's Preferences, Plugins, "Load plugin from file".
 
 The plugin applies the CLI's default repairs on import, including the five
 well-formedness fixes, NCX cleanup, and the mimetype fix. Use the CLI for the
@@ -20,10 +20,12 @@ Compatibility: the plugin declares a minimum Calibre of **7.0**, and
 `supported_platforms` is Linux. Both floors state what is verified. Released
 Calibre embeds Python 3.11 through the 8.x series and 3.14 from 9.0 on. CI
 byte-compiles the shipped plugin zip under Python 3.11, 3.12, 3.13, and 3.14,
-so the plugin parses on every current Calibre series. CI covers 7.x upward;
-nothing verifies 2.x through 6.x, whose embedded interpreters no test runs on.
-The Calibre API the plugin uses is the long-stable `FileTypePlugin` shape,
-exercised against test stubs only. The plugin is developed and tested on Linux.
+so CI verifies the plugin parses on every current Calibre series (7.x
+upward); it does not run Calibre itself. Behavior is exercised against test
+stubs only, and nothing verifies 2.x through 6.x, whose embedded
+interpreters no test runs on. The Calibre API the plugin uses is the
+long-stable `FileTypePlugin` shape. The plugin is developed and tested on
+Linux.
 
 Behavior and guarantees:
 
