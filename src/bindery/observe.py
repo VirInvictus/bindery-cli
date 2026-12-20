@@ -47,7 +47,7 @@ from ._oracle_launcher import (
     find_epubcheck_jar,
     probe_epubveri,
 )
-from ._reports import write_json
+from ._reports import report_collision, write_json
 from .library import iter_epubs
 from .validate import OracleTimeout, run_epubveri_report
 
@@ -655,6 +655,16 @@ def run_observe(args) -> int:
             print(
                 f"error: --against artifact {args.against} is not a "
                 f"{SCHEMA} (or {SCHEMA_V1}) document",
+                file=sys.stderr,
+            )
+            return 1
+        # Issue #193: the census reads the baseline at the start and would
+        # replace it wholesale with the new artifact at the end.
+        hit = report_collision(output, (Path(args.against),))
+        if hit is not None:
+            print(
+                f"error: refusing --output {output}: it would overwrite "
+                f"the --against baseline {hit}",
                 file=sys.stderr,
             )
             return 1

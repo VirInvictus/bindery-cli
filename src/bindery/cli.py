@@ -42,7 +42,14 @@ from ._repair_options import (
 from ._repair_options import _can_color_help as _can_color_help
 from ._repair_options import _repair_flag_reference as _repair_flag_reference
 from ._repair_options import render_repairs_doc as render_repairs_doc
-from ._reports import Outcome, RepairRecord, library_record, repair_record, write_json
+from ._reports import (
+    Outcome,
+    RepairRecord,
+    library_record,
+    repair_record,
+    report_collision,
+    write_json,
+)
 from ._ui import available_themes as _ui_available_themes
 from ._ui import configure_theme as _ui_configure_theme
 from ._ui import tqdm
@@ -773,6 +780,32 @@ def run_library(args, *, phase1: bool = False) -> int:
         all_epubs = scoped
     else:
         all_epubs = list(iter_epubs(root))
+    # Issue #193: a report destination that resolves onto a scanned book is
+    # refused here, before any book is touched; the report writer would
+    # replace the EPUB wholesale at the end of the run. The --audit CSV is
+    # an input too: consuming it and then writing the report onto it would
+    # destroy the census the run just read.
+    protected: tuple[Path, ...] = all_epubs
+    if audit_path is not None:
+        protected = (*all_epubs, audit_path)
+    for report_flag in ("json", "manual_list"):
+        destination = getattr(args, report_flag, None)
+        if not destination:
+            continue
+        hit = report_collision(destination, protected)
+        if hit is not None:
+            flag = "--manual-list" if report_flag == "manual_list" else "--json"
+            kind = (
+                "the audit CSV"
+                if audit_path is not None and hit == audit_path
+                else "the scanned EPUB"
+            )
+            print(
+                f"error: refusing the {flag} destination {destination}: "
+                f"it would overwrite {kind} {hit}",
+                file=sys.stderr,
+            )
+            return 1
     checks: dict[Path, CheckResult] = {}
 
     workers = getattr(args, "workers", 1)
@@ -1265,6 +1298,29 @@ def run_repair(args) -> int:
             )
             return 1
 
+    # Issue #193: the report writer resolves aliases and replaces whatever
+    # sits at the destination, so a report pointed at a book path destroys
+    # the book while the console says nothing was written. Refuse before
+    # any work runs, for the input and for an explicit output alike.
+    if getattr(args, "json_path", None):
+        hit = report_collision(args.json_path, (src,))
+        if hit is not None:
+            print(
+                f"error: refusing the --json report {args.json_path}: "
+                f"it would overwrite the input EPUB {hit}",
+                file=sys.stderr,
+            )
+            return 1
+        if dst is not None:
+            hit = report_collision(args.json_path, (dst,))
+            if hit is not None:
+                print(
+                    f"error: refusing the --json report {args.json_path}: "
+                    f"it would overwrite the output EPUB {hit}",
+                    file=sys.stderr,
+                )
+                return 1
+
     if args.no_validate and getattr(args, "bisect_on_reject", False):
         print("error: --bisect-on-reject requires validation", file=sys.stderr)
         return 1
@@ -1353,9 +1409,14 @@ def run_repair(args) -> int:
             return 0 if emit(base_record) else 1
         # Copy the exact bytes the gate accepted. Re-repairing src here would silently
         # drop the opt-in flags (--fix-ids, --reserialize, --strip-bad-attrs) and write
-        # a file that differs from the one the gate validated.
+        # a file that differs from the one the gate validated. The copy stages beside
+        # the destination and installs with a rename (issue #200): a mid-copy failure
+        # must leave the previous bytes in place, never a truncated EPUB. A symlinked
+        # destination keeps the old copyfile semantics (referent updated, link
+        # preserved), so the rename targets the referent.
+        install = dst.resolve() if dst.is_symlink() else dst
         try:
-            shutil.copyfile(work / "repaired.epub", dst)
+            atomic_replace(install, work / "repaired.epub")
         except OSError as exc:
             print(f"error: cannot write {dst}: {exc}", file=sys.stderr)
             base_record["status"] = "error"
@@ -1581,9 +1642,21 @@ def run_phase1(args) -> int:
     if not root.is_dir():
         print(f"error: not a directory: {root}", file=sys.stderr)
         return 1
-    if not next(iter_epubs(root), None):
+    epubs = list(iter_epubs(root))
+    if not epubs:
         print(f"error: no .epub files under {root}", file=sys.stderr)
         return 1
+    # Issue #193: same refusal as the library runner, before either stage
+    # runs; the wrapper's own report would replace a scanned book at the end.
+    if args.json:
+        hit = report_collision(args.json, epubs)
+        if hit is not None:
+            print(
+                f"error: refusing the --json destination {args.json}: "
+                f"it would overwrite the scanned EPUB {hit}",
+                file=sys.stderr,
+            )
+            return 1
     apply = args.apply_lossy
     if args.backup and not apply:
         print(
@@ -1723,6 +1796,17 @@ def run_phase3(args) -> int:
             file=sys.stderr,
         )
         return 1
+    # Issue #193: the wrapper's report must never resolve onto a scoped
+    # book; the sweep applies through atomic writes, the report would not.
+    if args.json:
+        hit = report_collision(args.json, scoped)
+        if hit is not None:
+            print(
+                f"error: refusing the --json destination {args.json}: "
+                f"it would overwrite the scoped EPUB {hit}",
+                file=sys.stderr,
+            )
+            return 1
 
     print(f"Bindery run phase3: {len(scoped)} scoped book(s) in {root}\n")
     argv = [
