@@ -3118,3 +3118,41 @@ class TestImagescan(unittest.TestCase):
         problem, status, _lines = audit._imagescan_dir(r)
         self.assertFalse(problem)
         self.assertEqual(status, "OK")
+
+
+class TestReportCatalogCollision(unittest.TestCase):
+    """Issue #213: the audit runners refuse a --json destination that
+    resolves onto the library catalogue, before any book is read."""
+
+    @contextlib.contextmanager
+    def _cwd(self, path):
+        old = os.getcwd()
+        os.chdir(path)
+        try:
+            yield
+        finally:
+            os.chdir(old)
+
+    def test_library_mode_refuses_json_on_catalogue(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = make_library(pathlib.Path(td))
+            db = root / "metadata.db"
+            db_bytes = db.read_bytes()
+            out = io.StringIO()
+            with self._cwd(root), contextlib.redirect_stdout(out):
+                rc = audit.run_library(["content"], 2000, 20000, json_path=str(db))
+                self.assertEqual(rc, 2)
+                self.assertIn("library catalogue", out.getvalue())
+                self.assertEqual(db.read_bytes(), db_bytes)
+
+    def test_single_book_refuses_json_on_catalogue(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = make_library(pathlib.Path(td))
+            db = root / "metadata.db"
+            db_bytes = db.read_bytes()
+            out = io.StringIO()
+            with self._cwd(root), contextlib.redirect_stdout(out):
+                rc = audit.run_single(1, ["content"], 2000, 20000, json_path=str(db))
+                self.assertEqual(rc, 2)
+                self.assertIn("library catalogue", out.getvalue())
+                self.assertEqual(db.read_bytes(), db_bytes)

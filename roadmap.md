@@ -44,14 +44,6 @@ The plugin vendors the core and never gates (the epubcheck latency ruling).
 
 ## Open work
 
-- **Per-row census skips stay silent** (found 2026-12-20 in the v1.23.1 review of
-  `_load_audit`): a row whose field count is not four, or whose counts fail
-  `int()`, is dropped without any warning; only the total zero-overlap case
-  warns (`TestAuditPathMatching.test_zero_overlap_warns`). A partially corrupt
-  census, including rows left over from a pre-v1.23.1 producer with
-  comma-split paths, still silently excludes those books from `--only fatals`
-  selection. The fix shape is a skipped-row count beside the load, warning
-  when it is nonzero.
 - **Relative-root fast-sweep produces zero rows** (found 2026-12-20 during the
   v1.23.1 release smoke test): `collect_paths` yields the paths `iter_epubs`
   answers, and for a relative root (`bindery fast-sweep .`) those are

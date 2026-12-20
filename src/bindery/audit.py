@@ -3094,12 +3094,22 @@ def run_library(
 
     # Issue #193: a report destination that resolves onto any library book
     # is refused before the scan loop reads a single one of them.
+    # Issue #213: the library catalogue is report-protected too; a report
+    # resolving onto metadata.db would replace the database wholesale.
+    catalog_path = db_path
     if json_path is not None:
-        hit = report_collision(json_path, [full for _, _, full in epubs])
+        hit = report_collision(
+            json_path, [full for _, _, full in epubs] + [catalog_path]
+        )
         if hit is not None:
+            kind = (
+                "the library catalogue (metadata.db)"
+                if hit == catalog_path
+                else f"the audited EPUB {hit}"
+            )
             print(
                 f"ERROR: refusing the --json report {json_path}: "
-                f"it would overwrite the audited EPUB {hit}"
+                f"it would overwrite {kind}"
             )
             return 2
 
@@ -3673,12 +3683,19 @@ def run_single(
 
     # Issue #193: a single-book audit refuses a report destination that
     # resolves onto that book before reading it.
+    # Issue #213: the library catalogue is report-protected here too.
     if json_path is not None:
-        hit = report_collision(json_path, (path,))
+        catalog_path = library_root / "metadata.db"
+        hit = report_collision(json_path, (path, catalog_path))
         if hit is not None:
+            kind = (
+                "the library catalogue (metadata.db)"
+                if hit == catalog_path
+                else f"the audited EPUB {hit}"
+            )
             print(
                 f"ERROR: refusing the --json report {json_path}: "
-                f"it would overwrite the audited EPUB {hit}"
+                f"it would overwrite {kind}"
             )
             return 2
 

@@ -443,6 +443,30 @@ class TestRunObserve(unittest.TestCase):
         self.assertEqual(rc, 1)
         self.assertFalse(self.out.exists())
 
+    def test_against_refuses_damaged_baseline_fields(self):
+        # Issue #219: the trend and comparison consumers index library,
+        # severity, and codes.books directly, so a truncated or hand-edited
+        # baseline is refused with a clean line before the census runs.
+        for payload, _needle in (
+            ({"schema": "bindery-observe-v2", "library": None}, "library is missing"),
+            ({"schema": "bindery-observe-v2", "library": {}}, "library.epubs_total"),
+        ):
+            with self.subTest(payload=payload):
+                bad = Path(self.tmp.name) / "damaged.observe"
+                bad.write_text(json.dumps(payload))
+                rc = self._run(against=str(bad), no_preview=True)
+                self.assertEqual(rc, 1)
+                self.assertFalse(self.out.exists())
+
+    def test_against_refuses_undecodable_baseline(self):
+        # Issue #219: an unencoded read raised UnicodeDecodeError from the
+        # middle of the run; the UTF-8 read refuses with a clean line.
+        bad = Path(self.tmp.name) / "undecodable.observe"
+        bad.write_bytes(b'{"schema": "bindery-observe-v2\xff\xfe')
+        rc = self._run(against=str(bad), no_preview=True)
+        self.assertEqual(rc, 1)
+        self.assertFalse(self.out.exists())
+
     def test_trend_block_composed_from_against(self):
         self._run()
         json.loads(

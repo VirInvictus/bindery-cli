@@ -259,23 +259,36 @@ def process_book(
     )
 
 
-def _load_audit(path: Path) -> dict[str, tuple[int, int, int]]:
+def _load_audit(path: Path) -> tuple[dict[str, tuple[int, int, int]], int]:
+    """The census map keyed by resolved path, and the rejected-row count.
+
+    The producer's header line (`fatals,errors,warnings,path`) is skipped
+    quietly; any other row with the wrong field count or non-integer counts
+    is rejected and counted (issue #214), so a partially corrupt census
+    cannot silently exclude its damaged rows' books from `--only` selection.
+    """
     out: dict[str, tuple[int, int, int]] = {}
+    rejected = 0
     # The producer (fast-sweep) writes UTF-8; the platform default here once
     # raised UnicodeDecodeError from the middle of the run on a non-UTF-8
     # census (issue #195). Decode failures surface at the call boundary.
     with path.open(encoding="utf-8") as fh:
         for row in csv.reader(fh):
+            if row[:3] == ["fatals", "errors", "warnings"] and len(row) == 4:
+                continue  # the producer's header line
+            if not row:
+                continue  # a blank line is noise, not corruption
             if len(row) != 4:
+                rejected += 1
                 continue
             f, e, w, p = row
             try:
                 # Resolved, so a CSV written with one path shape still matches a scan
                 # run with another (relative vs. absolute, symlinked mounts).
                 out[str(Path(p).expanduser().resolve())] = (int(f), int(e), int(w))
-            except ValueError:  # the header row, if present
-                continue
-    return out
+            except ValueError:
+                rejected += 1
+    return out, rejected
 
 
 def _select(
@@ -756,13 +769,21 @@ def run_library(args, *, phase1: bool = False) -> int:
         return 1
     if audit_path is not None:
         try:
-            audit = _load_audit(audit_path)
+            audit, rejected_rows = _load_audit(audit_path)
         except (OSError, UnicodeDecodeError, csv.Error) as exc:
             # Issue #195: an unreadable census is a usage error, not a
             # traceback from the middle of the run; nothing has been read
             # yet, so no book can have been touched.
             print(f"error: cannot read audit CSV {audit_path}: {exc}", file=sys.stderr)
             return 1
+        if rejected_rows:
+            # Issue #214: a partially corrupt census must not silently
+            # exclude its damaged rows' books from --only selection.
+            print(
+                f"warning: {audit_path}: skipped {rejected_rows} malformed census "
+                f"row(s); their books are not --only candidates",
+                file=sys.stderr,
+            )
     else:
         audit = None
     wants_backup = backup_dir is not None or args.backup_inplace
@@ -802,9 +823,12 @@ def run_library(args, *, phase1: bool = False) -> int:
     # replace the EPUB wholesale at the end of the run. The --audit CSV is
     # an input too: consuming it and then writing the report onto it would
     # destroy the census the run just read.
-    protected: tuple[Path, ...] = all_epubs
+    # Issue #213: the library catalogue is report-protected too; a report
+    # resolving onto metadata.db would replace the database wholesale.
+    catalog_path = root / "metadata.db"
+    protected: tuple[Path, ...] = (*all_epubs, catalog_path)
     if audit_path is not None:
-        protected = (*all_epubs, audit_path)
+        protected = (*protected, audit_path)
     for report_flag in ("json", "manual_list"):
         destination = getattr(args, report_flag, None)
         if not destination:
@@ -812,14 +836,26 @@ def run_library(args, *, phase1: bool = False) -> int:
         hit = report_collision(destination, protected)
         if hit is not None:
             flag = "--manual-list" if report_flag == "manual_list" else "--json"
-            kind = (
-                "the audit CSV"
-                if audit_path is not None and hit == audit_path
-                else "the scanned EPUB"
-            )
+            if audit_path is not None and hit == audit_path:
+                kind = "the audit CSV"
+            elif hit == catalog_path:
+                kind = "the library catalogue (metadata.db)"
+            else:
+                kind = "the scanned EPUB"
             print(
                 f"error: refusing the {flag} destination {destination}: "
                 f"it would overwrite {kind} {hit}",
+                file=sys.stderr,
+            )
+            return 1
+    # Issue #215: two report flags sharing one destination would have the
+    # second write replace the first report wholesale.
+    if args.json and args.manual_list:
+        hit = report_collision(args.manual_list, (Path(args.json),))
+        if hit is not None:
+            print(
+                f"error: refusing --manual-list {args.manual_list}: "
+                f"it would overwrite the --json report at the same path",
                 file=sys.stderr,
             )
             return 1
@@ -1838,12 +1874,20 @@ def run_phase3(args) -> int:
         return 1
     # Issue #193: the wrapper's report must never resolve onto a scoped
     # book; the sweep applies through atomic writes, the report would not.
+    # Issue #213: the catalogue is report-protected here like the scoped
+    # books; a report resolving onto metadata.db would replace it.
+    catalog_path = root / "metadata.db"
     if args.json:
-        hit = report_collision(args.json, scoped)
+        hit = report_collision(args.json, (*scoped, catalog_path))
         if hit is not None:
+            kind = (
+                "the library catalogue (metadata.db)"
+                if hit == catalog_path
+                else f"the scoped EPUB {hit}"
+            )
             print(
                 f"error: refusing the --json destination {args.json}: "
-                f"it would overwrite the scoped EPUB {hit}",
+                f"it would overwrite {kind}",
                 file=sys.stderr,
             )
             return 1

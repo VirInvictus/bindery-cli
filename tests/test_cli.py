@@ -676,6 +676,109 @@ class TestReportDestinationCollisions(unittest.TestCase):
             self.assertIn("scoped EPUB", err.getvalue())
             sweep.assert_not_called()
 
+    def test_library_refuses_json_on_catalogue(self):
+        # Issue #213: the catalogue itself is report-protected, with and
+        # without --id; a report resolving onto metadata.db would replace
+        # the database wholesale.
+        from test_library import make_library
+
+        with tempfile.TemporaryDirectory() as td:
+            root = make_library(Path(td))
+            db = root / "metadata.db"
+            db_bytes = db.read_bytes()
+            out, err = io.StringIO(), io.StringIO()
+            with redirect_stdout(out), redirect_stderr(err):
+                rc = main(["library", str(root), "--no-validate", "--json", str(db)])
+            self.assertEqual(rc, 1)
+            self.assertEqual(db.read_bytes(), db_bytes)
+            self.assertIn("library catalogue", err.getvalue())
+
+    def test_library_refuses_json_on_catalogue_alias(self):
+        from test_library import make_library
+
+        with tempfile.TemporaryDirectory() as td:
+            root = make_library(Path(td))
+            db = root / "metadata.db"
+            db_bytes = db.read_bytes()
+            alias = Path(td) / "alias.db"
+            alias.symlink_to(db)
+            out, err = io.StringIO(), io.StringIO()
+            with redirect_stdout(out), redirect_stderr(err):
+                rc = main(["library", str(root), "--no-validate", "--json", str(alias)])
+            self.assertEqual(rc, 1)
+            self.assertEqual(db.read_bytes(), db_bytes)
+            self.assertIn("library catalogue", err.getvalue())
+
+    def test_library_refuses_json_on_catalogue_with_id(self):
+        from test_library import make_library
+
+        with tempfile.TemporaryDirectory() as td:
+            root = make_library(Path(td))
+            db = root / "metadata.db"
+            db_bytes = db.read_bytes()
+            out, err = io.StringIO(), io.StringIO()
+            with redirect_stdout(out), redirect_stderr(err):
+                rc = main(
+                    [
+                        "library",
+                        str(root),
+                        "--id",
+                        "1",
+                        "--no-validate",
+                        "--json",
+                        str(db),
+                    ]
+                )
+            self.assertEqual(rc, 1)
+            self.assertEqual(db.read_bytes(), db_bytes)
+            self.assertIn("library catalogue", err.getvalue())
+
+    def test_phase3_refuses_json_on_catalogue(self):
+        from test_library import make_library
+
+        with tempfile.TemporaryDirectory() as td:
+            root = make_library(Path(td))
+            db = root / "metadata.db"
+            db_bytes = db.read_bytes()
+            with (
+                mock.patch("bindery.cli.resolve_library_root", return_value=root),
+                mock.patch.object(
+                    cli, "_epubs_for_ids", return_value=[root / "b.epub"]
+                ),
+                mock.patch.object(cli, "_repair_sweep") as sweep,
+                redirect_stdout(io.StringIO()),
+                redirect_stderr(io.StringIO()) as err,
+            ):
+                rc = main(["run", "phase3", "--ids", "1", "--json", str(db)])
+            self.assertEqual(rc, 1)
+            self.assertEqual(db.read_bytes(), db_bytes)
+            self.assertIn("library catalogue", err.getvalue())
+            sweep.assert_not_called()
+
+    def test_library_refuses_manual_list_colliding_with_json(self):
+        # Issue #215: the two report flags sharing one destination would
+        # have the second write replace the first report wholesale.
+        with tempfile.TemporaryDirectory() as td:
+            book = Path(td) / "in.epub"
+            build(book)
+            target = Path(td) / "report.out"
+            out, err = io.StringIO(), io.StringIO()
+            with redirect_stdout(out), redirect_stderr(err):
+                rc = main(
+                    [
+                        "library",
+                        td,
+                        "--no-validate",
+                        "--json",
+                        str(target),
+                        "--manual-list",
+                        str(target),
+                    ]
+                )
+            self.assertEqual(rc, 1)
+            self.assertFalse(target.exists())
+            self.assertIn("--json report at the same path", err.getvalue())
+
     def test_audit_directory_refuses_json_on_audited_book(self):
         with tempfile.TemporaryDirectory() as td:
             book = Path(td) / "in.epub"
@@ -1516,11 +1619,15 @@ class TestLoadAudit(unittest.TestCase):
             with_header.write_text(
                 f"fatals,errors,warnings,path\n\n2,5,1,{base}/x.epub\n"
             )
-            self.assertEqual(_load_audit(with_header), {f"{base}/x.epub": (2, 5, 1)})
+            data, rejected = _load_audit(with_header)
+            self.assertEqual(data, {f"{base}/x.epub": (2, 5, 1)})
+            self.assertEqual(rejected, 0)  # the header and the blank line are not rows
             # A headerless CSV must not lose its first row.
             headerless = Path(td) / "b.csv"
             headerless.write_text(f"1,0,0,{base}/y.epub\n")
-            self.assertEqual(_load_audit(headerless), {f"{base}/y.epub": (1, 0, 0)})
+            data, rejected = _load_audit(headerless)
+            self.assertEqual(data, {f"{base}/y.epub": (1, 0, 0)})
+            self.assertEqual(rejected, 0)
 
     def test_quoted_rows_parse_back_to_four_fields(self):
         # Issue #194's consumer side: the producer quotes comma and quote
@@ -1534,7 +1641,8 @@ class TestLoadAudit(unittest.TestCase):
                 f"0,0,0,{base}/Plain.epub\n",
                 encoding="utf-8",
             )
-            data = _load_audit(census)
+            data, rejected = _load_audit(census)
+            self.assertEqual(rejected, 0)
         self.assertEqual(data[f'{base}/Book, Vol "2".epub'], (1, 2, 3))
         self.assertEqual(data[f"{base}/Plain.epub"], (0, 0, 0))
 
@@ -1604,6 +1712,28 @@ class TestAuditPathMatching(unittest.TestCase):
             with redirect_stdout(out), redirect_stderr(err):
                 main(["library", td, "--audit", str(audit), "--no-validate"])
         self.assertIn("no scanned book matched", err.getvalue())
+
+    def test_malformed_census_rows_warn(self):
+        # Issue #214: a partially corrupt census warns with the rejected-row
+        # count instead of silently excluding its damaged rows' books from
+        # --only selection; the producer's header line is not a rejection.
+        with tempfile.TemporaryDirectory() as td:
+            good = Path(td) / "book.epub"
+            build(good)
+            audit = Path(td) / "audit.csv"
+            audit.write_text(
+                "fatals,errors,warnings,path\n"
+                f"0,1,0,{good.resolve()}\n"
+                "1,2\n"  # wrong field count
+                "a,b,c,d\n",  # non-integer counts
+                encoding="utf-8",
+            )
+            out, err = io.StringIO(), io.StringIO()
+            with redirect_stdout(out), redirect_stderr(err):
+                rc = main(["library", td, "--audit", str(audit), "--no-validate"])
+            self.assertEqual(rc, 0)
+            self.assertIn("skipped 2 malformed census row(s)", err.getvalue())
+            self.assertNotIn("no scanned book matched", err.getvalue())
 
     def test_relative_scan_matches_absolute_audit(self):
         # Both sides are resolved before comparing, so a relative library path still
