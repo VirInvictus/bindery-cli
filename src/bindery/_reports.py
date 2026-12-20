@@ -93,6 +93,22 @@ def _measurements(outcome: Outcome) -> RepairMeasurements:
     }
 
 
+def measured_residual(status: str, fatals: int | None, errors: int | None) -> bool:
+    """A flagged book the sweep did not measurably improve (issues #62, #191):
+    a no-change or equal record whose sweep measurement carried errors or
+    fatals. The oracle flagged the book and nothing measurably changed, so
+    the trouble exit counts it and phase 1 reports the book problem.
+    Warnings-only residuals stay clean, and a None measurement (the
+    standalone probe's null-count nochange) never counts. This is the one
+    place the rule lives; the library runner and the phase reports adapt
+    their own representations to it (issue #201), so the next status the
+    rule grows onto is a one-line change here.
+    """
+    if status not in ("nochange", "equal"):
+        return False
+    return (fatals is not None and fatals > 0) or (errors is not None and errors > 0)
+
+
 def library_record(outcome: Outcome, *, applied: bool) -> LibraryBookRecord:
     record: LibraryBookRecord = {
         "path": str(outcome.epub),

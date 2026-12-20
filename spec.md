@@ -1508,7 +1508,10 @@ both scales in its `counting` block (issue #188).
 
 Exit 0 means clean. Exit 1 signals an invocation problem. Exit 2 covers flagged,
 rejected, partial, errored, or unreadable books, accepted repairs with remaining
-errors, and no-change books with measured fatals or errors. A pending consent
+errors, and no-change or equal books with measured fatals or errors, through the
+same measured-residual rule the library runner applies (a rule the two surfaces
+share in `_reports.measured_residual`; warnings-only residuals stay clean).
+A pending consent
 decision alone allows exit 0.
 
 `bindery run phase3 --ids IDS [--json FILE] [--oracle ORACLE] [--non-interactive]` (run from the

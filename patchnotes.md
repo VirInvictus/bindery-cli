@@ -1,5 +1,31 @@
 # bindery-cli Patch Notes
 
+## v1.23.2 (2026-12-20): Share the measured-residual rule and document equal residuals
+
+Issues #201 and #196, from the 2026-12-20 audit wave. One is a refactor that
+makes the next bug cheaper; the other is the documentation the previous
+release owed.
+
+The measured-residual rule (#62, extended to `equal` by #191) lived in two
+hand-maintained copies: the library runner's exit tally over `Outcome`
+objects and phase 1's classification over serialized records. When #191
+extended the rule from `nochange` to `equal`, both copies had to be found
+and changed in step, and a third surface (the machine help) still said
+`nochange` only. The rule now lives once, as `_reports.measured_residual`:
+a no-change or equal record whose sweep measurement carried errors or
+fatals. The library runner and the phase reports adapt their own
+representations to it and both keep exercising it through their normal
+entry points; no JSON field, exit value, acceptance bar, or default repair
+changed.
+
+The stale words caught up: `--help-json`'s exit legend and the library,
+phase 1, and phase 3 verb entries now name the no-change or equal
+measured residual (with the warnings-only carve-out), and the spec's
+phase-1 exit paragraph agrees with the library rule. The runtime behavior
+was already correct; this release changes what the contracts say about it.
+
+Suite: 1441 tests.
+
 ## v1.23.1 (2026-12-20): Quote fast-sweep CSV paths and report unreadable audit files
 
 Issues #194 and #195, from the 2026-12-20 audit wave: two defects at either

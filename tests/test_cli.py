@@ -1904,6 +1904,52 @@ class TestEqualMeasuredResiduals(unittest.TestCase):
             self.assertFalse(rec["applied"])
 
 
+class TestMeasuredResidualPredicate(unittest.TestCase):
+    """Issue #201: one production predicate owns the status-and-counts rule;
+    the library runner and the phase reports adapt their own representations
+    to it, so the next status the rule grows onto is a one-line change there
+    (#191 had to fix two copies)."""
+
+    def test_nochange_and_equal_with_measured_counts_fire(self):
+        from bindery._reports import measured_residual
+
+        self.assertTrue(measured_residual("nochange", 0, 2))
+        self.assertTrue(measured_residual("equal", 1, 0))
+        self.assertTrue(measured_residual("equal", None, 1))
+
+    def test_clean_measurements_and_absent_measurement_stay_clear(self):
+        from bindery._reports import measured_residual
+
+        self.assertFalse(measured_residual("nochange", 0, 0))
+        self.assertFalse(measured_residual("equal", 0, 0))
+        self.assertFalse(measured_residual("nochange", None, None))
+        self.assertFalse(measured_residual("equal", None, None))
+
+    def test_other_statuses_never_fire(self):
+        from bindery._reports import measured_residual
+
+        for status in ("accept", "partial", "reject", "error", "unreadable", ""):
+            self.assertFalse(measured_residual(status, 1, 1))
+
+    def test_phase_report_wrapper_delegates_the_rule(self):
+        from bindery._phase_reports import _measured_residual
+
+        self.assertTrue(
+            _measured_residual(
+                {"status": "equal", "before": {"fatals": 0, "errors": 3}}
+            )
+        )
+        self.assertTrue(
+            _measured_residual(
+                {"status": "nochange", "before": {"fatals": 1, "errors": 0}}
+            )
+        )
+        # an absent or non-dict measurement never fires, matching the
+        # standalone probe's null-count nochange
+        self.assertFalse(_measured_residual({"status": "equal"}))
+        self.assertFalse(_measured_residual({"status": "nochange", "before": None}))
+
+
 class TestLimitIsLazy(unittest.TestCase):
     def test_limit_stops_the_scan_not_just_the_work(self):
         # --only ncx probes each archive during selection; with --limit 2 the scan
