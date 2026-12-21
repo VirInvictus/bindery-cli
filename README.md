@@ -13,6 +13,9 @@ appear; existing flags keep their names and documented behavior; the gate and th
 record shapes are the contract. The details are in the
 [1.0 stability contract](spec.md#the-10-stability-contract-2026-11-05).
 
+bindery is part of a small family of Calibre tools; [Which Calibre tool do I
+need?](https://virinvictus.github.io/calibre-tools/) compares them.
+
 ## Contents
 
 - [Quick start](#quick-start)
