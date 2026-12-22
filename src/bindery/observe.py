@@ -231,14 +231,17 @@ def run_census(paths: list[str], timeout_s: int = 3600) -> list[CensusRecord]:
         cp = os.pathsep.join((".", classpath(jar)))
         # stderr goes to a temp file (a PIPE would deadlock on a chatty JVM)
         # so a harness failure can carry the JVM's own diagnostic tail.
-        with tempfile.TemporaryFile(mode="w+", suffix=".stderr") as errf:
+        with tempfile.TemporaryFile(
+            mode="w+", encoding="utf-8", errors="replace", suffix=".stderr"
+        ) as errf:
             proc = subprocess.Popen(
-                ["java", "-cp", cp, str(java_file)],
+                ["java", "-Dfile.encoding=UTF-8", "-cp", cp, str(java_file)],
                 cwd=td,
                 stdin=subprocess.PIPE,
                 stdout=subprocess.PIPE,
                 stderr=errf,
-                text=True,
+                encoding="utf-8",
+                errors="replace",
             )
             assert proc.stdin is not None and proc.stdout is not None
             timed_out: list[bool] = []
@@ -577,10 +580,11 @@ def _epubcheck_version() -> str | None:
         out = subprocess.run(
             ["java", "-jar", str(jar), "--version"],
             capture_output=True,
-            text=True,
+            encoding="utf-8",
+            errors="replace",
             timeout=60,
         )
-    except (OSError, subprocess.TimeoutExpired):
+    except (OSError, subprocess.TimeoutExpired, UnicodeError):
         return None
     text = (out.stdout + out.stderr).strip().splitlines()
     return text[0].strip() if out.returncode == 0 and text else None

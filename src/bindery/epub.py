@@ -18,6 +18,7 @@ import posixpath
 import re
 import tempfile
 import zipfile
+import zlib
 from collections import Counter
 from collections.abc import Callable, Iterable, Iterator
 from contextlib import ExitStack
@@ -949,6 +950,15 @@ _SVG_NS_URI = "http://www.w3.org/2000/svg"
 _XLINK_NS_URI = "http://www.w3.org/1999/xlink"
 _EMBEDDED_ITEM_PROPERTIES = {"svg": "svg", "math": "mathml", "switch": "switch"}
 _REMOTE_SCHEMES = ("http://", "https://")
+_ARCHIVE_READ_ERRORS = (zipfile.BadZipFile, OSError, RuntimeError, zlib.error, EOFError)
+_ARCHIVE_TEXT_ERRORS = (
+    UnicodeDecodeError,
+    zipfile.BadZipFile,
+    OSError,
+    RuntimeError,
+    zlib.error,
+    EOFError,
+)
 
 
 _ITEM_PROPERTIES_RE = re.compile(
@@ -1002,7 +1012,7 @@ def collect_item_properties(
             continue
         try:
             text = read_archive_text(zin, item)
-        except (UnicodeDecodeError, RuntimeError):
+        except _ARCHIVE_TEXT_ERRORS:
             continue
         found = _content_item_properties(text)
         if standalone:
@@ -1084,7 +1094,7 @@ def prune_stale_scripted(
             continue
         try:
             resource = zin.read_text(member)
-        except (UnicodeDecodeError, RuntimeError):
+        except _ARCHIVE_TEXT_ERRORS:
             continue
         if _provably_inert_document(resource, root_name):
             stale.add(key)
@@ -1680,7 +1690,7 @@ def _peek_member(archive: zipfile.ZipFile, name: str) -> bytes | None:
     try:
         with archive.open(name) as entry:
             return entry.read(8)
-    except (KeyError, OSError, RuntimeError, zipfile.BadZipFile):
+    except (KeyError, zipfile.BadZipFile, OSError, RuntimeError, zlib.error, EOFError):
         return None
 
 
@@ -2475,7 +2485,7 @@ def collect_undeclared_resources(
         low = item.filename.lower()
         try:
             text = read_archive_text(zin, item)
-        except (UnicodeDecodeError, RuntimeError):
+        except _ARCHIVE_TEXT_ERRORS:
             continue
         doc_dir = posixpath.dirname(item.filename)
         if low.endswith(CONTENT_SUFFIXES) or low.endswith(".svg"):
@@ -3823,7 +3833,7 @@ def _read_static_xml(zin: EpubArchive, raw: str | None) -> ET.Element | None:
         return None
     try:
         return _parse_static_xml(zin.read_text(raw))
-    except (UnicodeDecodeError, RuntimeError, zipfile.BadZipFile):
+    except _ARCHIVE_TEXT_ERRORS:
         return None
 
 
@@ -4378,9 +4388,10 @@ def spine_resolution(src: Path) -> SpineResolution | None:
                 if rm is None or items.get(rm.group(3)) not in present:
                     dangles += 1
             return SpineResolution(total, total - dangles, dangles)
-    except (zipfile.BadZipFile, OSError, RuntimeError):
-        # RuntimeError covers zip-encrypted entries, which raise out of
-        # z.read: like ncx_uid_mismatch, a DRM'd book is not a crash.
+    except _ARCHIVE_READ_ERRORS:
+        # RuntimeError covers zip-encrypted entries, and zlib.error / EOFError
+        # cover corrupted or truncated DEFLATE streams: a damaged book is not
+        # a crash.
         return None
 
 
@@ -4406,9 +4417,10 @@ def ncx_uid_mismatch(src: Path) -> bool:
             # Issue #222: compare decoded values; escaped-but-equal spellings
             # are the same uid, not a mismatch to repair.
             return bool(m and not _uid_text_eq(m.group(3), uid))
-    except (zipfile.BadZipFile, OSError, RuntimeError):
-        # RuntimeError covers zip-encrypted entries, which raise out of
-        # z.read: a DRM'd book is not a candidate, not a crash.
+    except _ARCHIVE_READ_ERRORS:
+        # RuntimeError covers zip-encrypted entries, and zlib.error / EOFError
+        # cover corrupted or truncated DEFLATE streams: a damaged book is not
+        # a candidate, not a crash.
         return False
 
 
@@ -4867,7 +4879,7 @@ def _case_references_supported(
             return False
         try:
             text = zin.read_text(entry)
-        except (UnicodeDecodeError, RuntimeError, zipfile.BadZipFile):
+        except _ARCHIVE_TEXT_ERRORS:
             return False
         directory = posixpath.dirname(path)
         if css:

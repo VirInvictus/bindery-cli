@@ -29,7 +29,7 @@ from typing import TYPE_CHECKING, NamedTuple
 
 from ._checks import CheckResult as CheckResult
 from ._checks import counts_from_json as _counts_from_json
-from ._checks import first_error
+from ._checks import first_error, first_finding
 from ._checks import no_worse as no_worse
 from ._oracle_launcher import JAVA_REPORT_FIELDS, classpath, find_epubcheck_jar
 from ._repair_options import DELIMITER_COUNTER, NO_WORSE_COUNTERS
@@ -244,14 +244,19 @@ public class FastDaemon {
     + """
     // Use the same bundled Jackson reader as ObserveSweep. A diagnostic
     // must never replace a good measurement or send the book's text.
-    static String firstError(JsonNode messages) {
+    static String firstSample(JsonNode messages, boolean includeFatal) {
         try {
             for (var msg : messages) {
-                if (!"ERROR".equals(msg.path("severity").asText())) continue;
-                String code = msg.path("ID").asText();
+                String severity = msg.path("severity").asText("");
+                if (includeFatal
+                        ? (!"FATAL".equals(severity) && !"ERROR".equals(severity))
+                        : !"ERROR".equals(severity)) {
+                    continue;
+                }
+                String code = msg.path("ID").asText("");
                 if (!code.matches("[A-Z]{3}-[0-9]{3}")) continue;
                 var sample = REPORT_JSON.createObjectNode();
-                sample.put("severity", "ERROR").put("ID", code);
+                sample.put("severity", severity).put("ID", code);
                 for (var loc : msg.path("locations")) {
                     if (!loc.path("path").isTextual() || loc.path("path").asText().isEmpty()) continue;
                     var place = sample.putArray("locations").addObject();
@@ -259,18 +264,23 @@ public class FastDaemon {
                     place.set("line", loc.get("line"));
                     break;
                 }
-                return "\\t" + sample;
+                return sample.toString();
             }
         } catch (Exception ignored) {}
         return "";
     }
 
     public static void main(String[] args) throws Exception {
-        Scanner scanner = new Scanner(System.in);
+        Scanner scanner = new Scanner(System.in, "UTF-8");
         while (scanner.hasNextLine()) {
             String path = scanner.nextLine();
-            boolean diagnostic = path.startsWith("\\t");
-            if (diagnostic) path = path.substring(1);
+            int tabs = 0;
+            while (tabs < 3 && tabs < path.length() && path.charAt(tabs) == '\\t') {
+                tabs++;
+            }
+            if (tabs > 0) path = path.substring(tabs);
+            boolean diagnostic = (tabs == 1 || tabs == 3);
+            boolean evidence = (tabs == 2 || tabs == 3);
             if (path.trim().isEmpty()) continue;
             File epub = new File(path);
             if (!epub.exists()) {
@@ -299,8 +309,26 @@ public class FastDaemon {
                         else if (severity.equals("ERROR")) eo += messageOccurrences(msg);
                         else if (severity.equals("WARNING")) wo += messageOccurrences(msg);
                     }
-                    System.out.println(f + "," + e + "," + w + "," + fo + "," + eo + "," + wo
-                            + (diagnostic && e > 0 ? firstError(document.path("messages")) : ""));
+                    String out = f + "," + e + "," + w + "," + fo + "," + eo + "," + wo;
+                    JsonNode messages = document.path("messages");
+                    if (diagnostic && evidence) {
+                        String errSample = e > 0 ? firstSample(messages, false) : "";
+                        String evSample = (f > 0 || e > 0) ? firstSample(messages, true) : "";
+                        if (!errSample.isEmpty() || !evSample.isEmpty()) {
+                            out += "\\t" + errSample + "\\t" + evSample;
+                        }
+                    } else if (diagnostic) {
+                        if (e > 0) {
+                            String errSample = firstSample(messages, false);
+                            if (!errSample.isEmpty()) out += "\\t" + errSample;
+                        }
+                    } else if (evidence) {
+                        if (f > 0 || e > 0) {
+                            String evSample = firstSample(messages, true);
+                            if (!evSample.isEmpty()) out += "\\t" + evSample;
+                        }
+                    }
+                    System.out.println(out);
                 }
             } catch (Exception e) {
                 System.out.println("-1,-1,-1,-1,-1,-1");
@@ -314,14 +342,17 @@ public class FastDaemon {
 _DAEMON_FAILURE = "-1,-1,-1,-1,-1,-1"
 
 
-def _parse_daemon_answer(res: str) -> CheckResult | None:
-    """One FastDaemon answer line: `f,e,w,fo,eo,wo` with an optional tab-
-    separated diagnostic sample. Both sides of the protocol ship from the
-    same release (the daemon source is written fresh at start), so the
-    six-field shape is exact; anything else is protocol drift, not data.
+def _parse_daemon_answer(
+    res: str, *, diagnostic: bool = False, evidence: bool = False
+) -> CheckResult | None:
+    """One FastDaemon answer line: `f,e,w,fo,eo,wo` with optional tab-
+    separated diagnostic/evidence samples. Both sides of the protocol ship
+    from the same release (the daemon source is written fresh at start), so
+    the six-field shape is exact; anything else is protocol drift, not data.
     The occurrence fields ride for display and triage (#188); the aggregated
     f/e/w remain the only numbers any gate or bar reads."""
-    counts, _, sample = res.partition("\t")
+    parts = res.split("\t", 2)
+    counts = parts[0]
     fields = counts.split(",")
     if len(fields) != 6:
         return None
@@ -332,12 +363,35 @@ def _parse_daemon_answer(res: str) -> CheckResult | None:
     if min(f, e, w, fo, eo, wo) < 0:
         return None
     detail = None
-    if e and sample:
-        try:
-            detail = first_error([json.loads(sample)])
-        except json.JSONDecodeError:
-            pass
-    return CheckResult(f, e, w, detail, fo, eo, wo)
+    finding = None
+    if evidence and diagnostic:
+        err_sample = parts[1] if len(parts) > 1 else ""
+        ev_sample = parts[2] if len(parts) > 2 else ""
+        if e and err_sample:
+            try:
+                detail = first_error([json.loads(err_sample)])
+            except json.JSONDecodeError:
+                pass
+        if (f or e) and ev_sample:
+            try:
+                finding = first_finding([json.loads(ev_sample)])
+            except json.JSONDecodeError:
+                pass
+    elif evidence:
+        ev_sample = parts[1] if len(parts) > 1 else ""
+        if (f or e) and ev_sample:
+            try:
+                finding = first_finding([json.loads(ev_sample)])
+            except json.JSONDecodeError:
+                pass
+    else:
+        err_sample = parts[1] if len(parts) > 1 else ""
+        if e and err_sample:
+            try:
+                detail = first_error([json.loads(err_sample)])
+            except json.JSONDecodeError:
+                pass
+    return CheckResult(f, e, w, detail, fo, eo, wo, finding)
 
 
 def _sweep_stale_daemon_dirs(max_age_s: int = 24 * 3600) -> None:
@@ -399,7 +453,13 @@ class _EpubcheckDaemon:
                 # daemon in memory with its own compiler, so there is no
                 # javac step and no javac/java version skew (which kept the
                 # daemon dead on machines where javac is newer than java).
-                ["java", "-cp", os.pathsep.join((".", classpath(jar))), java_file],
+                [
+                    "java",
+                    "-Dfile.encoding=UTF-8",
+                    "-cp",
+                    os.pathsep.join((".", classpath(jar))),
+                    java_file,
+                ],
                 cwd=self.workdir,
                 stdin=subprocess.PIPE,
                 stdout=subprocess.PIPE,
@@ -417,7 +477,12 @@ class _EpubcheckDaemon:
         return self._proc is not None and self._proc.poll() is None
 
     def check(
-        self, path: Path, timeout: int = 300, *, diagnostic: bool = False
+        self,
+        path: Path,
+        timeout: int = 300,
+        *,
+        diagnostic: bool = False,
+        evidence: bool = False,
     ) -> CheckResult | None:
         if self._failed:
             return None
@@ -427,9 +492,19 @@ class _EpubcheckDaemon:
                 return None
             try:
                 # An absolute path never starts with a tab. Plain requests
-                # keep the count-only protocol and skip diagnostic parsing.
-                prefix = b"\t" if diagnostic else b""
-                self._proc.stdin.write(prefix + str(path.resolve()).encode() + b"\n")
+                # keep the count-only protocol; one tab asks for diagnostic,
+                # two for evidence, and three for both.
+                if diagnostic and evidence:
+                    prefix = b"\t\t\t"
+                elif evidence:
+                    prefix = b"\t\t"
+                elif diagnostic:
+                    prefix = b"\t"
+                else:
+                    prefix = b""
+                self._proc.stdin.write(
+                    prefix + str(path.resolve()).encode("utf-8") + b"\n"
+                )
                 self._proc.stdin.flush()
                 res = _readline_timeout(self._proc.stdout, timeout)
                 if not res:
@@ -444,7 +519,9 @@ class _EpubcheckDaemon:
                     # The daemon's per-book error sentinel: counts unparseable
                     # for this book only; the daemon itself is fine.
                     return None
-                parsed = _parse_daemon_answer(res)
+                parsed = _parse_daemon_answer(
+                    res, diagnostic=diagnostic, evidence=evidence
+                )
                 if parsed is None:
                     # A non-sentinel unparseable answer is protocol drift
                     # between the written daemon source and this parser; the
@@ -517,7 +594,7 @@ def _readline_timeout(fh, timeout: int) -> str:
         if not chunk:
             raise RuntimeError("daemon closed its stdout")
         buf += chunk
-    return buf.decode(errors="replace").strip()
+    return buf.decode("utf-8", errors="replace").strip()
 
 
 class _DaemonPool:
@@ -546,7 +623,12 @@ class _DaemonPool:
         self._exhausted = False
 
     def check(
-        self, path: Path, timeout: int = 300, *, diagnostic: bool = False
+        self,
+        path: Path,
+        timeout: int = 300,
+        *,
+        diagnostic: bool = False,
+        evidence: bool = False,
     ) -> tuple[CheckResult | None, bool]:
         """Return the result and whether this request used a timeout budget."""
         if self._exhausted:
@@ -555,7 +637,9 @@ class _DaemonPool:
         if daemon is None:
             return None, False
         try:
-            result = daemon.check(path, timeout, diagnostic=diagnostic)
+            result = daemon.check(
+                path, timeout, diagnostic=diagnostic, evidence=evidence
+            )
             return result, daemon.timed_out
         finally:
             if daemon.alive():
@@ -636,7 +720,9 @@ def run_epubcheck(
     """
     if timeout is None:
         timeout = oracle_timeout_for(path, entry_count=entry_count)
-    res, timed_out = _daemon_pool.check(path, timeout, diagnostic=diagnostic)
+    res, timed_out = _daemon_pool.check(
+        path, timeout, diagnostic=diagnostic, evidence=evidence
+    )
     if res is not None:
         return res
     # A daemon timeout has already spent one full budget on this book, so it
@@ -650,16 +736,17 @@ def run_epubcheck(
             out = subprocess.run(
                 ["epubcheck", str(path.absolute()), "--json", "-"],
                 capture_output=True,
-                text=True,
+                encoding="utf-8",
+                errors="replace",
                 timeout=timeout,
                 env=_english_locale_env(),
                 check=False,
             )
-        except FileNotFoundError:
-            return None
         except subprocess.TimeoutExpired:
             timed_out = True
             continue
+        except (OSError, UnicodeError):
+            return None
         timed_out = False
         result = _counts_from_json(out.stdout, diagnostic=diagnostic, evidence=evidence)
         if result is not None:

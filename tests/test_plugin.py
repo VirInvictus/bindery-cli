@@ -451,3 +451,32 @@ class TestPluginRun(unittest.TestCase):
                         else (counts.fatals, counts.errors, counts.warnings)
                     )
                     self.assertEqual(actual, expected)
+
+    def test_epubcheck_path_strips_whitespace_and_uses_absolute_utf8_invocation(self):
+        # Issue #247: whitespace around epubcheck_path must be stripped,
+        # leading-dash relative paths must be passed as absolute paths, and
+        # subprocess decoding must force UTF-8 with replacement.
+        p = self._epub(
+            name="-leading.epub", doc="\ufeff<html><body><p>junk</p></body></html>"
+        )
+        self.plugin.site_customization = json.dumps(
+            {
+                "log_path": str(pathlib.Path(self.tmp.name) / "plugin.log"),
+                "epubcheck_path": "  /usr/bin/epubcheck  ",
+            }
+        )
+        ok_json = json.dumps({"checker": {"nFatal": 0, "nError": 0, "nWarning": 0}})
+        with patch.object(self.plugin_module.subprocess, "run") as run:
+            run.return_value.stdout = ok_json
+            self.plugin.run(str(p))
+        self.assertEqual(run.call_count, 2)
+        first_args = run.call_args_list[0].args[0]
+        self.assertEqual(first_args[0], "/usr/bin/epubcheck")
+        self.assertEqual(first_args[-1], str(p.absolute()))
+        self.assertEqual(run.call_args_list[0].kwargs.get("encoding"), "utf-8")
+        self.assertEqual(run.call_args_list[0].kwargs.get("errors"), "replace")
+
+        with patch.object(self.plugin_module.subprocess, "run") as run:
+            run.return_value.stdout = ok_json
+            self.plugin._epubcheck_counts(pathlib.Path("-dash.epub"), "epubcheck")
+        self.assertTrue(pathlib.Path(run.call_args.args[0][-1]).is_absolute())

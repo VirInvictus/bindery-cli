@@ -17,12 +17,23 @@ from pathlib import Path
 from unittest.mock import patch
 
 from bindery import fastsweep, observe
+from bindery._oracle_launcher import (
+    OracleSetupError,
+    find_epubcheck_jar,
+    jar_from_launcher,
+)
 from bindery.cli import main
 from tests.helpers import write_zip
 
 
 def _java_toolchain_available() -> bool:
-    return shutil.which("java") is not None and shutil.which("epubcheck") is not None
+    if shutil.which("java") is None:
+        return False
+    try:
+        find_epubcheck_jar()
+    except OracleSetupError:
+        return False
+    return True
 
 
 def _fixture_epub(dirpath: Path, name: str) -> Path:
@@ -173,6 +184,60 @@ class TestFindJar(unittest.TestCase):
     def test_bad_mode_is_a_clean_error(self):
         with self.assertRaises(fastsweep.FastSweepError):
             fastsweep.run([], "nope", Path("/dev/null"))
+
+    def test_jar_from_launcher_supports_quoted_paths_with_spaces(self):
+        # Issue #238: README documents quoting the jar path for install dirs
+        # with spaces; static discovery must handle both quote styles while
+        # rejecting dynamic shell command substitutions.
+        dq = '#!/bin/sh\nexec java -jar "/path/with spaces/epubcheck-5.4.0/epubcheck.jar" "$@"\n'
+        self.assertEqual(
+            jar_from_launcher(dq), "/path/with spaces/epubcheck-5.4.0/epubcheck.jar"
+        )
+        sq = "#!/bin/sh\nexec java -Xmx1g -jar '/path/with spaces/$NOEXPAND/epubcheck.jar' \"$@\"\n"
+        self.assertEqual(
+            jar_from_launcher(sq), "/path/with spaces/$NOEXPAND/epubcheck.jar"
+        )
+        uq = '#!/bin/sh\nexec java -Xmx1g -jar /opt/epubcheck/epubcheck.jar "$@"\n'
+        self.assertEqual(jar_from_launcher(uq), "/opt/epubcheck/epubcheck.jar")
+        esc = '#!/bin/sh\nexec java -jar /opt/my\\ dir/epubcheck.jar "$@"\n'
+        self.assertEqual(jar_from_launcher(esc), "/opt/my dir/epubcheck.jar")
+        with patch.dict(os.environ, {"EC_DIR": "/opt/my epubcheck"}):
+            expanded = '#!/bin/sh\nexec java -jar "$EC_DIR/epubcheck.jar" "$@"\n'
+            self.assertEqual(
+                jar_from_launcher(expanded), "/opt/my epubcheck/epubcheck.jar"
+            )
+        dynamic_sub = '#!/bin/sh\nexec java -jar "$(dirname "$0")/epubcheck.jar" "$@"\n'
+        self.assertIsNone(jar_from_launcher(dynamic_sub))
+        dynamic_bt = '#!/bin/sh\nexec java -jar "`dirname $0`/epubcheck.jar" "$@"\n'
+        self.assertIsNone(jar_from_launcher(dynamic_bt))
+
+    def test_run_and_epubveri_book_force_utf8_subprocess_encoding(self):
+        # Issue #247: explicit UTF-8 encoding prevents UnicodeEncodeError on
+        # non-ASCII EPUB paths under LC_ALL=C.
+        completed = subprocess.CompletedProcess(
+            args=["java"],
+            returncode=0,
+            stdout="fatals,errors,warnings,path\n",
+            stderr="",
+        )
+        with (
+            patch("bindery.fastsweep.subprocess.run", return_value=completed) as run,
+            redirect_stderr(io.StringIO()),
+        ):
+            fastsweep.run(["/tmp/café.epub"], "audit", Path("/opt/epubcheck.jar"))
+        self.assertIn("-Dfile.encoding=UTF-8", run.call_args.args[0])
+        self.assertEqual(run.call_args.kwargs.get("encoding"), "utf-8")
+        self.assertEqual(run.call_args.kwargs.get("errors"), "replace")
+
+        veri_done = subprocess.CompletedProcess(
+            args=["epubveri"], returncode=0, stdout="", stderr=""
+        )
+        with patch(
+            "bindery.fastsweep.subprocess.run", return_value=veri_done
+        ) as veri_run:
+            fastsweep._epubveri_book("epubveri", "/tmp/café.epub")
+        self.assertEqual(veri_run.call_args.kwargs.get("encoding"), "utf-8")
+        self.assertEqual(veri_run.call_args.kwargs.get("errors"), "replace")
 
 
 class TestEpubveri(unittest.TestCase):

@@ -1,5 +1,38 @@
 # bindery-cli Patch Notes
 
+## v1.25.4 (2026-12-22): Harden archive, oracle, and evidence handling
+
+Six stability and diagnostic fixes across archive reading, oracle launchers,
+phase-1 decisions, and the test suite:
+
+- Corrupted DEFLATE streams (`zlib.error` and `EOFError`) are caught across
+  `epub.py` and `cli.py` safe-read paths: `spine_resolution` fails open with
+  `None`, `ncx_uid_mismatch` returns `False`, `bindery repair` exits 1 with
+  one clean stderr line and a JSON error record, and `bindery library`
+  classifies damaged books as `unreadable` (`corrupt_entry`) instead of
+  aborting or filing them as oracle crashes (issue #242).
+- `bindery repair --evidence` requests and reads the rejected candidate
+  (`after`) measurement instead of the source (`before`), passes `evidence`
+  through the warm EPUBCheck daemon (`FastDaemon`), and declares `evidence`
+  on `RepairRecord` (issue #236).
+- Static EPUBCheck launcher JAR discovery supports double-quoted,
+  single-quoted, and backslash-escaped paths containing spaces while still
+  rejecting dynamic shell command substitutions (issue #238).
+- Subprocess invocations in `validate.py`, `observe.py`, `fastsweep.py`,
+  `_oracle_launcher.py`, and `plugin/__init__.py` force UTF-8 encoding with
+  replacement (plus `-Dfile.encoding=UTF-8` and UTF-8 stdin decoding on the
+  JVM runners). The Calibre plugin strips whitespace around `epubcheck_path`
+  and passes `path.absolute()` to `epubcheck` (issue #247).
+- `_phase1_decisions` scopes watermarked pending counts to `accept` and
+  `partial` outcomes so rejected, equal, or errored watermarked books no
+  longer emit bogus `apply_lossy` consent decisions (issue #245).
+- Added direct unit tests for `first_finding` and `--evidence`, isolated
+  ambient `XDG_CONFIG_HOME` and `EPUBVERI_BIN` in `tests/test_cli.py`,
+  verified `find_epubcheck_jar()` inside JVM-gated test guards, and fixed
+  direct-module `tests.test_library` imports (issue #249).
+
+Suite: 1502 tests.
+
 ## v1.25.3 (2026-12-22): Preserve embedded media and XML literals during watermark removal
 
 `--strip-watermarks` refuses stamp links that carry embedded media and

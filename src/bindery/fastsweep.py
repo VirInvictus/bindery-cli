@@ -253,6 +253,7 @@ def run(paths: list[str], mode: str, jar: Path) -> list[str]:
         java_file.write_text(_FASTSWEEP_JAVA)
         cmd = [
             "java",
+            "-Dfile.encoding=UTF-8",
             "-cp",
             os.pathsep.join((".", classpath(jar))),
             str(java_file),
@@ -264,7 +265,8 @@ def run(paths: list[str], mode: str, jar: Path) -> list[str]:
             cwd=workdir,
             input="\n".join(paths) + "\n",
             capture_output=True,
-            text=True,
+            encoding="utf-8",
+            errors="replace",
             check=True,
         )
         lines = [ln for ln in proc.stdout.splitlines() if ln.strip()]
@@ -307,7 +309,8 @@ def _epubveri_book(binary: str, path: str) -> EpubveriBook:
         result = subprocess.run(
             [binary, "-i", path, "--format", "ids"],
             capture_output=True,
-            text=True,
+            encoding="utf-8",
+            errors="replace",
             timeout=300,
             check=False,
         )
