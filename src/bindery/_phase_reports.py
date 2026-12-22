@@ -80,11 +80,11 @@ def _phase1_decisions(books: list[dict], apply: bool) -> list[dict]:
             if r is None:
                 continue
             fixes = r.get("fixes") or {}
-            if fixes.get("stripped_watermarks") or fixes.get("dropped_marker"):
-                watermarked.append(b["path"])
             if r.get("watermark_refusals"):
                 manual_wm.append(b["path"])
             if r["status"] in ("accept", "partial"):
+                if fixes.get("stripped_watermarks") or fixes.get("dropped_marker"):
+                    watermarked.append(b["path"])
                 if any(fixes.get(k) for k in LOSSY_FIX_MARKERS):
                     pending.append(b["path"])
                 else:

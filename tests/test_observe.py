@@ -6,7 +6,6 @@ scanned tree."""
 import io
 import json
 import os
-import shutil
 import tempfile
 import unittest
 import zipfile
@@ -28,6 +27,7 @@ from bindery.observe import (
     tabulate,
 )
 from bindery.validate import CheckResult
+from tests.test_fastsweep import _java_toolchain_available
 
 
 def _rec(path, f=0, e=0, w=0, codes=(), unreadable=False, occs=()):
@@ -629,10 +629,28 @@ class TestCensusHarnessFailure(unittest.TestCase):
         ghost = next(r for p, r in answered.items() if p.endswith("b.epub"))
         self.assertTrue(ghost.unreadable)
 
+    def test_run_census_forces_utf8_subprocess_encoding(self):
+        # Issue #247: non-ASCII EPUB paths must encode cleanly even under LC_ALL=C.
+        proc = mock.MagicMock()
+        proc.stdin = io.StringIO()
+        proc.stdout = io.StringIO("0,0,0 |||  ||| /lib/café.epub\n")
+        proc.returncode = 0
+        with (
+            mock.patch(
+                "bindery.observe._find_epubcheck_jar", return_value=Path("/x.jar")
+            ),
+            mock.patch("bindery.observe.subprocess.Popen", return_value=proc) as popen,
+        ):
+            records = run_census(["/lib/café.epub"])
+        self.assertEqual(len(records), 1)
+        self.assertIn("-Dfile.encoding=UTF-8", popen.call_args.args[0])
+        self.assertEqual(popen.call_args.kwargs.get("encoding"), "utf-8")
+        self.assertEqual(popen.call_args.kwargs.get("errors"), "replace")
+
 
 @unittest.skipUnless(
-    shutil.which("java") and shutil.which("epubcheck"),
-    "java or epubcheck not installed",
+    _java_toolchain_available(),
+    "java or discoverable epubcheck jar not installed",
 )
 class TestCensusHarness(unittest.TestCase):
     def test_real_book_answers_one_line(self):

@@ -143,7 +143,7 @@ class BinderyRepair(FileTypePlugin):
                     )
                     return path_to_ebook
                 epubcheck = cfg.get("epubcheck_path")
-                if isinstance(epubcheck, str) and epubcheck.strip():
+                if isinstance(epubcheck, str) and (epubcheck := epubcheck.strip()):
                     if self._epubcheck_no_worse(src, dst, epubcheck) is False:
                         self._log(
                             f"refused: {src.name}: epubcheck measured a regression; "
@@ -245,9 +245,10 @@ class BinderyRepair(FileTypePlugin):
     def _epubcheck_counts(self, path: Path, epubcheck: str) -> CheckResult | None:
         try:
             proc = subprocess.run(
-                [epubcheck, "--json", "-", str(path)],
+                [epubcheck, "--json", "-", str(path.absolute())],
                 capture_output=True,
-                text=True,
+                encoding="utf-8",
+                errors="replace",
                 timeout=300,
             )
         except (OSError, ValueError, subprocess.TimeoutExpired):

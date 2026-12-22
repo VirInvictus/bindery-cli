@@ -107,7 +107,9 @@ def setUpModule() -> None:
 def _daemon_toolchain_available() -> bool:
     import shutil
 
-    return shutil.which("epubcheck") is not None and shutil.which("javac") is not None
+    from tests.test_fastsweep import _java_toolchain_available
+
+    return shutil.which("epubcheck") is not None and _java_toolchain_available()
 
 
 def _fixture_epub(dirpath: Path, name: str) -> Path:
@@ -852,6 +854,185 @@ class DaemonAnswerParsing(unittest.TestCase):
         # (the same rule the daemon comment states for firstError).
         result = _parse_daemon_answer("0,2,1,3,7,2\t{broken")
         self.assertEqual(result, CheckResult(0, 2, 1, None, 3, 7, 2))
+
+    def test_evidence_answer_populates_finding(self) -> None:
+        # Issue #236: warm daemon returns the first FATAL or ERROR finding
+        # when asked for evidence.
+        sample = json.dumps(
+            {
+                "severity": "FATAL",
+                "ID": "RSC-016",
+                "locations": [{"path": "OPS/ch1.xhtml", "line": 4}],
+            }
+        )
+        result = _parse_daemon_answer(f"1,0,0,1,0,0\t{sample}", evidence=True)
+        assert result is not None
+        self.assertEqual(
+            result.finding,
+            {
+                "code": "RSC-016",
+                "severity": "FATAL",
+                "member": "OPS/ch1.xhtml",
+                "line": 4,
+            },
+        )
+        self.assertIsNone(result.first_error)
+
+    def test_combined_diagnostic_and_evidence_answer(self) -> None:
+        err_sample = json.dumps(
+            {
+                "severity": "ERROR",
+                "ID": "RSC-005",
+                "locations": [{"path": "OPS/c2.xhtml", "line": 9}],
+            }
+        )
+        ev_sample = json.dumps(
+            {
+                "severity": "FATAL",
+                "ID": "RSC-016",
+                "locations": [{"path": "OPS/c1.xhtml", "line": 2}],
+            }
+        )
+        result = _parse_daemon_answer(
+            f"1,2,0,1,2,0\t{err_sample}\t{ev_sample}",
+            diagnostic=True,
+            evidence=True,
+        )
+        assert result is not None
+        self.assertEqual(result.first_error, "RSC-005 in 'OPS/c2.xhtml' line 9")
+        self.assertEqual(
+            result.finding,
+            {
+                "code": "RSC-016",
+                "severity": "FATAL",
+                "member": "OPS/c1.xhtml",
+                "line": 2,
+            },
+        )
+
+    def test_run_epubcheck_passes_evidence_to_daemon_pool(self) -> None:
+        finding = {
+            "code": "RSC-016",
+            "severity": "FATAL",
+            "member": "ch1.xhtml",
+            "line": 3,
+        }
+        expected = CheckResult(1, 0, 0, finding=finding)
+        with mock.patch("bindery.validate._daemon_pool") as pool:
+            pool.check.return_value = (expected, False)
+            res = run_epubcheck(_BOOK, evidence=True)
+        self.assertIs(res, expected)
+        self.assertEqual(pool.check.call_args.kwargs.get("evidence"), True)
+
+    def test_run_epubcheck_handles_subprocess_unicode_error(self) -> None:
+        # Issue #247: non-UTF-8 output or UnicodeDecodeError must return None
+        # instead of crashing run_repair with a traceback.
+        with mock.patch("bindery.validate._daemon_pool") as pool:
+            pool.check.return_value = (None, False)
+            with mock.patch(
+                "bindery.validate.subprocess.run",
+                side_effect=UnicodeDecodeError("utf-8", b"\xff", 0, 1, "invalid"),
+            ):
+                self.assertIsNone(run_epubcheck(_BOOK))
+
+
+class TestFirstFinding(unittest.TestCase):
+    """Direct unit coverage for _checks.first_finding and counts_from_json
+    with evidence=True (issue #249)."""
+
+    def test_first_fatal_or_error_with_location_and_line(self) -> None:
+        from bindery._checks import counts_from_json, first_finding
+
+        messages = [
+            {
+                "severity": "WARNING",
+                "ID": "RSC-017",
+                "locations": [{"path": "a.xhtml", "line": 1}],
+            },
+            {
+                "severity": "FATAL",
+                "ID": "RSC-016",
+                "locations": [{"path": "OEBPS/ch1.xhtml", "line": 14}],
+            },
+            {
+                "severity": "ERROR",
+                "ID": "RSC-005",
+                "locations": [{"path": "OEBPS/ch2.xhtml", "line": 8}],
+            },
+        ]
+        expected = {
+            "code": "RSC-016",
+            "severity": "FATAL",
+            "member": "OEBPS/ch1.xhtml",
+            "line": 14,
+        }
+        self.assertEqual(first_finding(messages), expected)
+        raw = json.dumps(
+            {
+                "checker": {"nFatal": 1, "nError": 1, "nWarning": 1},
+                "messages": messages,
+            }
+        )
+        res = counts_from_json(raw, evidence=True)
+        assert res is not None
+        self.assertEqual(res.finding, expected)
+        self.assertIsNone(counts_from_json(raw, evidence=False).finding)
+
+    def test_unlocated_and_non_positive_or_bool_lines(self) -> None:
+        from bindery._checks import first_finding
+
+        self.assertEqual(
+            first_finding([{"severity": "ERROR", "ID": "OPF-030", "locations": []}]),
+            {"code": "OPF-030", "severity": "ERROR", "member": None},
+        )
+        self.assertEqual(
+            first_finding(
+                [
+                    {
+                        "severity": "ERROR",
+                        "ID": "RSC-005",
+                        "locations": [{"path": "c1.xhtml", "line": 0}],
+                    }
+                ]
+            ),
+            {"code": "RSC-005", "severity": "ERROR", "member": "c1.xhtml"},
+        )
+        self.assertEqual(
+            first_finding(
+                [
+                    {
+                        "severity": "ERROR",
+                        "ID": "RSC-005",
+                        "locations": [{"path": "c1.xhtml", "line": True}],
+                    }
+                ]
+            ),
+            {"code": "RSC-005", "severity": "ERROR", "member": "c1.xhtml"},
+        )
+
+    def test_invalid_ids_and_warnings_only_return_none(self) -> None:
+        from bindery._checks import first_finding
+
+        self.assertIsNone(first_finding("not-a-list"))
+        self.assertIsNone(
+            first_finding([{"severity": "WARNING", "ID": "RSC-017", "locations": []}])
+        )
+        self.assertIsNone(
+            first_finding([{"severity": "ERROR", "ID": "bad-id", "locations": []}])
+        )
+        self.assertEqual(
+            first_finding(
+                [
+                    {"severity": "ERROR", "ID": "bad", "locations": []},
+                    {
+                        "severity": "ERROR",
+                        "ID": "RSC-007",
+                        "locations": [{"path": "x.xhtml"}],
+                    },
+                ]
+            ),
+            {"code": "RSC-007", "severity": "ERROR", "member": "x.xhtml"},
+        )
 
 
 if __name__ == "__main__":

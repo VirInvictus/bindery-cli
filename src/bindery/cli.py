@@ -13,6 +13,7 @@ import subprocess
 import sys
 import tempfile
 import zipfile
+import zlib
 from contextlib import closing
 from dataclasses import replace
 from itertools import islice
@@ -190,13 +191,11 @@ def process_book(
 
     if before is None:
         try:
-            options = {"evidence": True} if evidence and not epubveri_binary else {}
             before = _measure(
                 epub,
                 epubveri_binary,
                 entry_count=report.entry_count,
                 report_failure=True,
-                **options,
             )
         except OracleTimeout:
             timed_out = True
@@ -205,7 +204,12 @@ def process_book(
     after = None
     if before is not None:
         try:
-            options = {"diagnostic": True} if diagnostic and not epubveri_binary else {}
+            options: dict[str, bool] = {}
+            if not epubveri_binary:
+                if diagnostic:
+                    options["diagnostic"] = True
+                if evidence:
+                    options["evidence"] = True
             after = _measure(
                 repaired,
                 epubveri_binary,
@@ -425,6 +429,9 @@ _MANUAL_STATUSES = frozenset(
 )
 
 
+_ARCHIVE_READ_ERRORS = (zipfile.BadZipFile, OSError, RuntimeError, zlib.error, EOFError)
+
+
 def _unreadable_reason(e: Exception) -> str:
     """Split the sweep's `unreadable` bucket by disease.
 
@@ -436,7 +443,7 @@ def _unreadable_reason(e: Exception) -> str:
     msg = str(e)
     if isinstance(e, RuntimeError) and "encrypted" in msg:
         return "encrypted"
-    if "CRC" in msg:
+    if isinstance(e, zlib.error) or "CRC" in msg:
         return "corrupt_entry"
     if isinstance(e, EOFError) or "truncated" in msg.lower():
         return "truncated"
@@ -961,7 +968,7 @@ def run_library(args, *, phase1: bool = False, json_sink: dict | None = None) ->
                     epubveri_binary=epubveri_binary,
                     diagnostic=phase1,
                 )
-            except (zipfile.BadZipFile, OSError, RuntimeError) as e:
+            except _ARCHIVE_READ_ERRORS as e:
                 # One corrupt (non-zip, truncated, encrypted) book must not abort a
                 # multi-hour sweep; report it under its sub-reason and keep going.
                 reason = _unreadable_reason(e)
@@ -1298,7 +1305,14 @@ def _print_repair_diff(
                     head = head[:cap] + [f"... (diff truncated at {cap} lines)"]
                 if head:
                     print("\n".join(head))
-    except (zipfile.BadZipFile, OSError, RuntimeError, NotImplementedError):
+    except (
+        zipfile.BadZipFile,
+        OSError,
+        RuntimeError,
+        NotImplementedError,
+        zlib.error,
+        EOFError,
+    ):
         return
 
 
@@ -1421,7 +1435,7 @@ def run_repair(args) -> int:
             reverted = None
             if getattr(args, "bisect_on_reject", False):
                 o, reverted = _retry_rejected_repair(o, work, flags, epubveri_binary)
-        except (zipfile.BadZipFile, OSError, RuntimeError) as e:
+        except _ARCHIVE_READ_ERRORS as e:
             print(f"error: cannot read {src}: {e}", file=sys.stderr)
             record = repair_record(Outcome(src, "error", None, None, ""), dst)
             record["error"] = f"{type(e).__name__}: {e}"
@@ -1444,7 +1458,7 @@ def run_repair(args) -> int:
             # against; null when no located finding is available or under
             # epubveri (its evidence starts unavailable).
             if getattr(args, "evidence", False):
-                base_record["evidence"] = o.before.finding if o.before else None
+                base_record["evidence"] = o.after.finding if o.after else None
             emit(base_record)
             return 1
         if o.status == "error":

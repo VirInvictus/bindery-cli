@@ -63,6 +63,7 @@ class RepairRecord(LibraryBookRecord):
     error: NotRequired[str]
     oracle: NotRequired[Literal["epubveri"]]
     reverted_flags: NotRequired[list[str]]
+    evidence: NotRequired[dict | None]
 
 
 def _counts(result: CheckResult | None) -> CheckCounts | None:

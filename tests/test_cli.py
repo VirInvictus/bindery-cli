@@ -9,16 +9,18 @@ import contextlib
 import io
 import json
 import os
+import struct
 import sys
 import tempfile
 import unittest
 import xml.etree.ElementTree as ET
 import zipfile
+import zlib
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest import mock
 
-from bindery import cli, fastsweep
+from bindery import cli, epub, fastsweep
 from bindery.cli import (
     _load_audit,
     _phase1_decisions,
@@ -43,6 +45,31 @@ BROKEN_CONTENT = (
     '<html xmlns="http://www.w3.org/1999/xhtml"><body>'
     "<p>one<p>two&nbsp;three</body></html>"
 )
+
+
+_ISOLATED_XDG_DIR: tempfile.TemporaryDirectory[str] | None = None
+_XDG_PATCHER = None
+
+
+def setUpModule() -> None:
+    # Issue #249: isolate ambient ~/.config/bindery/config.ini so a host
+    # configured with `oracle = epubveri` never leaks into CLI tests.
+    global _ISOLATED_XDG_DIR, _XDG_PATCHER
+    _ISOLATED_XDG_DIR = tempfile.TemporaryDirectory(prefix="bindery_test_xdg_")
+    _XDG_PATCHER = mock.patch.dict(
+        os.environ, {"XDG_CONFIG_HOME": _ISOLATED_XDG_DIR.name}
+    )
+    _XDG_PATCHER.start()
+
+
+def tearDownModule() -> None:
+    global _ISOLATED_XDG_DIR, _XDG_PATCHER
+    if _XDG_PATCHER is not None:
+        _XDG_PATCHER.stop()
+        _XDG_PATCHER = None
+    if _ISOLATED_XDG_DIR is not None:
+        _ISOLATED_XDG_DIR.cleanup()
+        _ISOLATED_XDG_DIR = None
 
 
 def build(path: Path) -> None:
@@ -680,7 +707,7 @@ class TestReportDestinationCollisions(unittest.TestCase):
         # Issue #213: the catalogue itself is report-protected, with and
         # without --id; a report resolving onto metadata.db would replace
         # the database wholesale.
-        from test_library import make_library
+        from tests.test_library import make_library
 
         with tempfile.TemporaryDirectory() as td:
             root = make_library(Path(td))
@@ -694,7 +721,7 @@ class TestReportDestinationCollisions(unittest.TestCase):
             self.assertIn("library catalogue", err.getvalue())
 
     def test_library_refuses_json_on_catalogue_alias(self):
-        from test_library import make_library
+        from tests.test_library import make_library
 
         with tempfile.TemporaryDirectory() as td:
             root = make_library(Path(td))
@@ -710,7 +737,7 @@ class TestReportDestinationCollisions(unittest.TestCase):
             self.assertIn("library catalogue", err.getvalue())
 
     def test_library_refuses_json_on_catalogue_with_id(self):
-        from test_library import make_library
+        from tests.test_library import make_library
 
         with tempfile.TemporaryDirectory() as td:
             root = make_library(Path(td))
@@ -734,7 +761,7 @@ class TestReportDestinationCollisions(unittest.TestCase):
             self.assertIn("library catalogue", err.getvalue())
 
     def test_phase3_refuses_json_on_catalogue(self):
-        from test_library import make_library
+        from tests.test_library import make_library
 
         with tempfile.TemporaryDirectory() as td:
             root = make_library(Path(td))
@@ -1293,24 +1320,34 @@ class TestRepairJson(unittest.TestCase):
         self.assertEqual(d2["status"], "reject")
         self.assertFalse(d2["applied"])
 
-    def test_evidence_names_the_rejected_finding(self):
-        # Issue #226: the opt-in evidence field carries the oracle's first
-        # FATAL or ERROR finding from the measurement the gate rejected
-        # against; the verdict, exit, and no-write contract are unchanged.
+    def test_evidence_names_the_rejected_candidate_finding(self):
+        # Issues #226, #236: the opt-in evidence field carries the oracle's
+        # first FATAL or ERROR finding from the rejected candidate (`after`)
+        # measurement, never the source (`before`) measurement.
         with tempfile.TemporaryDirectory() as td:
             src = Path(td) / "in.epub"
             dst = Path(td) / "out.epub"
             build(src)
             j = Path(td) / "r.json"
             finding = {
-                "code": "RSC-005",
-                "severity": "ERROR",
+                "code": "RSC-016",
+                "severity": "FATAL",
                 "member": "OEBPS/c1.xhtml",
                 "line": 12,
             }
-            results = [CheckResult(0, 4, 0, finding=finding), CheckResult(1, 2, 0)]
+            calls = []
+
+            def fake_run(path, *a, **kw):
+                calls.append((path.name, dict(kw)))
+                if len(calls) == 1:
+                    return CheckResult(0, 0, 0, finding=None)
+                return CheckResult(
+                    1, 0, 0, finding=finding if kw.get("evidence") else None
+                )
+
             with (
-                mock.patch("bindery.cli.run_epubcheck", side_effect=results),
+                mock.patch("bindery.cli.run_epubcheck", side_effect=fake_run),
+                mock.patch("bindery.cli.epubcheck_available", return_value=True),
                 redirect_stdout(io.StringIO()),
             ):
                 rc = main(
@@ -1326,6 +1363,112 @@ class TestRepairJson(unittest.TestCase):
                 )
             self.assertEqual(rc, 1)
             self.assertFalse(dst.exists())
+            self.assertNotIn("evidence", calls[0][1])
+            self.assertTrue(calls[1][1].get("evidence"))
+            record = json.loads(j.read_text())
+            self.assertEqual(record["status"], "reject")
+            self.assertEqual(record["evidence"], finding)
+
+    def test_evidence_is_absent_on_non_reject_outcomes(self):
+        # Issue #249: accepted and nochange records never carry `evidence`.
+        with tempfile.TemporaryDirectory() as td:
+            src = Path(td) / "in.epub"
+            dst = Path(td) / "out.epub"
+            build(src)
+            j = Path(td) / "r.json"
+            results = [CheckResult(1, 0, 0), CheckResult(0, 0, 0)]
+            with (
+                mock.patch("bindery.cli.run_epubcheck", side_effect=results),
+                mock.patch("bindery.cli.epubcheck_available", return_value=True),
+                redirect_stdout(io.StringIO()),
+            ):
+                rc = main(
+                    [
+                        "repair",
+                        str(src),
+                        str(dst),
+                        "--json",
+                        str(j),
+                        "--evidence",
+                        "--reserialize",
+                    ]
+                )
+            self.assertEqual(rc, 0)
+            record = json.loads(j.read_text())
+            self.assertEqual(record["status"], "accept")
+            self.assertNotIn("evidence", record)
+
+    def test_evidence_is_null_under_epubveri_oracle(self):
+        # Issue #249: epubveri evidence starts unavailable and records null.
+        with tempfile.TemporaryDirectory() as td:
+            src = Path(td) / "in.epub"
+            build(src)
+            j = Path(td) / "r.json"
+            results = [CheckResult(0, 0, 0), CheckResult(1, 0, 0)]
+            with (
+                mock.patch("bindery.cli.find_epubveri", return_value="/bin/epubveri"),
+                mock.patch("bindery.cli.run_epubveri", side_effect=results),
+                redirect_stdout(io.StringIO()),
+            ):
+                rc = main(
+                    [
+                        "repair",
+                        str(src),
+                        "--oracle",
+                        "epubveri",
+                        "--json",
+                        str(j),
+                        "--evidence",
+                        "--reserialize",
+                    ]
+                )
+            self.assertEqual(rc, 1)
+            record = json.loads(j.read_text())
+            self.assertEqual(record["status"], "reject")
+            self.assertIsNone(record["evidence"])
+
+    def test_evidence_with_bisect_on_reject(self):
+        # Issue #249: bisect replays do not discard evidence when all replays
+        # reject, and omit evidence if a replay succeeds.
+        with tempfile.TemporaryDirectory() as td:
+            src = Path(td) / "in.epub"
+            build(src)
+            j = Path(td) / "r.json"
+            finding = {
+                "code": "RSC-016",
+                "severity": "FATAL",
+                "member": "OEBPS/c1.xhtml",
+                "line": 2,
+            }
+
+            def fake_run(path, *a, **kw):
+                if kw.get("evidence"):
+                    return CheckResult(1, 0, 0, finding=finding)
+                return CheckResult(0, 1, 0)
+
+            # Force 2 fired opt-ins so bisect attempts replays; all replays reject.
+            fake_report = RepairReport(
+                fixes={"reserialized": 1, "stripped_bad_attrs": 1}
+            )
+            with (
+                mock.patch("bindery.cli.repair_epub", return_value=fake_report),
+                mock.patch("bindery.cli.run_epubcheck", side_effect=fake_run),
+                mock.patch("bindery.cli.epubcheck_available", return_value=True),
+                redirect_stdout(io.StringIO()),
+            ):
+                rc = main(
+                    [
+                        "repair",
+                        str(src),
+                        "--json",
+                        str(j),
+                        "--evidence",
+                        "--bisect-on-reject",
+                        "--reserialize",
+                        "--strip-bad-attrs",
+                    ]
+                )
+            self.assertEqual(rc, 1)
             record = json.loads(j.read_text())
             self.assertEqual(record["status"], "reject")
             self.assertEqual(record["evidence"], finding)
@@ -1339,6 +1482,7 @@ class TestRepairJson(unittest.TestCase):
             results = [CheckResult(0, 4, 0), CheckResult(1, 2, 0)]
             with (
                 mock.patch("bindery.cli.run_epubcheck", side_effect=results),
+                mock.patch("bindery.cli.epubcheck_available", return_value=True),
                 redirect_stdout(io.StringIO()),
             ):
                 rc = main(
@@ -1359,6 +1503,7 @@ class TestRepairJson(unittest.TestCase):
             results = [CheckResult(0, 4, 0), CheckResult(1, 2, 0)]
             with (
                 mock.patch("bindery.cli.run_epubcheck", side_effect=results),
+                mock.patch("bindery.cli.epubcheck_available", return_value=True),
                 redirect_stdout(io.StringIO()),
             ):
                 rc = main(
@@ -1385,6 +1530,162 @@ class TestRepairJson(unittest.TestCase):
                 rc = main(["repair", str(src), "--no-validate", "--evidence"])
         self.assertEqual(rc, 1)
         self.assertIn("--evidence requires validation", err.getvalue())
+
+    def test_phase1_decisions_ignores_rejected_equal_errored_watermarked_books(self):
+        # Issue #245: read-only run phase1 must not emit apply_lossy when the
+        # watermarked book was rejected, equal, or errored; manual_watermark_repair
+        # still fires on watermark_refusals regardless of status.
+        for status in ("reject", "equal", "error"):
+            with self.subTest(status=status):
+                books = [
+                    {
+                        "path": "/tmp/book.epub",
+                        "audit": {"status": "clean"},
+                        "repair": {
+                            "status": status,
+                            "fixes": {"stripped_watermarks": 1},
+                            "watermark_refusals": 0,
+                        },
+                        "status": "problem",
+                    }
+                ]
+                self.assertEqual(_phase1_decisions(books, apply=False), [])
+
+        # Accepted watermarked book still emits apply_lossy with watermarked count 1,
+        # and a rejected book with watermark_refusals still emits manual_watermark_repair.
+        mixed = [
+            {
+                "path": "/tmp/good.epub",
+                "audit": {"status": "clean"},
+                "repair": {
+                    "status": "accept",
+                    "fixes": {"stripped_watermarks": 1},
+                    "watermark_refusals": 0,
+                },
+                "status": "clean",
+            },
+            {
+                "path": "/tmp/refused.epub",
+                "audit": {"status": "clean"},
+                "repair": {
+                    "status": "reject",
+                    "fixes": {"stripped_watermarks": 1},
+                    "watermark_refusals": 2,
+                },
+                "status": "problem",
+            },
+        ]
+        decisions = _phase1_decisions(mixed, apply=False)
+        by_kind = {d["decision"]: d for d in decisions}
+        self.assertIn("apply_lossy", by_kind)
+        self.assertEqual(by_kind["apply_lossy"]["books"], ["/tmp/good.epub"])
+        self.assertIn("(1 watermarked)", by_kind["apply_lossy"]["detail"])
+        self.assertIn("manual_watermark_repair", by_kind)
+        self.assertEqual(
+            by_kind["manual_watermark_repair"]["books"], ["/tmp/refused.epub"]
+        )
+
+    def test_corrupted_deflate_streams_report_unreadable_without_traceback(self):
+        # Issue #242: an intact ZIP central directory with a corrupted DEFLATE
+        # payload raises zlib.error on read; repair, library, library --only ncx,
+        # and spine_resolution must all handle it cleanly.
+        opf = (
+            '<package xmlns="http://www.idpf.org/2007/opf" version="2.0" '
+            'unique-identifier="u"><metadata xmlns:dc="http://purl.org/dc/elements/1.1/">'
+            '<dc:identifier id="u">1</dc:identifier><dc:title>T</dc:title></metadata>'
+            '<manifest><item id="c1" href="ch1.xhtml" media-type="application/xhtml+xml"/>'
+            '<item id="ncx" href="toc.ncx" media-type="application/x-dtbncx+xml"/></manifest>'
+            '<spine toc="ncx"><itemref idref="c1"/></spine></package>'
+        )
+
+        def corrupt_member(raw: bytes, offset: int) -> bytes:
+            buf = bytearray(raw)
+            fn_len, ex_len = struct.unpack_from("<HH", buf, offset + 26)
+            for idx in range(
+                offset + 30 + fn_len + ex_len, offset + 36 + fn_len + ex_len
+            ):
+                buf[idx] ^= 0xFF
+            return bytes(buf)
+
+        with tempfile.TemporaryDirectory() as td:
+            base = Path(td) / "base.epub"
+            with zipfile.ZipFile(base, "w", zipfile.ZIP_DEFLATED) as z:
+                z.writestr(
+                    zipfile.ZipInfo("mimetype"),
+                    "application/epub+zip",
+                    compress_type=zipfile.ZIP_STORED,
+                )
+                z.writestr(
+                    "META-INF/container.xml",
+                    '<container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container">'
+                    '<rootfiles><rootfile full-path="content.opf" '
+                    'media-type="application/oebps-package+xml"/></rootfiles></container>',
+                )
+                z.writestr("content.opf", opf)
+                z.writestr(
+                    "toc.ncx",
+                    '<ncx><head><meta name="dtb:uid" content="2"/></head></ncx>',
+                )
+                z.writestr("ch1.xhtml", "Hello world! " * 100)
+            with zipfile.ZipFile(base) as z:
+                opf_off = z.getinfo("content.opf").header_offset
+                ch_off = z.getinfo("ch1.xhtml").header_offset
+            orig = base.read_bytes()
+
+            bad_opf = Path(td) / "bad_opf.epub"
+            bad_opf.write_bytes(corrupt_member(orig, opf_off))
+            with zipfile.ZipFile(bad_opf) as z:
+                with self.assertRaises(zlib.error):
+                    z.read("content.opf")
+            self.assertIsNone(epub.spine_resolution(bad_opf))
+            self.assertFalse(epub.ncx_uid_mismatch(bad_opf))
+
+            sub = Path(td) / "lib"
+            sub.mkdir()
+            bad_ch = sub / "bad_ch.epub"
+            bad_ch.write_bytes(corrupt_member(orig, ch_off))
+            with zipfile.ZipFile(bad_ch) as z:
+                with self.assertRaises(zlib.error):
+                    z.read("ch1.xhtml")
+
+            # Single-file repair: exit 1, clean stderr, JSON error record.
+            rep_json = Path(td) / "repair.json"
+            err = io.StringIO()
+            with redirect_stdout(io.StringIO()), redirect_stderr(err):
+                rc_rep = main(
+                    ["repair", str(bad_ch), "--no-validate", "--json", str(rep_json)]
+                )
+            self.assertEqual(rc_rep, 1)
+            self.assertIn("cannot read", err.getvalue())
+            self.assertEqual(json.loads(rep_json.read_text())["status"], "error")
+
+            # Library sweep: unreadable (corrupt_entry), not crash (error).
+            out = io.StringIO()
+            with redirect_stdout(out), redirect_stderr(io.StringIO()):
+                rc_lib = main(["library", str(sub), "--no-validate", "--quiet"])
+            self.assertEqual(rc_lib, 2)
+            text = out.getvalue()
+            self.assertIn("unreadable (corrupt_entry)", text)
+            self.assertIn("unreadable:      1", text)
+            self.assertIn("epubcheck errors:0", text)
+
+            # library --only ncx continues past a corrupt-OPF book cleanly.
+            sub_ncx = Path(td) / "lib_ncx"
+            sub_ncx.mkdir()
+            (sub_ncx / "bad_opf.epub").write_bytes(bad_opf.read_bytes())
+            out_ncx = io.StringIO()
+            with redirect_stdout(out_ncx), redirect_stderr(io.StringIO()):
+                rc_ncx = main(
+                    [
+                        "library",
+                        str(sub_ncx),
+                        "--only",
+                        "ncx",
+                        "--no-validate",
+                        "--quiet",
+                    ]
+                )
+            self.assertEqual(rc_ncx, 0)
 
 
 class TestStructuredFixRecord(unittest.TestCase):
@@ -1476,6 +1777,7 @@ class TestDoctor(unittest.TestCase):
     def test_reports_full_toolchain(self):
         out = io.StringIO()
         with (
+            mock.patch.dict(os.environ, {"EPUBVERI_BIN": ""}),
             mock.patch("bindery.cli.epubcheck_available", return_value=True),
             mock.patch("bindery.cli.shutil.which", return_value="/usr/bin/java"),
             mock.patch("bindery.cli._probe_version", return_value="epubcheck v5.2.1"),

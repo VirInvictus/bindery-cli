@@ -7,9 +7,8 @@ import tempfile
 import unittest
 from unittest import mock
 
-from test_library import make_library
-
 from bindery import audit
+from tests.test_library import make_library
 
 ocr = audit
 

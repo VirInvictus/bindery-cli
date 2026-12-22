@@ -9,13 +9,26 @@ import subprocess
 from pathlib import Path
 
 _LAUNCHER_JAR_RE = re.compile(
-    r"""java\s+(?:-[^ ]+\s+)*-jar\s+["'\\]*([^\s"'\\]+\.jar)"""
+    r"""java\s+(?:-[^\s]+\s+)*-jar\s+(?:"(?P<dq>[^"\n]+\.jar)"|'(?P<sq>[^'\n]+\.jar)'|(?P<uq>(?:\\.|[^\s"'\\])+\.jar))"""
 )
 
 
 def jar_from_launcher(script: str) -> str | None:
     match = _LAUNCHER_JAR_RE.search(script)
-    return os.path.expandvars(match[1]) if match else None
+    if not match:
+        return None
+    if match["sq"] is not None:
+        return match["sq"]
+    if match["dq"] is not None:
+        raw = match["dq"]
+        if "$(" in raw or "`" in raw:
+            return None
+        return os.path.expandvars(raw)
+    raw = match["uq"]
+    if "$(" in raw or "`" in raw:
+        return None
+    unescaped = re.sub(r"\\(.)", r"\1", raw)
+    return os.path.expandvars(unescaped)
 
 
 class OracleSetupError(RuntimeError):
@@ -67,7 +80,8 @@ def probe_epubveri() -> tuple[str, str] | None:
         probe = subprocess.run(
             [binary, "--version"],
             capture_output=True,
-            text=True,
+            encoding="utf-8",
+            errors="replace",
             timeout=10,
             check=False,
         )
@@ -119,7 +133,7 @@ JAVA_REPORT_FIELDS = """
 JAVA_PARALLEL_REPORT = """
     static List<String> readPaths() {
         List<String> paths = new ArrayList<>();
-        try (Scanner scanner = new Scanner(System.in)) {
+        try (Scanner scanner = new Scanner(System.in, "UTF-8")) {
             while (scanner.hasNextLine()) {
                 String path = scanner.nextLine().trim();
                 if (!path.isEmpty()) paths.add(path);
