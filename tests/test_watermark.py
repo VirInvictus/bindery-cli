@@ -408,6 +408,60 @@ class TestRemoval(unittest.TestCase):
         self.assertIn("today.", cleaned)
         parse(cleaned)
 
+    def test_media_in_stamp_link_refuses_entire_link(self):
+        for media in (
+            '<img src="cover.jpg"/>',
+            '<audio src="sample.mp3"/>',
+            '<embed src="sample.mp4"/>',
+            '<svg:image xmlns:svg="http://www.w3.org/2000/svg" href="cover.jpg"/>',
+        ):
+            with self.subTest(media=media):
+                body = (
+                    '<p><a href="https://oceanofpdf.com"><span>OceanofPDF.com</span>'
+                    f"{media}</a></p>"
+                )
+                self.assertEqual(self._clean(body), (DOC.format(body=body), 0, 1))
+
+    def test_comment_and_cdata_signatures_do_not_count_as_stamps(self):
+        link = '<a href="https://oceanofpdf.com">OceanofPDF.com</a>'
+        protected = f"<!-- <div>{link} --><![CDATA[<p>OceanofPDF.com</p>]]>"
+        self.assertEqual(self._clean(protected), (DOC.format(body=protected), 0, 0))
+        self.assertEqual(
+            self._clean(protected + f"<p>{link}</p>"),
+            (DOC.format(body=protected), 1, 0),
+        )
+
+    def test_removal_cannot_consume_literals_inside_wrappers_or_links(self):
+        for literal in ("<!-- publisher note -->", "<![CDATA[publisher note]]>"):
+            with self.subTest(literal=literal):
+                plain = f"<div>{literal}<p>OceanofPDF.com</p></div>"
+                self.assertEqual(
+                    self._clean(plain), (DOC.format(body=f"<div>{literal}</div>"), 1, 0)
+                )
+                linked = (
+                    '<p><a href="https://oceanofpdf.com">'
+                    f"<span>OceanofPDF.com</span>{literal}</a></p>"
+                )
+                self.assertEqual(self._clean(linked), (DOC.format(body=linked), 0, 1))
+
+    def test_broken_anchor_does_not_block_later_stamps(self):
+        # An <a> that never closes is pre-existing damage this tool exists to
+        # repair; guarding the plain-text pass on it would silently block
+        # every anchorless stamp later in the file (issue #240 review). The
+        # </p> closers after it never pop the unclosed <a> off the stack.
+        for broken in (
+            '<a href="#ch3">Jump to chapter three for more.',
+            '<a name="top">Top of page.',
+        ):
+            with self.subTest(broken=broken):
+                body = broken + "<p>Filler.</p><p>OceanofPDF.com</p><p>Real.</p>"
+                cleaned, n, refused = self._clean(body)
+                self.assertEqual((n, refused), (1, 0))
+                self.assertNotIn("OceanofPDF.com", cleaned)
+                self.assertIn(broken, cleaned)  # the broken anchor is untouched
+                self.assertIn("<p>Real.</p>", cleaned)
+        # no parse(cleaned): the unclosed anchor is the fixture's own defect
+
     def test_refusal_does_not_block_later_safe_removal(self):
         body = UNCLOSED_ANCHOR + "<p>Middle.</p>" + INLINE
         cleaned, n, refused = self._clean(body)

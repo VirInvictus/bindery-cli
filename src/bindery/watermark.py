@@ -33,6 +33,8 @@ import re
 from dataclasses import dataclass, field
 from functools import lru_cache
 
+from .transforms import _mask_protected
+
 
 @dataclass(frozen=True)
 class Watermark:
@@ -133,7 +135,8 @@ WRAPPERS = {
 
 # If a candidate wrapper contains any of these it holds real content. don't remove.
 MEDIA = re.compile(
-    r"<(?:img|image|svg|video|audio|picture|iframe|table|object)\b", re.IGNORECASE
+    r"<(?:[^\W\d][\w.-]*:)?(?:img|image|svg|video|audio|picture|iframe|table|object|embed)\b",
+    re.IGNORECASE,
 )
 
 # An anchored stamp's visible text is short: the longest known stamp normalizes
@@ -234,18 +237,23 @@ def _stack_snapshots(html: str, starts: list[int]) -> list[list[tuple[str, int, 
 
 
 def _pure_wrapper_span(
-    html: str, snap: list[tuple[str, int, int]], start: int, end: int, wm: Watermark
+    html: str,
+    scan: str,
+    snap: list[tuple[str, int, int]],
+    start: int,
+    end: int,
+    wm: Watermark,
 ) -> tuple[int, int] | None:
     """The outermost wrapper in the snapshot enclosing [start, end] whose entire
     visible text is the watermark (one or more repetitions) and which holds no
-    media; else None. Outermost first: the snapshot is in open order."""
+    media or protected XML; else None. The snapshot is in open order."""
     for name, ostart, oend in snap:
         if name not in WRAPPERS:
             continue
-        close = _matching_close(html, name, oend)
+        close = _matching_close(scan, name, oend)
         if close and close[0] >= end:
             element = html[ostart : close[1]]
-            if MEDIA.search(element):
+            if element != scan[ostart : close[1]] or MEDIA.search(element):
                 continue
             if wm.pure.fullmatch(_norm(element)):
                 return ostart, close[1]
@@ -264,7 +272,7 @@ def _anchored_fallback_safe(m: re.Match[str], wm: Watermark) -> bool:
     with it under the length-only rule), or a body whose visible text is
     exactly the watermark. Anything else is left for manual repair."""
     body = m.group(1)
-    if _OTHER_ANCHOR.search(body):
+    if _OTHER_ANCHOR.search(body) or MEDIA.search(body):
         return False
     if "<" not in body:
         return len(_norm(body)) <= _MAX_STAMP_TEXT and wm.text_sig in _norm(body)
@@ -283,12 +291,13 @@ def _strip_anchored(html: str, wm: Watermark) -> tuple[str, int, int]:
     # swallow several matches (its stamp may repeat): `covered_end` carries the
     # same skip rule the lazy scan's `pos` advance did, so a match starting
     # inside an accepted (or refused) span is never decided.
+    scan = _mask_protected(html)
     matches: list[re.Match[str]] = []
     pos = 0
-    while (m := wm.anchor.search(html, pos)) is not None:
+    while (m := wm.anchor.search(scan, pos)) is not None:
         matches.append(m)
         pos = m.end()
-    snaps = _stack_snapshots(html, [m.start() for m in matches])
+    snaps = _stack_snapshots(scan, [m.start() for m in matches])
     actions: list[tuple[int, int]] = []
     refusals = 0
     covered_end = -1
@@ -307,21 +316,21 @@ def _strip_anchored(html: str, wm: Watermark) -> tuple[str, int, int]:
                 extra: list[re.Match[str]] = []
                 p = covered_end
                 while (
-                    found := wm.anchor.search(html, p)
+                    found := wm.anchor.search(scan, p)
                 ) is not None and found.start() < m.end():
                     extra.append(found)
                     p = found.end()
                 if extra:
                     extra_snaps = _stack_snapshots(
-                        html, [found.start() for found in extra]
+                        scan, [found.start() for found in extra]
                     )
                     queue[:0] = list(zip(extra, extra_snaps, strict=True))
             continue
-        span = _pure_wrapper_span(html, snap, m.start(), m.end(), wm)
+        span = _pure_wrapper_span(html, scan, snap, m.start(), m.end(), wm)
         if span is not None:
             actions.append(span)
             covered_end = span[1]
-        elif _anchored_fallback_safe(m, wm):
+        elif m[0] == html[m.start() : m.end()] and _anchored_fallback_safe(m, wm):
             actions.append((m.start(), m.end()))
             covered_end = m.end()
         else:
@@ -338,26 +347,35 @@ def _strip_text(html: str, wm: Watermark) -> tuple[str, int]:
     watermark; an occurrence with no such wrapper (the URL sits in real prose) is
     left untouched.
 
-    The signature is searched on `html` itself with a case-insensitive pattern:
-    an earlier version searched `html.lower()`, whose case folding can change
-    the length (Turkish `'\u0130'.lower()` is two code points), shifting every
-    later offset and slicing the wrong span (issue #63). Matches are decided
+    The signature uses a case-insensitive pattern on the same-length masked
+    text. Lowercasing the input may change its length and shift deletion
+    offsets (issue #63). Matches are decided
     left to right and deletions applied right to left afterwards, the same
     shape as `_strip_anchored`: one tag scan for the whole pass, with
     `covered_end` skipping matches swallowed by an accepted wrapper."""
     pattern = re.compile(re.escape(wm.text_sig), re.IGNORECASE)
+    scan = _mask_protected(html)
     matches: list[re.Match[str]] = []
     pos = 0
-    while (m := pattern.search(html, pos)) is not None:
+    while (m := pattern.search(scan, pos)) is not None:
         matches.append(m)
         pos = m.end()
-    snaps = _stack_snapshots(html, [m.start() for m in matches])
+    snaps = _stack_snapshots(scan, [m.start() for m in matches])
     actions: list[tuple[int, int]] = []
     covered_end = -1
     for m, snap in zip(matches, snaps, strict=True):
-        if m.start() < covered_end:
+        # The text pass must leave the contents of refused links intact. Only
+        # an enclosing <a> whose close exists is a whole link the anchored
+        # pass decided (an accepted span is already skipped by covered_end,
+        # so what remains here is a refusal or a link kept for manual work).
+        # A broken anchor that never closes is pre-existing damage: guarding
+        # on it would silently block every later stamp in the file.
+        if m.start() < covered_end or any(
+            name == "a" and _matching_close(scan, "a", oend) is not None
+            for name, _, oend in snap
+        ):
             continue
-        span = _pure_wrapper_span(html, snap, m.start(), m.end(), wm)
+        span = _pure_wrapper_span(html, scan, snap, m.start(), m.end(), wm)
         if span is not None:
             actions.append(span)
             covered_end = span[1]
@@ -370,10 +388,9 @@ def strip_watermark_html(html: str) -> tuple[str, int, int]:
     """Remove every known watermark (anchored and anchorless) from one document.
 
     Returns (cleaned_html, number_of_watermarks_removed, number_of_refusals).
-    A refusal is an anchored stamp whose match was too large to delete safely
-    (an unclosed stamp <a> that swallowed real prose out to the next unrelated
-    </a>); it is left in place for manual repair and reported, never silently
-    dropped.
+    A refusal is an anchored match that cannot be safely removed because it
+    carries other content, such as swallowed prose, embedded media, or
+    protected XML. It stays in place for manual repair.
     """
     total = 0
     refused = 0

@@ -111,7 +111,10 @@ The rules that bite. Each states the rule and the one reason behind it.
   fallback's two conditions: it is the only `<a>` in the match and its body is
   tag-free text of at most 120 normalized characters that carries the stamp's own
   text (issue #40: a short sentence inside a stamp href is display text), or its
-  visible text is exactly the watermark. Anything larger is refused, counted in
+  visible text is exactly the watermark. Neither deletion path consumes embedded
+  media, XML comments, or CDATA. An unsafe link stays intact during the plain-text
+  pass, while a broken anchor that never closes does not block the stamps after
+  it. Refusals are counted in
   `RepairReport.watermark_refusals`, and surfaced by `run phase1` as a
   `manual_watermark_repair` decision.
 - `--strip-stub-docs` keys on identical body text across at least three documents
