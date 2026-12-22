@@ -12,7 +12,7 @@ import subprocess
 import tempfile
 import unittest
 import zipfile
-from contextlib import redirect_stderr, redirect_stdout
+from contextlib import chdir, redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest.mock import patch
 
@@ -308,6 +308,83 @@ class TestCliPaths(unittest.TestCase):
                 ):
                     self.assertEqual(main(["fast-sweep", *argv]), 1)
                     self.assertRegex(err.getvalue(), r"^error: [^\n]+\n$")
+
+    def test_outputs_refuse_catalogue_paths_before_validator_setup(self):
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            patch.dict(os.environ, {"HOME": tmp}),
+            patch(
+                "bindery.fastsweep.find_jar",
+                side_effect=AssertionError("unexpected jar lookup"),
+            ) as find_jar,
+        ):
+            root = Path(tmp) / "library"
+            root.mkdir()
+            catalogue = root / "metadata.db"
+            original = b"disposable catalogue"
+            catalogue.write_bytes(original)
+            symlink = root / "symlink"
+            symlink.symlink_to(catalogue)
+            hardlink = root / "hardlink"
+            hardlink.hardlink_to(catalogue)
+            for flags in (["--out"], ["--epubveri", "--oracle-out"]):
+                for target in (catalogue, symlink, hardlink):
+                    with (
+                        self.subTest(flags=flags, target=target.name),
+                        redirect_stderr(io.StringIO()) as err,
+                    ):
+                        find_jar.reset_mock()
+                        rc = main(
+                            [
+                                "fast-sweep",
+                                "~/library",
+                                *flags,
+                                f"~/library/{target.name}",
+                            ]
+                        )
+                        self.assertEqual(rc, 1)
+                        self.assertIn(f"{flags[-1]} must differ from", err.getvalue())
+                        self.assertIn("metadata.db", err.getvalue())
+                        self.assertEqual(catalogue.read_bytes(), original)
+                        find_jar.assert_not_called()
+
+    def test_tilde_paths_work_for_list_entries_and_both_outputs(self):
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            patch.dict(os.environ, {"HOME": tmp}),
+            patch("bindery.fastsweep.find_jar") as find_jar,
+            patch("bindery.fastsweep.find_epubveri"),
+            patch("bindery.fastsweep.run", return_value=[]) as sweep,
+            patch(
+                "bindery.fastsweep._epubveri_book",
+                return_value=fastsweep.EpubveriBook(None, {}),
+            ) as verify,
+            redirect_stdout(io.StringIO()),
+            redirect_stderr(io.StringIO()) as err,
+        ):
+            root = Path(tmp)
+            book = _fixture_epub(root, "book.epub")
+            (root / "list").write_text("~/book.epub\n", encoding="utf-8")
+            args = ["fast-sweep", "--from-file", "~/list", "--epubveri"]
+            self.assertEqual(main([*args, "--out", str(book)]), 1)
+            self.assertIn("--out must differ from input", err.getvalue())
+            find_jar.assert_not_called()
+            self.assertEqual(
+                main([*args, "--out", "~/out.csv", "--oracle-out", "~/oracle.txt"]),
+                0,
+            )
+            self.assertEqual(
+                (root / "out.csv").read_text(encoding="utf-8"),
+                "fatals,errors,warnings,path\n",
+            )
+            self.assertIn(str(book), (root / "oracle.txt").read_text(encoding="utf-8"))
+            self.assertEqual(sweep.call_args.args[0], [str(book)])
+            self.assertEqual(verify.call_args.args[1], str(book))
+
+    def test_dot_slash_dash_remains_a_list_filename(self):
+        with tempfile.TemporaryDirectory() as tmp, chdir(tmp):
+            Path("-").write_text("book.epub\n", encoding="utf-8")
+            self.assertEqual(fastsweep.collect_paths(None, "./-"), ["book.epub"])
 
     def test_out_refuses_input_epub_and_path_list(self):
         with tempfile.TemporaryDirectory() as tmp:

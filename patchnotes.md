@@ -1,5 +1,14 @@
 # bindery-cli Patch Notes
 
+## v1.25.1 (2026-12-22): Protect the Calibre catalog from fast-sweep output
+
+Fast-sweep refuses either output destination when it points to the scanned
+library's `metadata.db`, including symlinks and hard links (issue #237).
+The check runs before validator setup. The root, input list, list entries,
+and both outputs now expand `~` consistently.
+
+Suite: 1480 tests.
+
 ## v1.25.0 (2026-12-20): Bounded validator evidence on rejected repairs
 
 A rejected single-book repair carries counts and a fix summary but no

@@ -2118,22 +2118,41 @@ def run_fast_sweep(args) -> int:
         return 1
     comparison = None
     try:
-        # the root check first: a missing-input path is a usage-class error
-        # and must not be shadowed by the toolchain probe on a machine
-        # without epubcheck (CI's red run on 45a9549 was exactly that)
-        paths = fastsweep.collect_paths(args.root, args.from_file)
-        if args.out or args.oracle_out:
-            protected = {Path(path).resolve() for path in paths}
-            if args.from_file and args.from_file != "-":
-                protected.add(Path(args.from_file).resolve())
-            if args.out and args.out.resolve() in protected:
-                raise fastsweep.FastSweepError("--out must differ from input paths")
-            if args.out:
-                protected.add(args.out.resolve())
-            if args.oracle_out and args.oracle_out.resolve() in protected:
-                raise fastsweep.FastSweepError(
-                    "--oracle-out must differ from input and --out paths"
-                )
+        root = args.root.expanduser() if args.root is not None else None
+        from_file = args.from_file
+        out = args.out.expanduser() if args.out is not None else None
+        oracle_out = (
+            args.oracle_out.expanduser() if args.oracle_out is not None else None
+        )
+        # Check a missing input before probing the validator toolchain.
+        paths = fastsweep.collect_paths(root, from_file)
+        if out is not None or oracle_out is not None:
+            protected = {Path(path).expanduser().resolve() for path in paths}
+            if from_file and from_file != "-":
+                protected.add(Path(from_file).expanduser().resolve())
+            catalogue = (root / "metadata.db").resolve() if root is not None else None
+            for flag, destination, inputs in (
+                ("--out", out, "input paths"),
+                ("--oracle-out", oracle_out, "input and --out paths"),
+            ):
+                if destination is None:
+                    continue
+                target = destination.resolve()
+                # Reports write in place, so hard links can also reach the catalogue.
+                if catalogue is not None and (
+                    target == catalogue
+                    or (
+                        target.exists()
+                        and catalogue.exists()
+                        and target.samefile(catalogue)
+                    )
+                ):
+                    raise fastsweep.FastSweepError(
+                        f"{flag} must differ from the library catalogue (metadata.db)"
+                    )
+                if target in protected:
+                    raise fastsweep.FastSweepError(f"{flag} must differ from {inputs}")
+                protected.add(target)
         jar = fastsweep.find_jar(args.jar)
         binary = fastsweep.find_epubveri() if args.epubveri else None
         if binary is None:
@@ -2143,7 +2162,7 @@ def run_fast_sweep(args) -> int:
                     file=sys.stderr,
                 )
             lines = fastsweep.run(paths, args.mode, jar)
-            if args.oracle_out:
+            if oracle_out is not None:
                 # Issue #225: the comparison branch writes the epubveri
                 # sidecar; the epubcheck-only fallback cannot, and the skip
                 # used to be silent.
@@ -2170,19 +2189,17 @@ def run_fast_sweep(args) -> int:
                     f"warning: {unavailable} book(s) produced no comparable epubveri result",
                     file=sys.stderr,
                 )
-            if args.oracle_out:
+            if oracle_out is not None:
                 rows = fastsweep.epubveri_output(veri)
-                args.oracle_out.write_text(
+                oracle_out.write_text(
                     "\n".join(rows) + ("\n" if rows else ""), encoding="utf-8"
                 )
-        if args.out:
-            args.out.write_text(
-                "\n".join(lines) + ("\n" if lines else ""), encoding="utf-8"
-            )
+        if out is not None:
+            out.write_text("\n".join(lines) + ("\n" if lines else ""), encoding="utf-8")
     except (
-        fastsweep.FastSweepError,
         subprocess.CalledProcessError,
         OSError,
+        RuntimeError,
         UnicodeError,
         json.JSONDecodeError,
     ) as e:
