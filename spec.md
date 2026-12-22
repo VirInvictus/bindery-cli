@@ -866,10 +866,14 @@ Strips known producer and redistributor watermarks out of EPUBs (e.g. OceanofPDF
 deleted only when the match demonstrably holds nothing but the stamp: a tag-free
 body no longer than a stamp that carries the stamp's own text (issue #40: a short
 sentence that merely sat inside a stamp href is display text and is refused), or a
-body whose visible text is exactly the watermark. An anchored match larger than that (an unclosed stamp `<a>` that
-swallowed prose out to the next unrelated `</a>`) is refused: nothing is removed,
-the refusal is counted (`watermark_refusals`) and reported for manual repair, and
-`run phase1` surfaces it as a `manual_watermark_repair` decision. Like other lossy operations, this is verified via `no_worse`.
+body whose visible text is exactly the watermark. Embedded media disqualifies
+both wrappers and inline links. Comments and CDATA supply no matching text or
+markup, and deletion spans preserve them byte for byte (issue #240). When an
+anchored match contains other content, the link stays intact and the refusal
+is counted (`watermark_refusals`) and reported for manual repair. The plain-text
+pass skips stamps inside links the anchored pass kept; a broken anchor that
+never closes does not block stamps after it.
+`run phase1` surfaces a refusal as a `manual_watermark_repair` decision. Like other lossy operations, this is verified via `no_worse`.
 
 ### Opt-in, lossy: stub-document strip (`--strip-stub-docs`)
 Drops spine documents whose entire visible BODY text is one identical short placeholder repeated across the spine: the Bookmate/DRM-sample export whose chapters are all the same "content unavailable" notice, valid XHTML that epubcheck passes. The identity rule mirrors the emptytext analyzer's placeholder signals and is deliberately conservative: a candidate doc's visible body text is 12–600 characters (short, not blank) and IDENTICAL to the text of at least two other spine docs, and the class covers at least 30% of the spine; only the single most common repeated class qualifies. The pool is the `<body>` span, not the whole document (whole document when a doc has none: a converter stamps the same head `<title>` on every shell page, which would weld unrelated docs into a fake stub class), and an image-carrier page (an `<img>`/`<image>` present, whatever short text it carries) is exempt outright, from the license count AND from the drop: placeholder text stamped onto an image page never licenses anything, and a cover or an illustrated part-divider is furniture the strip must never delete.

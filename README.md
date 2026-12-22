@@ -111,7 +111,8 @@ content), so they never run by default. They group the way the CLI help groups t
     intact.
   - **`--strip-watermarks`**: remove known producer and distributor watermarks
     (OceanofPDF, ABC Amber LIT Converter) and stray marker files, deleting only
-    wrappers whose entire visible text is the stamp.
+    wrappers whose entire visible text is the stamp. Embedded media, XML
+    comments, and CDATA are preserved.
   - **`--strip-stub-docs`**: drop spine documents whose whole body is the same short
     placeholder repeated across the spine (the Bookmate-style export), and cascade the
     drop through the archive, manifest, spine, and table of contents. A book whose

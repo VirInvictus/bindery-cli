@@ -1,5 +1,14 @@
 # bindery-cli Patch Notes
 
+## v1.25.3 (2026-12-22): Preserve embedded media and XML literals during watermark removal
+
+`--strip-watermarks` refuses stamp links that carry embedded media and
+keeps their contents intact for manual repair. Watermark scans skip
+comments and CDATA, and wrapper removal preserves those spans byte for
+byte (issue #240).
+
+Suite: 1486 tests.
+
 ## v1.25.2 (2026-12-22): Preserve DTD entities and repair spaced void tags
 
 The default entity repairs check for a DOCTYPE internal subset before
