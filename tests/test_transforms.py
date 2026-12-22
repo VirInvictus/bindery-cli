@@ -141,14 +141,32 @@ class TestCoreEntityInternalSubsetGuards(unittest.TestCase):
         )
         self.assertEqual(escape_bare_amp(doc), (doc, 0))
 
+    def test_protected_spans_do_not_end_the_document_subset_guard(self):
+        for protected in (
+            "<!-- publisher note -->",
+            "<style>/*<![CDATA[*/p { color: black }/*]]>*/</style>",
+        ):
+            doc = (
+                '<!DOCTYPE html [<!ENTITY copy "Editorial note">'
+                '<!ENTITY chapter_title "One">]>'
+                f"<html>{protected}<p>&copy; &chapter_title;</p></html>"
+            )
+            for transform in (fix_named_entities, escape_bare_amp):
+                with self.subTest(transform=transform.__name__, protected=protected):
+                    self.assertEqual(transform(doc), (doc, 0))
+
     def test_plain_doctype_still_repairs(self):
-        doc = "<!DOCTYPE html><html><p>&copy; &chapter_title;</p></html>"
-        named, n1 = fix_named_entities(doc)
-        self.assertEqual(n1, 1)
-        self.assertIn("&#169;", named)
-        amp, n2 = escape_bare_amp(doc)
-        self.assertEqual(n2, 1)
-        self.assertIn("&amp;chapter_title;", amp)
+        for prefix in ("", "<?note <!DOCTYPE example [ ?><!-- publisher note -->"):
+            with self.subTest(prefix=prefix):
+                doc = (
+                    f"{prefix}<!DOCTYPE html><html><p>&copy; &chapter_title;</p></html>"
+                )
+                named, n1 = fix_named_entities(doc)
+                self.assertEqual(n1, 1)
+                self.assertIn("&#169;", named)
+                amp, n2 = escape_bare_amp(doc)
+                self.assertEqual(n2, 1)
+                self.assertIn("&amp;chapter_title;", amp)
 
     def test_subset_after_quoted_system_literal_still_skips(self):
         # The naive [^>\[]* scan stopped at the ">" inside the quoted system
@@ -179,6 +197,20 @@ class TestVoidElements(unittest.TestCase):
             out, n = self_close_void(frag)
             self.assertEqual(n, 1, frag)
             self.assertTrue(out.endswith("/>"), out)
+
+    def test_terminal_slash_spacing_and_quoted_slashes(self):
+        for original, repaired in (
+            ("<p>a<br / >b</p>", "<p>a<br/>b</p>"),
+            ('<img src="a.jpg" /  >', '<img src="a.jpg"/>'),
+            (
+                '<link href="https://example.com/">',
+                '<link href="https://example.com/"/>',
+            ),
+        ):
+            with self.subTest(original=original):
+                self.assertEqual(self_close_void(original), (repaired, 1))
+                self.assertEqual(self_close_void(repaired), (repaired, 0))
+        self.assertEqual(self_close_void("<br />"), ("<br />", 0))
 
     def test_orphaned_end_tag_swallowed(self):
         out, n = self_close_void('<img src="a.jpg"></img>')

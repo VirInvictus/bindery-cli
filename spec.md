@@ -83,9 +83,12 @@ Applied to content documents: every `.xhtml`, `.html`, and `.htm` outside `META-
    reference per codepoint. Unknown names are left alone. Documents with a DOCTYPE
    internal subset are skipped wholesale for the same reason: the subset can declare
    or redefine any name, so a table-driven rewrite would replace DTD-supplied text
-   with the table's meaning (issue #221).
+   with the table's meaning (issue #221). Both entity transforms check the whole
+   document before splitting around comments and CDATA (issue #239).
 5. **self_close_void**: self-close void elements (`area base br col embed hr img input
-   link meta param source track wbr`) that were left open. Orphaned **end tags** for
+   link meta param source track wbr`) that were left open. Whitespace after a
+   terminal self-closing slash is repaired (issue #241). Valid self-closing
+   tags and quoted attribute values stay intact. Orphaned **end tags** for
    void elements (`</br>`, `</col>`, ...) are removed outright: a void element can
    never legally carry an end tag, so the tag is always invalid and its removal cannot
    change what renders. Removed end tags are counted in the fix total.

@@ -32,9 +32,9 @@ XML_PREDEFINED = {"amp", "lt", "gt", "quot", "apos"}
 # enough either: `-`, `:`, and `.` are valid XML name characters but not \w, so `\b`
 # still matched `<col` inside a custom `<col-group>`. Attributes are matched
 # quote-aware so a `>` inside an attribute value does not end the tag early. Group 3
-# captures an existing trailing slash so already-self-closed tags are left untouched.
+# captures an existing trailing slash, including invalid whitespace after it.
 _VOID_RE = re.compile(
-    rf"""<({VOID})(?=[\s/>])((?:"[^"]*"|'[^']*'|[^>"'])*?)\s*(/?)>""",
+    rf"""<({VOID})(?=[\s/>])((?:"[^"]*"|'[^']*'|[^>"'])*?)\s*(/\s*)?>""",
     re.IGNORECASE | re.DOTALL,
 )
 _VOID_END_RE = re.compile(rf"""</(?:{VOID})\s*>""", re.IGNORECASE)
@@ -146,6 +146,7 @@ def _outside_protected(fn: Callable) -> Callable:
 def self_close_void(s: str) -> tuple[str, int]:
     """Self-close void elements that were left open (`<br>` -> `<br/>`).
 
+    Normalize a slash followed by whitespace and `>` to a single `/>`.
     Already-self-closed tags are returned unchanged and not counted, so the fix is
     idempotent and reports only real changes.
     """
@@ -234,11 +235,16 @@ def _has_internal_subset(text: str) -> bool:
     `<` that starts the next tag) answers "no" without walking the whole
     document."""
     masked = _mask_protected(text)
-    m = re.search(r"<!DOCTYPE(?=\s)", masked, re.IGNORECASE)
-    if m is None:
+    for token in _CONTENT_MARKUP_RE.finditer(masked):
+        # The prolog scanner consumes processing instructions as opaque markup.
+        if token[0].upper() == "<!DOCTYPE":
+            break
+        if token["name"]:
+            return False
+    else:
         return False
     quote: str | None = None
-    for ch in masked[m.end() :]:
+    for ch in masked[token.end() :]:
         if quote is not None:
             if ch == quote:
                 quote = None
@@ -252,7 +258,6 @@ def _has_internal_subset(text: str) -> bool:
     return False
 
 
-@_outside_protected
 def fix_named_entities(s: str) -> tuple[str, int]:
     """Replace undeclared HTML named entities with numeric refs (`&nbsp;` -> `&#160;`).
 
@@ -266,6 +271,10 @@ def fix_named_entities(s: str) -> tuple[str, int]:
     """
     if _has_internal_subset(s):
         return s, 0
+    return outside_protected_map(s, _fix_named_entities_part)
+
+
+def _fix_named_entities_part(s: str) -> tuple[str, int]:
     count = 0
 
     def repl(m: re.Match) -> str:
@@ -346,7 +355,6 @@ def add_img_alt(s: str) -> tuple[str, int]:
     return _IMG_TAG_RE.sub(repl, s), count
 
 
-@_outside_protected
 def escape_bare_amp(s: str) -> tuple[str, int]:
     """Escape a `&` that does not begin a valid entity/character reference.
 
@@ -357,7 +365,7 @@ def escape_bare_amp(s: str) -> tuple[str, int]:
     """
     if _has_internal_subset(s):
         return s, 0
-    return _BARE_AMP_RE.subn("&amp;", s)
+    return outside_protected_map(s, lambda part: _BARE_AMP_RE.subn("&amp;", part))
 
 
 def _first_prolog_markup_index(s: str) -> int | None:
