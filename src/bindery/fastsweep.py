@@ -225,7 +225,7 @@ def collect_paths(root: Path | None, from_file: str | None) -> list[str]:
     if from_file:
         if from_file == "-":
             return [p.strip() for p in sys.stdin if p.strip()]
-        text = Path(from_file).read_text(encoding="utf-8")
+        text = Path(from_file).expanduser().read_text(encoding="utf-8")
         return [p.strip() for p in text.splitlines() if p.strip()]
     if root is None:
         raise FastSweepError("a directory or --from-file is required")
@@ -325,7 +325,7 @@ def _epubveri_book(binary: str, path: str) -> EpubveriBook:
 def run_comparison(
     paths: list[str], jar: Path, binary: str
 ) -> tuple[dict[str, EpubcheckBook], dict[str, EpubveriBook]]:
-    paths = sorted({os.path.realpath(path) for path in paths})
+    paths = sorted({str(Path(path).expanduser().resolve()) for path in paths})
     checker: dict[str, EpubcheckBook] = {}
     for line in run(paths, "compare", jar):
         path, counts, codes = json.loads(line)

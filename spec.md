@@ -1486,8 +1486,13 @@ read produces no row, stays a candidate on the bindery
 side, and the stderr warning names the missing-row count. `--mode extract`
 prints `path ||| CODE,CODE` for every book with findings; `--summary`
 aggregates it per code (occurrences and distinct books). `--out PATH` writes
-the raw lines as UTF-8 alongside stdout and refuses paths that resolve to a
-swept EPUB or the `--from-file` list. The sweep exits 0 on completion.
+the raw lines as UTF-8 alongside stdout. Both `--out` and `--oracle-out`
+refuse destinations that resolve to a swept EPUB or the `--from-file` list,
+or that name the scanned root's `metadata.db`, including symlink and hard
+link aliases to the catalogue. The two output destinations must resolve
+to different paths.
+The root, input list, list entries, and output paths support `~` expansion.
+The sweep exits 0 on completion.
 Invocation problems, including an unreadable input list, failed output write,
 missing toolchain, or `--summary` outside extract mode, exit 1.
 
