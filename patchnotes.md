@@ -1,5 +1,15 @@
 # bindery-cli Patch Notes
 
+## v1.25.2 (2026-12-22): Preserve DTD entities and repair spaced void tags
+
+The default entity repairs check for a DOCTYPE internal subset before
+splitting around comments and CDATA, so they preserve DTD-defined
+entities throughout the document (issue #239). The void-tag repair
+normalizes a slash with whitespace before `>` to a single `/>` and
+preserves slashes in quoted attributes (issue #241).
+
+Suite: 1482 tests.
+
 ## v1.25.1 (2026-12-22): Protect the Calibre catalog from fast-sweep output
 
 Fast-sweep refuses either output destination when it points to the scanned
