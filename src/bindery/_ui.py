@@ -29,13 +29,13 @@ except ImportError:  # 3.12/3.13: the marker-gated stack is absent
 # NO_COLOR per no-color.org: any non-empty value disables color, an empty
 # NO_COLOR="" does not; a stdout that is not a TTY never gets codes (the
 # --json and CSV surfaces write to pipes and files).
-USE_COLOR = not os.environ.get("NO_COLOR") and sys.stdout.isatty()
+_USE_COLOR = not os.environ.get("NO_COLOR") and sys.stdout.isatty()
 
-RED = "\033[31m" if USE_COLOR else ""
-YELLOW = "\033[33m" if USE_COLOR else ""
-GREEN = "\033[32m" if USE_COLOR else ""
-BOLD = "\033[1m" if USE_COLOR else ""
-RESET = "\033[0m" if USE_COLOR else ""
+RED = "\033[31m" if _USE_COLOR else ""
+YELLOW = "\033[33m" if _USE_COLOR else ""
+GREEN = "\033[32m" if _USE_COLOR else ""
+BOLD = "\033[1m" if _USE_COLOR else ""
+RESET = "\033[0m" if _USE_COLOR else ""
 
 from tqdm import tqdm  # noqa: E402  (unconditional dependency, last for clarity)
 
@@ -44,7 +44,6 @@ __all__ = [
     "GREEN",
     "RED",
     "RESET",
-    "USE_COLOR",
     "YELLOW",
     "available_themes",
     "configure_theme",

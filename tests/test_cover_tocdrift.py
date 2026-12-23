@@ -270,6 +270,89 @@ class TocDriftTests(unittest.TestCase):
             r = analyzer(book)
             self.assertFalse(verdict(r)[0])
 
+    def test_cross_directory_targets_resolve_without_false_drift(self):
+        # Issue #246: OEBPS/toc.ncx (`Text/ch1.xhtml`) and OEBPS/Text/nav.xhtml
+        # (`ch1.xhtml`) refer to the same chapter and must report zero drift,
+        # while genuine fragment or label differences still surface.
+        from tests.helpers import build_epub
+
+        opf = (
+            '<package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="u">'
+            '<metadata xmlns:dc="http://purl.org/dc/elements/1.1/">'
+            '<dc:identifier id="u">1</dc:identifier><dc:title>T</dc:title></metadata>'
+            '<manifest><item id="ncx" href="toc.ncx" media-type="application/x-dtbncx+xml"/>'
+            '<item id="nav" href="Text/nav.xhtml" media-type="application/xhtml+xml" properties="nav"/>'
+            '<item id="c1" href="Text/ch 1.xhtml" media-type="application/xhtml+xml"/></manifest>'
+            '<spine toc="ncx"><itemref idref="c1"/></spine></package>'
+        )
+        ncx = (
+            '<ncx xmlns="http://www.daisy.org/z3986/2005/ncx/"><navMap>'
+            '<navPoint id="p1" playOrder="1"><navLabel><text>Ch 1</text></navLabel>'
+            '<content src="Text/ch%201.xhtml"/></navPoint></navMap></ncx>'
+        )
+        nav = (
+            '<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops">'
+            '<body><nav epub:type="toc"><ol><li><a href="ch 1.xhtml">Ch 1</a></li>'
+            "</ol></nav></body></html>"
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            p = pathlib.Path(tmp) / "cross.epub"
+            build_epub(
+                p,
+                opf,
+                {
+                    "OEBPS/toc.ncx": ncx,
+                    "OEBPS/Text/nav.xhtml": nav,
+                    "OEBPS/Text/ch 1.xhtml": DOC,
+                },
+                opf_path="OEBPS/content.opf",
+            )
+            r = analyze_tocdrift(load_book(p))
+        self.assertEqual((r["ncx_points"], r["nav_entries"]), (1, 1))
+        self.assertEqual(r["missing_in_nav"], [])
+        self.assertEqual(r["missing_in_ncx"], [])
+        self.assertEqual(r["label_mismatches"], [])
+        self.assertEqual(audit._tocdrift_dir(r)[1], "OK")
+
+    def test_cross_directory_fragment_drift_still_reports(self):
+        from tests.helpers import build_epub
+
+        opf = (
+            '<package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="u">'
+            '<metadata xmlns:dc="http://purl.org/dc/elements/1.1/">'
+            '<dc:identifier id="u">1</dc:identifier><dc:title>T</dc:title></metadata>'
+            '<manifest><item id="ncx" href="toc.ncx" media-type="application/x-dtbncx+xml"/>'
+            '<item id="nav" href="Text/nav.xhtml" media-type="application/xhtml+xml" properties="nav"/>'
+            '<item id="c1" href="Text/ch1.xhtml" media-type="application/xhtml+xml"/></manifest>'
+            '<spine toc="ncx"><itemref idref="c1"/></spine></package>'
+        )
+        ncx = (
+            '<ncx xmlns="http://www.daisy.org/z3986/2005/ncx/"><navMap>'
+            '<navPoint id="p1" playOrder="1"><navLabel><text>Ch 1</text></navLabel>'
+            '<content src="Text/ch1.xhtml#sec1"/></navPoint></navMap></ncx>'
+        )
+        nav = (
+            '<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops">'
+            '<body><nav epub:type="toc"><ol><li><a href="ch1.xhtml">Ch 1</a></li>'
+            "</ol></nav></body></html>"
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            p = pathlib.Path(tmp) / "frag.epub"
+            build_epub(
+                p,
+                opf,
+                {
+                    "OEBPS/toc.ncx": ncx,
+                    "OEBPS/Text/nav.xhtml": nav,
+                    "OEBPS/Text/ch1.xhtml": DOC,
+                },
+                opf_path="OEBPS/content.opf",
+            )
+            r = analyze_tocdrift(load_book(p))
+        self.assertEqual(r["missing_in_nav"], [("Ch 1", "OEBPS/Text/ch1.xhtml#sec1")])
+        self.assertEqual(r["missing_in_ncx"], [("Ch 1", "OEBPS/Text/ch1.xhtml")])
+        self.assertEqual(audit._tocdrift_dir(r)[1], "ADVISORY")
+
 
 if __name__ == "__main__":
     unittest.main()

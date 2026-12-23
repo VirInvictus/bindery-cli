@@ -3155,3 +3155,144 @@ class TestReportCatalogCollision(unittest.TestCase):
                 self.assertEqual(rc, 2)
                 self.assertIn("library catalogue", out.getvalue())
                 self.assertEqual(db.read_bytes(), db_bytes)
+
+
+class TestBatch3AuditFixes(unittest.TestCase):
+    """Regression coverage for issues #246 and #258."""
+
+    def test_encryption_xml_normalizes_uris_and_excludes_missing_entries(self):
+        from tests.helpers import build_epub
+
+        enc = (
+            '<encryption xmlns="urn:oasis:names:tc:opendocument:xmlns:container" '
+            'xmlns:enc="http://www.w3.org/2001/04/xmlenc#">'
+            "<enc:EncryptedData><enc:EncryptionMethod "
+            'Algorithm="http://www.idpf.org/2008/embedding"/>'
+            '<enc:CipherData><enc:CipherReference URI="Fonts/My%20Font.otf"/>'
+            "</enc:CipherData></enc:EncryptedData>"
+            "<enc:EncryptedData><enc:EncryptionMethod "
+            'Algorithm="http://www.idpf.org/2008/embedding"/>'
+            '<enc:CipherData><enc:CipherReference URI="./Fonts/Ghost.otf"/>'
+            "</enc:CipherData></enc:EncryptedData></encryption>"
+        )
+        opf = (
+            '<package xmlns="http://www.idpf.org/2007/opf" version="2.0">'
+            '<metadata xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:title>T</dc:title></metadata>'
+            '<manifest><item id="c1" href="ch1.xhtml" media-type="application/xhtml+xml"/></manifest>'
+            '<spine><itemref idref="c1"/></spine></package>'
+        )
+        with tempfile.TemporaryDirectory() as td:
+            p = pathlib.Path(td) / "enc.epub"
+            build_epub(
+                p,
+                opf,
+                {
+                    "META-INF/encryption.xml": enc,
+                    "Fonts/My Font.otf": b"OTTO",
+                    "ch1.xhtml": "<html><body><p>hi</p></body></html>",
+                },
+            )
+            book = audit.load_book(p)
+        self.assertEqual(book.obfuscated, ["Fonts/My Font.otf"])
+        self.assertNotIn("Fonts/Ghost.otf", book.obfuscated)
+
+    def test_standalone_dup_entries_verdict_is_advisory(self):
+        from tests.helpers import write_zip
+
+        opf = (
+            '<package xmlns="http://www.idpf.org/2007/opf" version="2.0">'
+            '<metadata xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:title>T</dc:title></metadata>'
+            '<manifest><item id="c1" href="ch1.xhtml" media-type="application/xhtml+xml"/></manifest>'
+            '<spine><itemref idref="c1"/></spine></package>'
+        )
+        with tempfile.TemporaryDirectory() as td:
+            p = pathlib.Path(td) / "dup.epub"
+            write_zip(
+                p,
+                [
+                    ("mimetype", "application/epub+zip"),
+                    (
+                        "META-INF/container.xml",
+                        '<container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container">'
+                        '<rootfiles><rootfile full-path="content.opf" '
+                        'media-type="application/oebps-package+xml"/></rootfiles></container>',
+                    ),
+                    ("content.opf", opf),
+                    ("ch1.xhtml", "<html><body><p>one</p></body></html>"),
+                    ("ch1.xhtml", "<html><body><p>two</p></body></html>"),
+                ],
+            )
+            r = audit.analyze_corrupt(audit.load_book(p))
+        problem, status, lines = audit._corrupt_verdict(r)
+        self.assertFalse(problem)
+        self.assertEqual(status, "ADVISORY")
+        self.assertTrue(any("duplicate entries: 1" in ln for ln in lines))
+
+        # Obfuscated fonts + duplicate entries keeps OBFUSCATED and surfaces both lines.
+        r_both = {
+            "n": 0,
+            "first": "",
+            "encrypted_drm_n": 0,
+            "encrypted_first": "",
+            "obfuscated_n": 1,
+            "obfuscated_first": "Fonts/a.otf",
+            "dup_entries": 2,
+        }
+        p2, s2, l2 = audit._corrupt_verdict(r_both)
+        self.assertFalse(p2)
+        self.assertEqual(s2, "OBFUSCATED")
+        self.assertTrue(any("duplicate entries: 2" in ln for ln in l2))
+
+        # Encrypted archive with duplicate entries also keeps the duplicate line.
+        r_enc = {
+            "n": 0,
+            "first": "",
+            "encrypted_n": 1,
+            "encrypted_drm_n": 1,
+            "encrypted_first": "ch1.xhtml",
+            "obfuscated_n": 0,
+            "obfuscated_first": "",
+            "dup_entries": 1,
+        }
+        p3, s3, l3 = audit._corrupt_verdict(r_enc)
+        self.assertTrue(p3)
+        self.assertEqual(s3, "ENCRYPTED")
+        self.assertTrue(any("duplicate entries: 1" in ln for ln in l3))
+
+        # Library-mode console output surfaces standalone duplicate entries too.
+        with tempfile.TemporaryDirectory() as td:
+            root = make_library(pathlib.Path(td))
+            book_path = next(root.rglob("*.epub"))
+            write_zip(
+                book_path,
+                [
+                    ("mimetype", "application/epub+zip"),
+                    (
+                        "META-INF/container.xml",
+                        '<container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container">'
+                        '<rootfiles><rootfile full-path="content.opf" '
+                        'media-type="application/oebps-package+xml"/></rootfiles></container>',
+                    ),
+                    ("content.opf", opf),
+                    ("ch1.xhtml", "<html><body><p>one</p></body></html>"),
+                    ("ch1.xhtml", "<html><body><p>two</p></body></html>"),
+                ],
+            )
+            out = io.StringIO()
+            old_cwd = os.getcwd()
+            os.chdir(root)
+            try:
+                with contextlib.redirect_stdout(out):
+                    rc = audit.run_library(["cover"], 2000, 20000)
+            finally:
+                os.chdir(old_cwd)
+            self.assertEqual(rc, 0)
+            self.assertIn("DUPLICATE ARCHIVE ENTRIES", out.getvalue())
+            self.assertIn("duplicate entries: 1", out.getvalue())
+
+    def test_dead_internal_surfaces_removed(self):
+        # Issue #258: _dir_dispatch and _ui.USE_COLOR export are retired.
+        from bindery import _ui
+
+        self.assertFalse(hasattr(audit, "_dir_dispatch"))
+        self.assertNotIn("USE_COLOR", _ui.__all__)

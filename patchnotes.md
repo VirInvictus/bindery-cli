@@ -1,5 +1,30 @@
 # bindery-cli Patch Notes
 
+## v1.25.6 (2026-12-22): Fix audit URI, tocdrift, and duplicate-entry reporting; bump vir-tui floor
+
+Audit correctness fixes, internal dead-code cleanup, and a `vir-tui` floor
+bump:
+
+- `audit.load_book` percent-decodes and path-normalizes `encryption.xml`
+  `CipherReference` URIs so encoded and `./`-prefixed entries match archive
+  members, and restricts `Book.obfuscated` to members actually present in
+  the archive. `analyze_tocdrift` resolves NCX and EPUB 3 nav link targets
+  relative to each document's own directory (preserving `#fragment`) so
+  cross-directory packages no longer report false drift. `_corrupt_verdict`
+  surfaces standalone duplicate ZIP entries (`dup_entries > 0` with zero
+  CRC damage) as a non-flagging `ADVISORY` and appends the duplicate note
+  when paired with `OBFUSCATED` (issue #246).
+- Removed three unused internal surfaces: the dead `audit._dir_dispatch`
+  shim (pinning `audit._ANALYZERS` directly in tests), the unused
+  `USE_COLOR` export in `bindery._ui.__all__`, and the unreachable
+  `except ET.ParseError:` handler in `audit.load_book` (issue #258).
+- Raised the Python 3.14+ `vir-tui` floor from `>=2.6.0` to `>=2.8.0` in
+  `pyproject.toml` and relocked `uv.lock`, picking up automatic ASCII
+  locale fallback, hacker header/summary fixes, and PEP 561 typing while
+  keeping the 3.12/3.13 stack-free core unchanged (issue #262).
+
+Suite: 1513 tests.
+
 ## v1.25.5 (2026-12-22): Fix OPF pass ordering, comment shielding, and transform edge cases
 
 Repair-core correctness fixes across `epub.py` and `transforms.py`, plus CI
