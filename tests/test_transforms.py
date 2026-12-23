@@ -2215,6 +2215,54 @@ class TestScopeConfinedRewrites(unittest.TestCase):
         self.assertEqual(n2, 1)
         self.assertIn("<title>Unknown</title>", out2)
 
+    def test_fix_id_colons_avoids_collisions_and_syncs_same_doc_refs(self):
+        # Issue #248: distinct invalid IDs sanitizing to the same NCName (or
+        # colliding with an existing valid ID) must receive unique names.
+        doc = (
+            '<p id="sec:1">A</p><p id="sec/1">B</p>'
+            '<a href="#sec:1">1</a><a href="#sec/1">2</a>'
+            '<a href="other.xhtml#sec/1">3</a>'
+            '<span aria-labelledby="sec:1 sec/1">lbl</span>'
+        )
+        out, n = fix_id_colons(doc)
+        self.assertEqual(n, 6)
+        self.assertIn('id="sec_1"', out)
+        self.assertIn('id="sec_1_2"', out)
+        self.assertIn('href="#sec_1"', out)
+        self.assertIn('href="#sec_1_2"', out)
+        # Cross-document fragment uses canonical _ncname_rename, not local suffix.
+        self.assertIn('href="other.xhtml#sec_1"', out)
+        self.assertIn('aria-labelledby="sec_1 sec_1_2"', out)
+
+        doc2 = '<p id="id_1_2">keep</p><p id="1:2">bad</p><a href="#1:2">go</a>'
+        out2, n2 = fix_id_colons(doc2)
+        self.assertEqual(n2, 2)
+        self.assertIn('id="id_1_2"', out2)
+        self.assertIn('id="id_1_2_2"', out2)
+        self.assertIn('href="#id_1_2_2"', out2)
+
+    def test_fix_missing_title_scopes_head_and_ignores_self_closing_svg(self):
+        # Issue #248: a stray <title> in <body> must not suppress injecting
+        # <title> into an empty <head>, and <svg/> must not mask later markup.
+        body_title = (
+            "<html><head></head><body><title>not-head</title><p>hi</p></body></html>"
+        )
+        out, n = fix_missing_title(body_title, "Real")
+        self.assertEqual(n, 1)
+        self.assertIn("<head>\n<title>Real</title></head>", out)
+
+        svg_self = "<html><body><svg/><title></title><svg><title>img</title></svg></body></html>"
+        out2, n2 = fix_missing_title(svg_self, "Real")
+        self.assertEqual(n2, 1)
+        self.assertIn("<svg/><title>Real</title><svg><title>img</title></svg>", out2)
+
+    def test_strip_broken_tags_is_idempotent_on_adjacent_tags(self):
+        # Issue #248: adjacent broken closing tags must clear in a single pass.
+        t1, n1 = strip_broken_tags("<p>foo /p&gt;/p&gt; bar</p>")
+        t2, n2 = strip_broken_tags(t1)
+        self.assertEqual((t1, n1), ("<p>foo  bar</p>", 2))
+        self.assertEqual((t2, n2), (t1, 0))
+
 
 if __name__ == "__main__":
     unittest.main()

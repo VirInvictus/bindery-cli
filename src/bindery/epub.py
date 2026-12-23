@@ -321,14 +321,18 @@ def fix_ncx_ids(ncx_text: str) -> tuple[str, int]:
     to the NCX (nothing in the OPF or content documents references a navPoint id),
     so the rename needs no cross-file bookkeeping.
     """
-    rename = _plan_renames({m.group(3) for m in _XML_ID_RE.finditer(ncx_text)})
+    masked = _mask_protected(ncx_text)
+    rename = _plan_renames({m.group(3) for m in _XML_ID_RE.finditer(masked)})
     if not rename:
         return ncx_text, 0
 
     def repl(m: re.Match) -> str:
         return m.group(1) + m.group(2) + rename.get(m.group(3), m.group(3)) + m.group(4)
 
-    return _XML_ID_RE.sub(repl, ncx_text), len(rename)
+    out, _ = outside_protected_map(
+        ncx_text, lambda part: (_XML_ID_RE.sub(repl, part), 0)
+    )
+    return out, len(rename)
 
 
 # Both accept single or double quotes; group 3 is the uid value and group(1)+group(4)
@@ -482,15 +486,19 @@ def fix_opf_scheme(opf_text: str) -> tuple[str, int]:
     identifier keeps its `id`; the scheme value is metadata a converter
     wrote in, not content. Callers gate on the package version: on EPUB 2
     the attribute is legal and nothing is licensed for removal."""
-    count = 0
 
-    def repl(m: re.Match) -> str:
-        nonlocal count
-        tag, n = _OPF_SCHEME_ATTR_RE.subn("", m.group(0))
-        count += n
-        return tag
+    def fix(part: str) -> tuple[str, int]:
+        count = 0
 
-    return _DC_IDENTIFIER_TAG_RE.subn(repl, opf_text)[0], count
+        def repl(m: re.Match) -> str:
+            nonlocal count
+            tag, n = _OPF_SCHEME_ATTR_RE.subn("", m.group(0))
+            count += n
+            return tag
+
+        return _DC_IDENTIFIER_TAG_RE.sub(repl, part), count
+
+    return outside_protected_map(opf_text, fix)
 
 
 def strip_page_map(opf_text: str) -> tuple[str, int]:
@@ -501,7 +509,9 @@ def strip_page_map(opf_text: str) -> tuple[str, int]:
     schema and epubcheck rejects the package over it. The page-map file itself
     (if any) is left alone — this only drops the dangling reference.
     """
-    return _SPINE_PAGE_MAP_RE.subn(r"\1", opf_text)
+    return outside_protected_map(
+        opf_text, lambda part: _SPINE_PAGE_MAP_RE.subn(r"\1", part)
+    )
 
 
 _PAGELIST_OPEN_RE = re.compile(r"<pageList(?=[\s/>])([^>]*)")
@@ -528,9 +538,9 @@ def fix_pagelist_class(ncx_text: str) -> tuple[str, int]:
     the document (the declare-missing id discipline): NCX ids must be
     unique, and a collision would be a new finding of our own making.
     """
-    count = 0
+    masked = _mask_protected(ncx_text)
     taken: set[str] = {
-        m.group(1) for m in re.finditer(r'\bid\s*=\s*["\']([^"\']+)["\']', ncx_text)
+        m.group(1) for m in re.finditer(r'\bid\s*=\s*["\']([^"\']+)["\']', masked)
     }
 
     def _pick_id() -> str:
@@ -543,19 +553,24 @@ def fix_pagelist_class(ncx_text: str) -> tuple[str, int]:
         taken.add(candidate)
         return candidate
 
-    def _add(m: re.Match) -> str:
-        nonlocal count
-        attrs = m.group(1)
-        # the #34 anchors (v1.2.1): epubcheck demands the PLAIN `id`/`class`
-        # on pageList, so a `data-class`/`xml:id` must not read as satisfied
-        if re.search(r"(?:^|\s)class\s*=", attrs, re.IGNORECASE):
-            return m.group(0)
-        count += 1
-        if re.search(r"(?:^|\s)id\s*=", attrs, re.IGNORECASE):
-            return f'<pageList class="pages"{attrs}'
-        return f'<pageList id="{_pick_id()}" class="pages"{attrs}'
+    def fix(part: str) -> tuple[str, int]:
+        count = 0
 
-    return _PAGELIST_OPEN_RE.sub(_add, ncx_text), count
+        def _add(m: re.Match) -> str:
+            nonlocal count
+            attrs = m.group(1)
+            # the #34 anchors (v1.2.1): epubcheck demands the PLAIN `id`/`class`
+            # on pageList, so a `data-class`/`xml:id` must not read as satisfied
+            if re.search(r"(?:^|\s)class\s*=", attrs, re.IGNORECASE):
+                return m.group(0)
+            count += 1
+            if re.search(r"(?:^|\s)id\s*=", attrs, re.IGNORECASE):
+                return f'<pageList class="pages"{attrs}'
+            return f'<pageList id="{_pick_id()}" class="pages"{attrs}'
+
+        return _PAGELIST_OPEN_RE.sub(_add, part), count
+
+    return outside_protected_map(ncx_text, fix)
 
 
 def _root_markup(text: str, name: str) -> re.Match[str] | None:
@@ -815,7 +830,7 @@ _GUIDE_REF_ELEMENT_RE = re.compile(
 def _manifest_media_type_map(opf_text: str, opf_dir: str) -> dict[str, str]:
     """resolved archive path -> declared media type, for the guide prune."""
     out: dict[str, str] = {}
-    for m in _ITEM_TAG_RE.finditer(opf_text):
+    for m in _ITEM_TAG_RE.finditer(_mask_protected(opf_text)):
         tag = m.group(0)
         hm = _HREF_ATTR_RE.search(tag)
         if not hm:
@@ -840,26 +855,30 @@ def prune_dead_spine_items(
     signature. Document order survives: everything not dropped passes
     through byte-identical, and the `spine toc` attribute is untouched.
     Returns the number of ITEMS dropped (the itemrefs follow silently)."""
-    count = 0
 
-    def drop_item(m: re.Match) -> str:
-        nonlocal count
-        im = _XML_ID_RE.search(m.group(0))
-        if im and im.group(3) in dead_ids:
-            count += 1
-            return ""
-        return m.group(0)
+    def fix(part: str) -> tuple[str, int]:
+        count = 0
 
-    out = _ITEM_TAG_RE.sub(drop_item, opf_text)
+        def drop_item(m: re.Match) -> str:
+            nonlocal count
+            im = _XML_ID_RE.search(m.group(0))
+            if im and im.group(3) in dead_ids:
+                count += 1
+                return ""
+            return m.group(0)
 
-    def drop_ref(m: re.Match) -> str:
-        rm = _IDREF_ATTR_RE.search(m.group(0))
-        if rm and rm.group(3) in dead_ids:
-            return ""
-        return m.group(0)
+        out = _ITEM_TAG_RE.sub(drop_item, part)
 
-    out = _SPINE_ITEM_RE.sub(drop_ref, out)
-    return out, count
+        def drop_ref(m: re.Match) -> str:
+            rm = _IDREF_ATTR_RE.search(m.group(0))
+            if rm and rm.group(3) in dead_ids:
+                return ""
+            return m.group(0)
+
+        out = _SPINE_ITEM_RE.sub(drop_ref, out)
+        return out, count
+
+    return outside_protected_map(opf_text, fix)
 
 
 def prune_invalid_guide_refs(opf_text: str, opf_dir: str) -> tuple[str, int]:
@@ -876,24 +895,28 @@ def prune_invalid_guide_refs(opf_text: str, opf_dir: str) -> tuple[str, int]:
     rewritten.
     """
     media_types = _manifest_media_type_map(opf_text, opf_dir)
-    count = 0
 
-    def repl(m: re.Match) -> str:
-        nonlocal count
-        tag = m.group(0)
-        hm = _HREF_ATTR_RE.search(tag)
-        if hm is None:
-            return tag
-        resolved = _resolve_href(opf_dir, hm.group(2))
-        if resolved is None:
-            return tag
-        declared_type = media_types.get(resolved)
-        if declared_type is None or declared_type in _CONTENT_MEDIA_TYPES:
-            return tag
-        count += 1
-        return ""
+    def fix(part: str) -> tuple[str, int]:
+        count = 0
 
-    return _GUIDE_REF_ELEMENT_RE.sub(repl, opf_text), count
+        def repl(m: re.Match) -> str:
+            nonlocal count
+            tag = m.group(0)
+            hm = _HREF_ATTR_RE.search(tag)
+            if hm is None:
+                return tag
+            resolved = _resolve_href(opf_dir, hm.group(2))
+            if resolved is None:
+                return tag
+            declared_type = media_types.get(resolved)
+            if declared_type is None or declared_type in _CONTENT_MEDIA_TYPES:
+                return tag
+            count += 1
+            return ""
+
+        return _GUIDE_REF_ELEMENT_RE.sub(repl, part), count
+
+    return outside_protected_map(opf_text, fix)
 
 
 # --fix-item-properties: the OPF-014 lane (the 2026-11-03 triage, 74 books).
@@ -1185,39 +1208,43 @@ def fix_manifest_item_properties(
     lane). Returns (text, items-changed)."""
     if not props_map:
         return opf_text, 0
-    count = 0
 
-    def repl(m: re.Match) -> str:
-        nonlocal count
-        tag = m.group(0)
-        hm = _HREF_ATTR_RE.search(tag)
-        if hm is None:
-            return tag
-        resolved = _resolve_href(opf_dir, hm.group(2))
-        if resolved is None:
-            return tag
-        needed = props_map.get(resolved)
-        if not needed:
-            return tag
-        pm = _ITEM_PROPERTIES_RE.search(tag)
-        if pm is None:
-            merged = " ".join(sorted(needed))
+    def fix(part: str) -> tuple[str, int]:
+        count = 0
+
+        def repl(m: re.Match) -> str:
+            nonlocal count
+            tag = m.group(0)
+            hm = _HREF_ATTR_RE.search(tag)
+            if hm is None:
+                return tag
+            resolved = _resolve_href(opf_dir, hm.group(2))
+            if resolved is None:
+                return tag
+            needed = props_map.get(resolved)
+            if not needed:
+                return tag
+            pm = _ITEM_PROPERTIES_RE.search(tag)
+            if pm is None:
+                merged = " ".join(sorted(needed))
+                count += 1
+                head = tag[: tag.rindex(">")]
+                if head.endswith("/"):
+                    # self-closed: the solidus must sit immediately before `>`
+                    # (an attribute after it violates EmptyElemTag and the
+                    # candidate dies as a fatal of our own making)
+                    return head[:-1] + f' properties="{merged}"' + "/>"
+                return head + f' properties="{merged}"' + ">"
+            existing = set(pm.group(3).split())
+            if existing >= needed:
+                return tag
+            merged = " ".join(sorted(existing | needed))
             count += 1
-            head = tag[: tag.rindex(">")]
-            if head.endswith("/"):
-                # self-closed: the solidus must sit immediately before `>`
-                # (an attribute after it violates EmptyElemTag and the
-                # candidate dies as a fatal of our own making)
-                return head[:-1] + f' properties="{merged}"' + "/>"
-            return head + f' properties="{merged}"' + ">"
-        existing = set(pm.group(3).split())
-        if existing >= needed:
-            return tag
-        merged = " ".join(sorted(existing | needed))
-        count += 1
-        return tag[: pm.start(3)] + merged + tag[pm.end(3) :]
+            return tag[: pm.start(3)] + merged + tag[pm.end(3) :]
 
-    return _ITEM_TAG_RE.sub(repl, opf_text), count
+        return _ITEM_TAG_RE.sub(repl, part), count
+
+    return outside_protected_map(opf_text, fix)
 
 
 # The fixed EPUB3-semantics set (issue #11): `role` and `aria-hidden` join
@@ -2006,7 +2033,8 @@ def _resolve_href(base_dir: str, href: str) -> str | None:
     to. A real parser decodes nothing else in an attribute value, so named
     entities like ``&copy;`` deliberately stay spelled out."""
     decoded = _decode_numeric_refs(_xml_unescape(href, _XML_ATTR_ENTITIES))
-    if _URL_SCHEME_RE.match(decoded):
+    stripped = decoded.strip()
+    if not stripped or _URL_SCHEME_RE.match(stripped):
         return None
     target = decoded.partition("#")[0]
     if not target:
@@ -2336,28 +2364,33 @@ def prune_missing_manifest_items(
     taken from an earlier spelling misses every renamed idref — which is how
     spine documents came to be pruned on the raw-space books (issue #10).
     """
-    count = 0
     pruned: set[str] = set()
-    spine_ids = {m.group(3) for m in _IDREF_ATTR_RE.finditer(opf_text)}
+    spine_ids = {m.group(3) for m in _IDREF_ATTR_RE.finditer(_mask_protected(opf_text))}
 
-    def repl(m: re.Match) -> str:
-        nonlocal count
-        tag = m.group(0)
-        hm = _HREF_ATTR_RE.search(tag)
-        if not hm:
-            return tag
-        resolved = _resolve_href(opf_dir, hm.group(2))
-        if resolved is None or resolved in present:
-            return tag
-        idm = _XML_ID_RE.search(tag)
-        if idm and idm.group(3) in spine_ids:
-            return tag
-        count += 1
-        if idm:
-            pruned.add(idm.group(3))
-        return ""
+    def fix(part: str) -> tuple[str, int]:
+        count = 0
 
-    return _ITEM_TAG_RE.sub(repl, opf_text), count, pruned
+        def repl(m: re.Match) -> str:
+            nonlocal count
+            tag = m.group(0)
+            hm = _HREF_ATTR_RE.search(tag)
+            if not hm:
+                return tag
+            resolved = _resolve_href(opf_dir, hm.group(2))
+            if resolved is None or resolved in present:
+                return tag
+            idm = _XML_ID_RE.search(tag)
+            if idm and idm.group(3) in spine_ids:
+                return tag
+            count += 1
+            if idm:
+                pruned.add(idm.group(3))
+            return ""
+
+        return _ITEM_TAG_RE.sub(repl, part), count
+
+    out, total = outside_protected_map(opf_text, fix)
+    return out, total, pruned
 
 
 # ---- --declare-missing-items: the RSC-008 repair (issue #16). The prune's
@@ -2459,7 +2492,8 @@ def collect_undeclared_resources(
     declare_missing_manifest_items. Non-UTF-8 documents are skipped (their
     references are nobody's guess)."""
     declared: set[str] = set()
-    for m in _ITEM_TAG_RE.finditer(opf_text):
+    masked_opf = _mask_protected(opf_text)
+    for m in _ITEM_TAG_RE.finditer(masked_opf):
         hm = _HREF_ATTR_RE.search(m.group(0))
         if hm:
             resolved = _resolve_href(opf_dir, hm.group(2))
@@ -2475,7 +2509,7 @@ def collect_undeclared_resources(
         return None
 
     targets: set[str] = set()
-    for m in _GUIDE_REF_RE.finditer(opf_text):
+    for m in _GUIDE_REF_RE.finditer(masked_opf):
         hm = _HREF_ATTR_RE.search(m.group(0))
         if hm:
             r = resolvable(hm.group(2), opf_dir)
@@ -2526,10 +2560,11 @@ def declare_missing_manifest_items(
     foreign document into the spine."""
     if not targets:
         return opf_text, 0
-    m = _MANIFEST_CLOSE_RE.search(opf_text)
+    masked = _mask_protected(opf_text)
+    m = _MANIFEST_CLOSE_RE.search(masked)
     if m is None:
         return opf_text, 0
-    existing_ids = {im.group(3) for im in _XML_ID_RE.finditer(opf_text)}
+    existing_ids = {im.group(3) for im in _XML_ID_RE.finditer(masked)}
     lines: list[str] = []
     count = 0
     for i, target in enumerate(sorted(targets), 1):
@@ -2817,38 +2852,45 @@ def strip_stub_manifest(
     whose file the copy no longer carries would be a fresh RSC-007. Returns
     (text, items dropped, itemrefs dropped, pruned ids).
     """
-    items = 0
     pruned: set[str] = set()
 
-    def item_repl(m: re.Match) -> str:
-        nonlocal items
-        tag = m.group(0)
-        hm = _HREF_ATTR_RE.search(tag)
-        if not hm:
-            return tag
-        resolved = _resolve_href(opf_dir, hm.group(2))
-        if resolved is None or resolved not in stub_hrefs:
-            return tag
-        items += 1
-        idm = _XML_ID_RE.search(tag)
-        if idm:
-            pruned.add(idm.group(3))
-        return ""
+    def fix_items(part: str) -> tuple[str, int]:
+        count = 0
 
-    text = _ITEM_TAG_RE.sub(item_repl, opf_text)
-
-    refs = 0
-
-    def itemref_repl(m: re.Match) -> str:
-        nonlocal refs
-        tag = m.group(0)
-        idm = _IDREF_ATTR_RE.search(tag)
-        if idm and idm.group(3) in pruned:
-            refs += 1
+        def item_repl(m: re.Match) -> str:
+            nonlocal count
+            tag = m.group(0)
+            hm = _HREF_ATTR_RE.search(tag)
+            if not hm:
+                return tag
+            resolved = _resolve_href(opf_dir, hm.group(2))
+            if resolved is None or resolved not in stub_hrefs:
+                return tag
+            count += 1
+            idm = _XML_ID_RE.search(tag)
+            if idm:
+                pruned.add(idm.group(3))
             return ""
-        return tag
 
-    text = _SPINE_ITEM_RE.sub(itemref_repl, text)
+        return _ITEM_TAG_RE.sub(item_repl, part), count
+
+    text, items = outside_protected_map(opf_text, fix_items)
+
+    def fix_refs(part: str) -> tuple[str, int]:
+        count = 0
+
+        def itemref_repl(m: re.Match) -> str:
+            nonlocal count
+            tag = m.group(0)
+            idm = _IDREF_ATTR_RE.search(tag)
+            if idm and idm.group(3) in pruned:
+                count += 1
+                return ""
+            return tag
+
+        return _SPINE_ITEM_RE.sub(itemref_repl, part), count
+
+    text, refs = outside_protected_map(text, fix_refs)
     return text, items, refs, pruned
 
 
@@ -2981,15 +3023,24 @@ def strip_missing_file_hrefs(
 
         def repl(m: re.Match) -> str:
             nonlocal count
-            attrs, slash = m.group(1), m.group(2)
-            hm = _HREF_ATTR_RE.search(attrs)
-            if not hm:
-                return m.group(0)
-            resolved = _resolve_href(doc_dir, hm.group(2))
-            if resolved is None or resolved in present:
-                return m.group(0)
+            tag = m.group(0)
+            drops: list[tuple[int, int]] = []
+            for name, quote, value, attr_start, attr_end, _, _ in walk_attrs(tag, 2):
+                if not quote or name.lower() != "href":
+                    continue
+                resolved = _resolve_href(doc_dir, value)
+                if resolved is None or resolved in present:
+                    continue
+                ws_start = attr_start
+                while ws_start > 2 and tag[ws_start - 1].isspace():
+                    ws_start -= 1
+                drops.append((ws_start, attr_end))
+                break
+            if not drops:
+                return tag
             count += 1
-            return "<a" + _DROP_HREF_ATTR_RE.sub("", attrs, count=1) + slash + ">"
+            a, b = drops[0]
+            return tag[:a] + tag[b:]
 
         return _ANCHOR_TAG_RE.sub(repl, part), count
 
@@ -3014,32 +3065,38 @@ def strip_missing_media_refs(
 
         def repl(m: re.Match) -> str:
             nonlocal count
-            tag_name, attrs, slash = m.group(1).lower(), m.group(2), m.group(3)
-            new_attrs = attrs
-            changed = False
-            for attr in _MEDIA_REF_ATTRS[tag_name]:
-                am = (
-                    _XLINK_HREF_ATTR_RE.search(new_attrs)
-                    if attr == "href"
-                    else _MEDIA_ATTR_RES[attr].search(new_attrs)
-                )
-                if not am:
+            raw_tag = m.group(1)
+            tag_name = raw_tag.lower()
+            tag = m.group(0)
+            targets = _MEDIA_REF_ATTRS[tag_name]
+            start_offset = 1 + len(raw_tag)
+            drops: list[tuple[int, int]] = []
+            for name, quote, value, attr_start, attr_end, _, _ in walk_attrs(
+                tag, start_offset
+            ):
+                if not quote:
                     continue
-                resolved = _resolve_href(doc_dir, am.group(2))
+                low_name = name.lower()
+                if "href" in targets:
+                    matched = low_name == "href" or low_name.endswith(":href")
+                else:
+                    matched = low_name in targets
+                if not matched:
+                    continue
+                resolved = _resolve_href(doc_dir, value)
                 if resolved is None or resolved in present:
                     continue
-                drop = re.compile(
-                    rf"\s+(?:[\w.-]+:)?{attr}\s*=\s*(?:\"[^\"]*\"|'[^']*')",
-                    re.IGNORECASE,
-                )
-                candidate = drop.sub("", new_attrs, count=1)
-                if candidate != new_attrs:
-                    new_attrs = candidate
-                    changed = True
-            if not changed:
-                return m.group(0)
+                ws_start = attr_start
+                while ws_start > start_offset and tag[ws_start - 1].isspace():
+                    ws_start -= 1
+                drops.append((ws_start, attr_end))
+            if not drops:
+                return tag
             count += 1
-            return f"<{tag_name}{new_attrs}{slash}>"
+            out = tag
+            for a, b in sorted(drops, reverse=True):
+                out = out[:a] + out[b:]
+            return out
 
         return _MEDIA_REF_TAG_RE.sub(repl, part), count
 
@@ -3728,7 +3785,9 @@ def _local_archive_path(directory: str, href: str) -> str | None:
     ):
         return None
     resolved = _norm_path(posixpath.join(directory, path))
-    return resolved if not resolved.startswith(("/", "../")) else None
+    return (
+        resolved if resolved != ".." and not resolved.startswith(("/", "../")) else None
+    )
 
 
 def _spine_package(text: str, directory: str) -> _SpinePackage | None:
@@ -4320,7 +4379,8 @@ def sync_ncx_uid(ncx_text: str, uid: str) -> tuple[str, bool]:
     `content="ID "edition A""`, invalid XML that every further pass
     re-wrote, and the serialized insertion would have double-encoded).
     """
-    cur = _DTB_UID_RE.search(ncx_text) or _DTB_UID_RE_REV.search(ncx_text)
+    masked = _mask_protected(ncx_text)
+    cur = _DTB_UID_RE.search(masked) or _DTB_UID_RE_REV.search(masked)
     if not cur:
         return ncx_text, False
     if _uid_text_eq(cur.group(3), uid):
@@ -4333,10 +4393,14 @@ def sync_ncx_uid(ncx_text: str, uid: str) -> tuple[str, bool]:
     def repl(m: re.Match) -> str:
         return m.group(1) + _attr_escape(decoded_uid, m.group(2)) + m.group(4)
 
-    new = _DTB_UID_RE.sub(repl, ncx_text)
-    if new == ncx_text:
-        new = _DTB_UID_RE_REV.sub(repl, ncx_text)
-    return new, True
+    def fix(part: str) -> tuple[str, int]:
+        updated = _DTB_UID_RE.sub(repl, part)
+        if updated == part:
+            updated = _DTB_UID_RE_REV.sub(repl, part)
+        return updated, int(updated != part)
+
+    new, changed = outside_protected_map(ncx_text, fix)
+    return new, bool(changed)
 
 
 class SpineResolution(NamedTuple):
@@ -4412,7 +4476,7 @@ def ncx_uid_mismatch(src: Path) -> bool:
             uid = opf_unique_id(z.read(opf).decode("utf-8", "replace"))
             if not uid:
                 return False
-            text = z.read(ncx).decode("utf-8", "replace")
+            text = _mask_protected(z.read(ncx).decode("utf-8", "replace"))
             m = _DTB_UID_RE.search(text) or _DTB_UID_RE_REV.search(text)
             # Issue #222: compare decoded values; escaped-but-equal spellings
             # are the same uid, not a mismatch to repair.
@@ -4699,12 +4763,23 @@ def _read_repair_profile(zin: EpubArchive, flags: RepairFlags) -> _RepairProfile
             uid = ""
         else:
             uid = opf_unique_id(opf_text)
+    # Apply the same XML-parseability and version-normalization pre-pass
+    # that _rewrite_opf runs first (#243), so package_version and wired_uid
+    # reflect the post-repair OPF on pass 1 instead of missing until pass 2.
+    probe_opf = opf_text
+    if probe_opf is not None:
+        if flags.comment_double_hyphens:
+            probe_opf, _ = fix_comment_double_hyphen(probe_opf)
+        if flags.unbound_prefix:
+            probe_opf, _ = fix_unbound_prefixes(probe_opf)
+        if flags.package_version:
+            probe_opf, _ = fix_package_version(probe_opf)
     # The EPUB2-targeted structural fixes are licensed by the package
     # version: on an EPUB3 book they strip legal epub:type/aria attributes
     # and downgrade legal semantic elements (under --all, every EPUB3 book
     # in a sweep took that damage; reported 2026-09-08). An unknown
     # version licenses nothing.
-    pkg_major = package_version(opf_text)
+    pkg_major = package_version(probe_opf)
     if pkg_major is None or pkg_major >= 3:
         flags = replace(flags, strip_epub3_attrs=False, downgrade_epub3=False)
     if pkg_major is None or pkg_major < 3:
@@ -4726,13 +4801,18 @@ def _read_repair_profile(zin: EpubArchive, flags: RepairFlags) -> _RepairProfile
         name.casefold() == "meta-inf/encryption.xml" for name in zin.namelist()
     ):
         flags = replace(flags, rewire_package_uid=False)
-    if uid is None and opf_text is not None:
+    if uid is None and probe_opf is not None:
         if flags.rewire_package_uid:
-            proposed, fixed = rewire_package_uid(opf_text)
+            proposed, fixed = rewire_package_uid(probe_opf)
             if fixed:
                 wired_uid = opf_unique_id(proposed)
         if wired_uid is None and flags.unique_identifier:
-            wired_uid = opf_unique_id(fix_unique_identifier_wiring(opf_text)[0])
+            cand_opf = (
+                strip_empty_identifiers(probe_opf)[0]
+                if flags.strip_empty_identifiers
+                else probe_opf
+            )
+            wired_uid = opf_unique_id(fix_unique_identifier_wiring(cand_opf)[0])
     return _RepairProfile(opf, opf_text, uid, pkg_major, wired_uid, flags)
 
 
@@ -5420,6 +5500,29 @@ def _rewrite_opf(
 ) -> str | None:
     """Repair package structure, reconcile source edges, then encode output edges."""
     opf_changed = False
+    # Issue #243: repair XML parseability and package version FIRST, before
+    # any ET.fromstring-based or version-gated pass reads the OPF text.
+    if census.flags.comment_double_hyphens:
+        text, n = fix_comment_double_hyphen(text)
+        if n:
+            report.add({"fix_comment_double_hyphen": n})
+            opf_changed = True
+    if census.flags.unbound_prefix:
+        # First in the branch: the unbound prefix makes the whole
+        # package unparseable, so the parseability scar comes off
+        # before the readers that match against the text.
+        text, n = fix_unbound_prefixes(text)
+        if n:
+            report.add({"unbound_prefixes_bound": n})
+            opf_changed = True
+    if census.flags.package_version:
+        # First in the branch: the version declaration is the
+        # package's self-description, and every later reader of
+        # this text should see the repaired spelling.
+        text, n = fix_package_version(text)
+        if n:
+            report.add({"package_version_fixed": n})
+            opf_changed = True
     if census.flags.rewire_package_uid and profile.wired_uid is not None:
         text, n = rewire_package_uid(text)
         if n:
@@ -5440,7 +5543,7 @@ def _rewrite_opf(
         if n:
             report.add({"package_self_refs_pruned": n})
             opf_changed = True
-    # The OPF-hygiene block runs FIRST: the dedupe drops
+    # The OPF-hygiene block runs next: the dedupe drops
     # doomed duplicates before the id renames can spend edits
     # on them, and the toc= wiring reads the deduped
     # manifest's NCX count.
@@ -5465,21 +5568,12 @@ def _rewrite_opf(
             report.add({"spine_toc_wired": n})
             opf_changed = True
     if census.flags.fix_opf_scheme:
-        # First in the branch, with the version gate: the
-        # attribute is EPUB 2 vocabulary on a 3.x package
-        # (issue #45), and every later reader of this text
+        # With the version gate: the attribute is EPUB 2 vocabulary on a
+        # 3.x package (issue #45), and every later reader of this text
         # should see the repaired spelling.
         text, n = fix_opf_scheme(text)
         if n:
             report.add({"opf_scheme_stripped": n})
-            opf_changed = True
-    if census.flags.package_version:
-        # First in the branch: the version declaration is the
-        # package's self-description, and every later reader of
-        # this text should see the repaired spelling.
-        text, n = fix_package_version(text)
-        if n:
-            report.add({"package_version_fixed": n})
             opf_changed = True
     if census.flags.prune_dead_spine and census.shell_ok and census.dead_spine_ids:
         # The shell repair's manifest half (gated on the >= 50%
@@ -5500,14 +5594,6 @@ def _rewrite_opf(
             if n:
                 report.add({"dead_spine_guide_refs_dropped": n})
                 opf_changed = True
-    if census.flags.unbound_prefix:
-        # First in the branch: the unbound prefix makes the whole
-        # package unparseable, so the parseability scar comes off
-        # before the readers that match against the text.
-        text, n = fix_unbound_prefixes(text)
-        if n:
-            report.add({"unbound_prefixes_bound": n})
-            opf_changed = True
     if census.flags.fix_ids:
         text, n = fix_manifest_ids(text)
         if n:
@@ -5629,11 +5715,6 @@ def _rewrite_opf(
         text, ccounts = fix_cover_meta(text, profile.directory)
         if ccounts:
             report.add(ccounts)
-            opf_changed = True
-    if census.flags.comment_double_hyphens:
-        text, n = fix_comment_double_hyphen(text)
-        if n:
-            report.add({"fix_comment_double_hyphen": n})
             opf_changed = True
     if layout.renames:
         text, n = rewrite_space_renames(

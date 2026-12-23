@@ -1,5 +1,40 @@
 # bindery-cli Patch Notes
 
+## v1.25.5 (2026-12-22): Fix OPF pass ordering, comment shielding, and transform edge cases
+
+Repair-core correctness fixes across `epub.py` and `transforms.py`, plus CI
+and release workflow dependency bumps:
+
+- `_rewrite_opf` now runs XML-parseability and version-normalization passes
+  (`fix_comment_double_hyphen`, `fix_unbound_prefixes`, `fix_package_version`)
+  before `ET.fromstring`-based structural passes (`rewire_package_uid`,
+  `prune_orphaned_spine`, `recover_auxiliary_spine`, `prune_package_self_refs`,
+  `prune_stale_scripted`), and `_read_repair_profile` applies the same
+  pre-pass (plus `strip_empty_identifiers` before `fix_unique_identifier_wiring`)
+  so combined OPF and NCX repairs converge in a single pass (issue #243).
+- OPF and NCX transforms (`declare_missing_manifest_items`, `sync_ncx_uid`,
+  `ncx_uid_mismatch`, `fix_ncx_ids`, `fix_pagelist_class`, `fix_opf_scheme`,
+  `strip_page_map`, `prune_missing_manifest_items`, `prune_dead_spine_items`,
+  `prune_invalid_guide_refs`, `fix_manifest_item_properties`,
+  `strip_stub_manifest`, and `collect_undeclared_resources`) now mask or skip
+  XML comments and CDATA spans instead of inserting into or rewriting inside
+  commented-out markup (issue #244).
+- Fixed five surgical transform edge cases (issue #248):
+  `strip_missing_file_hrefs` and `strip_missing_media_refs` walk attributes
+  with `walk_attrs` and preserve original tag-name casing; `_resolve_href`
+  strips surrounding whitespace before URL scheme detection and
+  `_local_archive_path` rejects exact `".."`; `fix_id_colons` tracks taken
+  IDs so colliding invalid IDs receive unique deterministic names synced to
+  same-document fragments and IDREFs; `fix_missing_title` scopes its existing
+  `<title>` check to `<head>` and excludes self-closing `<svg/>` from SVG
+  masking; and `strip_broken_tags` clears adjacent broken tags in one
+  idempotent pass.
+- Updated GitHub Actions pins in CI and release workflows:
+  `softprops/action-gh-release` 3.0.5 to 3.0.6 (PR #234) and
+  `actions/setup-java` 5.7.0 to 6.3.0 (PR #235).
+
+Suite: 1508 tests.
+
 ## v1.25.4 (2026-12-22): Harden archive, oracle, and evidence handling
 
 Six stability and diagnostic fixes across archive reading, oracle launchers,
