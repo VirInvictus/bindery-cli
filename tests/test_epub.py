@@ -7157,3 +7157,251 @@ class TestRecoveredTitlesAndLinks(unittest.TestCase):
         )
         self.assertIn(b'href="b.xhtml#note"', stripped["a.xhtml"])
         self.assertIn(b"<a>Same</a>", stripped["a.xhtml"])
+
+
+class TestBatch2RepairCoreFixes(unittest.TestCase):
+    """Regression coverage for issues #243, #244, and #248."""
+
+    def test_opf_pass_ordering_converges_in_one_pass(self):
+        # Issue #243: parseability and version normalization must run ahead of
+        # ET.fromstring-based OPF passes so --all converges in a single pass.
+        from tests.helpers import build_epub
+
+        ch1 = (
+            '<html xmlns="http://www.w3.org/1999/xhtml"><head><title>T</title></head>'
+            "<body><p>hi</p></body></html>"
+        )
+        ncx = (
+            '<ncx xmlns="http://www.daisy.org/z3986/2005/ncx/">'
+            '<head><meta name="dtb:uid" content="old-uid"/></head>'
+            '<navMap><navPoint id="p1" playOrder="1"><navLabel><text>1</text></navLabel>'
+            '<content src="ch1.xhtml"/></navPoint></navMap></ncx>'
+        )
+        with tempfile.TemporaryDirectory() as td:
+            # 1. unbound prefix + rewire_package_uid + NCX dtb:uid sync
+            opf1 = (
+                '<package xmlns="http://www.idpf.org/2007/opf" version="2.0" '
+                'unique-identifier="missing"><metadata xmlns:dc="http://purl.org/dc/elements/1.1/">'
+                '<dc:title ns0:scheme="x">T</dc:title>'
+                '<dc:identifier xmlns:ns0="http://www.idpf.org/2007/opf" id="real-id">'
+                "urn:uuid:1234</dc:identifier></metadata>"
+                '<manifest><item id="c1" href="ch1.xhtml" media-type="application/xhtml+xml"/>'
+                '<item id="ncx" href="toc.ncx" media-type="application/x-dtbncx+xml"/></manifest>'
+                '<spine toc="ncx"><itemref idref="c1"/></spine></package>'
+            )
+            src1, dst1, dst1_2 = (
+                Path(td) / "s1.epub",
+                Path(td) / "d1.epub",
+                Path(td) / "d1_2.epub",
+            )
+            build_epub(src1, opf1, {"ch1.xhtml": ch1, "toc.ncx": ncx})
+            flags1 = RepairFlags(unbound_prefix=True, rewire_package_uid=True)
+            r1 = repair_epub(src1, dst1, flags=flags1)
+            r1_2 = repair_epub(dst1, dst1_2, flags=flags1)
+            self.assertEqual(r1.fixes.get("unbound_prefixes_bound"), 1)
+            self.assertEqual(r1.fixes.get("package_uid_rewired"), 1)
+            self.assertTrue(r1.ncx_uid_synced)
+            self.assertEqual(r1_2.fixes, {})
+            self.assertFalse(r1_2.ncx_uid_synced)
+
+            # 2. comment double-hyphen + prune_package_self_refs
+            opf2 = (
+                '<package xmlns="http://www.idpf.org/2007/opf" version="2.0" '
+                'unique-identifier="u"><!-- bad -- comment -->'
+                '<metadata xmlns:dc="http://purl.org/dc/elements/1.1/">'
+                '<dc:identifier id="u">urn:uuid:2</dc:identifier><dc:title>T</dc:title></metadata>'
+                '<manifest><item id="c1" href="ch1.xhtml" media-type="application/xhtml+xml"/>'
+                '<item id="self" href="content.opf" media-type="application/oebps-package+xml"/>'
+                '</manifest><spine><itemref idref="c1"/></spine></package>'
+            )
+            src2, dst2, dst2_2 = (
+                Path(td) / "s2.epub",
+                Path(td) / "d2.epub",
+                Path(td) / "d2_2.epub",
+            )
+            build_epub(src2, opf2, {"ch1.xhtml": ch1})
+            flags2 = RepairFlags(
+                comment_double_hyphens=True, prune_package_self_refs=True
+            )
+            r2 = repair_epub(src2, dst2, flags=flags2)
+            r2_2 = repair_epub(dst2, dst2_2, flags=flags2)
+            self.assertEqual(r2.fixes.get("fix_comment_double_hyphen"), 1)
+            self.assertEqual(r2.fixes.get("package_self_refs_pruned"), 1)
+            self.assertEqual(r2_2.fixes, {})
+
+            # 3. package_version (2.0.1 -> 2.0) + prune_orphaned_spine
+            opf3 = (
+                '<package xmlns="http://www.idpf.org/2007/opf" version="2.0.1" '
+                'unique-identifier="u"><metadata xmlns:dc="http://purl.org/dc/elements/1.1/">'
+                '<dc:identifier id="u">urn:uuid:3</dc:identifier><dc:title>T</dc:title></metadata>'
+                '<manifest><item id="c1" href="ch1.xhtml" media-type="application/xhtml+xml"/>'
+                '</manifest><spine><itemref idref="c1"/><itemref idref="ghost"/></spine></package>'
+            )
+            src3, dst3, dst3_2 = (
+                Path(td) / "s3.epub",
+                Path(td) / "d3.epub",
+                Path(td) / "d3_2.epub",
+            )
+            build_epub(src3, opf3, {"ch1.xhtml": ch1})
+            flags3 = RepairFlags(package_version=True, prune_orphaned_spine=True)
+            r3 = repair_epub(src3, dst3, flags=flags3)
+            r3_2 = repair_epub(dst3, dst3_2, flags=flags3)
+            self.assertEqual(r3.fixes.get("package_version_fixed"), 1)
+            self.assertEqual(r3.fixes.get("orphaned_spine_items_pruned"), 1)
+            self.assertEqual(r3_2.fixes, {})
+
+            # 4. strip_empty_identifiers + unique_identifier predicts wired_uid for NCX sync
+            opf4 = (
+                '<package xmlns="http://www.idpf.org/2007/opf" version="2.0" '
+                'unique-identifier="uid1"><metadata xmlns:dc="http://purl.org/dc/elements/1.1/">'
+                "<dc:identifier></dc:identifier><dc:identifier>urn:uuid:4444</dc:identifier>"
+                "<dc:title>T</dc:title></metadata>"
+                '<manifest><item id="c1" href="ch1.xhtml" media-type="application/xhtml+xml"/>'
+                '<item id="ncx" href="toc.ncx" media-type="application/x-dtbncx+xml"/></manifest>'
+                '<spine toc="ncx"><itemref idref="c1"/></spine></package>'
+            )
+            src4, dst4, dst4_2 = (
+                Path(td) / "s4.epub",
+                Path(td) / "d4.epub",
+                Path(td) / "d4_2.epub",
+            )
+            build_epub(src4, opf4, {"ch1.xhtml": ch1, "toc.ncx": ncx})
+            flags4 = RepairFlags(strip_empty_identifiers=True, unique_identifier=True)
+            r4 = repair_epub(src4, dst4, flags=flags4)
+            r4_2 = repair_epub(dst4, dst4_2, flags=flags4)
+            self.assertEqual(r4.fixes.get("empty_identifiers_stripped"), 1)
+            self.assertEqual(r4.fixes.get("unique_identifier_wired"), 1)
+            self.assertTrue(r4.ncx_uid_synced)
+            self.assertEqual(r4_2.fixes, {})
+            self.assertFalse(r4_2.ncx_uid_synced)
+
+    def test_opf_and_ncx_transforms_skip_xml_comments(self):
+        # Issue #244: OPF and NCX transforms must never insert into or rewrite
+        # inside XML comments or CDATA.
+        from bindery import epub
+        from tests.helpers import build_epub
+
+        opf = (
+            '<package xmlns="http://www.idpf.org/2007/opf" version="2.0">'
+            "<manifest><!-- </manifest> -->"
+            '<item id="c1" href="c1.xhtml" media-type="application/xhtml+xml"/>'
+            '</manifest><spine><itemref idref="c1"/></spine></package>'
+        )
+        declared, n_decl = epub.declare_missing_manifest_items(
+            opf, "", frozenset({"img.jpg"})
+        )
+        self.assertEqual(n_decl, 1)
+        self.assertIn("<!-- </manifest> -->", declared)
+        self.assertIn(
+            '<item id="bindery-d1" href="img.jpg" media-type="image/jpeg"/>\n</manifest>',
+            declared,
+        )
+
+        ncx = (
+            "<ncx><head>"
+            '<!-- <meta name="dtb:uid" content="old"/> -->'
+            '<meta name="dtb:uid" content="good"/>'
+            "</head></ncx>"
+        )
+        self.assertEqual(epub.sync_ncx_uid(ncx, "good"), (ncx, False))
+        with tempfile.TemporaryDirectory() as td:
+            p = Path(td) / "c.epub"
+            opf_u = (
+                '<package xmlns="http://www.idpf.org/2007/opf" version="2.0" unique-identifier="u">'
+                '<metadata xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:identifier id="u">good</dc:identifier></metadata>'
+                '<manifest><item id="ncx" href="toc.ncx" media-type="application/x-dtbncx+xml"/></manifest>'
+                '<spine toc="ncx"/></package>'
+            )
+            build_epub(p, opf_u, {"toc.ncx": ncx})
+            self.assertFalse(epub.ncx_uid_mismatch(p))
+
+        # Sibling OPF/NCX transforms leave commented-out markup untouched.
+        commented_ncx = '<!-- <navPoint id="123"/><pageList/> -->'
+        self.assertEqual(epub.fix_ncx_ids(commented_ncx), (commented_ncx, 0))
+        self.assertEqual(epub.fix_pagelist_class(commented_ncx), (commented_ncx, 0))
+
+        commented_opf = (
+            '<!-- <dc:identifier opf:scheme="ISBN">1</dc:identifier>'
+            '<spine page-map="pm"><itemref idref="dead"/></spine>'
+            '<item id="dead" href="missing.jpg" media-type="image/jpeg"/>'
+            '<reference type="cover" href="missing.jpg"/> -->'
+        )
+        self.assertEqual(epub.fix_opf_scheme(commented_opf), (commented_opf, 0))
+        self.assertEqual(epub.strip_page_map(commented_opf), (commented_opf, 0))
+        self.assertEqual(
+            epub.prune_missing_manifest_items(commented_opf, "", frozenset()),
+            (commented_opf, 0, set()),
+        )
+        self.assertEqual(
+            epub.prune_dead_spine_items(commented_opf, {"dead"}), (commented_opf, 0)
+        )
+        self.assertEqual(
+            epub.prune_invalid_guide_refs(commented_opf, ""), (commented_opf, 0)
+        )
+        self.assertEqual(
+            epub.fix_manifest_item_properties(
+                commented_opf, "", {"missing.jpg": frozenset({"svg"})}
+            ),
+            (commented_opf, 0),
+        )
+        self.assertEqual(
+            epub.strip_stub_manifest(commented_opf, "", frozenset({"missing.jpg"})),
+            (commented_opf, 0, 0, set()),
+        )
+        with tempfile.TemporaryDirectory() as td:
+            p_decl = Path(td) / "decl.epub"
+            opf_decl = (
+                '<package xmlns="http://www.idpf.org/2007/opf" version="2.0">'
+                '<manifest><!-- <item id="i" href="pic.jpg" media-type="image/jpeg"/> -->'
+                '<item id="c1" href="c1.xhtml" media-type="application/xhtml+xml"/></manifest>'
+                '<spine><itemref idref="c1"/></spine>'
+                '<guide><!-- <reference type="cover" href="ghost.jpg"/> --></guide></package>'
+            )
+            build_epub(
+                p_decl,
+                opf_decl,
+                {
+                    "c1.xhtml": '<html><body><img src="pic.jpg" alt=""/></body></html>',
+                    "pic.jpg": b"\xff\xd8\xff",
+                    "ghost.jpg": b"\xff\xd8\xff",
+                },
+            )
+            with zipfile.ZipFile(p_decl) as zf:
+                present = frozenset(zf.namelist())
+                undecl = epub.collect_undeclared_resources(zf, opf_decl, "", present)
+            self.assertEqual(undecl, frozenset({"pic.jpg"}))
+
+    def test_attribute_tag_case_and_uri_edge_cases(self):
+        # Issue #248: walk_attrs in strip_missing_file_hrefs, preserved tag
+        # case in strip_missing_media_refs, whitespace-stripped external scheme
+        # detection in _resolve_href, and exact ".." refusal in _local_archive_path.
+        from bindery import epub
+
+        live_anchor = (
+            '<p><a title=\'see href="missing.xhtml"\' href="live.xhtml">text</a></p>'
+        )
+        self.assertEqual(
+            epub.strip_missing_file_hrefs(live_anchor, "", frozenset({"live.xhtml"})),
+            (live_anchor, 0),
+        )
+        dead_anchor = (
+            '<p><a title=\'see href="missing.xhtml"\' href="dead.xhtml">text</a></p>'
+        )
+        self.assertEqual(
+            epub.strip_missing_file_hrefs(dead_anchor, "", frozenset({"live.xhtml"})),
+            ("<p><a title='see href=\"missing.xhtml\"'>text</a></p>", 1),
+        )
+
+        upper_media = '<p><VIDEO src="missing.mp4">fallback</VIDEO></p>'
+        self.assertEqual(
+            epub.strip_missing_media_refs(upper_media, "", frozenset()),
+            ("<p><VIDEO>fallback</VIDEO></p>", 1),
+        )
+        prefixed_img = '<svg><image ns0:href="missing.png"/></svg>'
+        self.assertEqual(
+            epub.strip_missing_media_refs(prefixed_img, "", frozenset()),
+            ("<svg><image/></svg>", 1),
+        )
+
+        self.assertIsNone(epub._resolve_href("OEBPS", " https://example.com/a.jpg"))
+        self.assertIsNone(epub._local_archive_path("OEBPS", "../.."))

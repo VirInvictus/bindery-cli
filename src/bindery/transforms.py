@@ -819,7 +819,8 @@ _TITLE_OPEN_RE = re.compile(
 )
 _EMPTY_TITLE_CLOSE_RE = re.compile(r"\s*</title\s*>", re.IGNORECASE)
 _SVG_ELEMENT_RE = re.compile(
-    r"<svg(?=[\s/>])[^>]*>.*?</svg\s*>", re.IGNORECASE | re.DOTALL
+    r"""<svg(?=[\s>])(?:"[^"]*"|'[^']*'|[^>])*+(?<!/)>.*?</svg\s*>""",
+    re.IGNORECASE | re.DOTALL,
 )
 
 
@@ -880,7 +881,7 @@ def fix_missing_title(
             last = closing.end()
     if pieces:
         return "".join(pieces) + s[last:], len(pieces) // 2
-    if not head or _TITLE_OPEN_RE.search(markup):
+    if not head or _TITLE_OPEN_RE.search(markup, start, stop):
         return s, 0
     return s[: head.end()] + "\n" + title_markup() + s[head.end() :], 1
 
@@ -1035,7 +1036,34 @@ def fix_id_colons(s: str) -> tuple[str, int]:
     count = 0
     edits: list[tuple[int, int, str]] = []
     id_renames: dict[str, str] = {}
+    taken: set[str] = set()
+    invalid_ids: list[str] = []
     markup = _mask_protected(s)
+
+    for tag_m in _START_TAG_OR_PI_RE.finditer(markup):
+        tag = s[tag_m.start() : tag_m.end()]
+        walk_from = 2 if tag.startswith("<?") else 1
+        for name, q, val, _a, _b, _vs, _ve in walk_attrs(tag, walk_from):
+            if not q:
+                continue
+            local = name.rpartition(":")[2].lower()
+            if local == "id" and ":" not in name:
+                if _is_invalid_ncname(val):
+                    invalid_ids.append(val)
+                else:
+                    taken.add(val)
+
+    for val in invalid_ids:
+        if val in id_renames:
+            continue
+        base_name = _ncname_rename(val)
+        cand = base_name
+        suffix = 2
+        while cand in taken:
+            cand = f"{base_name}_{suffix}"
+            suffix += 1
+        taken.add(cand)
+        id_renames[val] = cand
 
     for tag_m in _START_TAG_OR_PI_RE.finditer(markup):
         tag = s[tag_m.start() : tag_m.end()]
@@ -1046,17 +1074,10 @@ def fix_id_colons(s: str) -> tuple[str, int]:
                 continue
             local = name.rpartition(":")[2].lower()
             if local == "id" and ":" not in name:
-                if not _is_invalid_ncname(val):
+                if val not in id_renames:
                     continue
                 count += 1
-                id_renames[val] = _ncname_rename(val)
-                edits.append(
-                    (
-                        base + vs,
-                        base + ve,
-                        _ncname_rename(val),
-                    )
-                )
+                edits.append((base + vs, base + ve, id_renames[val]))
             elif local == "href":
                 hash_at = val.find("#")
                 if hash_at < 0:
@@ -1073,9 +1094,12 @@ def fix_id_colons(s: str) -> tuple[str, int]:
                 ):
                     continue
                 count += 1
-                edits.append(
-                    (base + vs, base + ve, prefix + "#" + _ncname_rename(frag))
+                new_frag = (
+                    id_renames.get(frag, _ncname_rename(frag))
+                    if not prefix
+                    else _ncname_rename(frag)
                 )
+                edits.append((base + vs, base + ve, prefix + "#" + new_frag))
 
     if not edits:
         return s, 0
@@ -2045,8 +2069,11 @@ def strip_broken_tags(text: str) -> tuple[str, int]:
         nonlocal count
         if literal or "<" in prose:
             return prose
-        prose, stripped = _BROKEN_TAGS_RE.subn("", prose)
-        count += stripped
+        while True:
+            prose, stripped = _BROKEN_TAGS_RE.subn("", prose)
+            if not stripped:
+                break
+            count += stripped
         return prose
 
     for tag, next_end, _ in _iter_content_markup(text):

@@ -99,7 +99,7 @@ jobs:
       - name: Extract the release body from the tag message
         run: git tag -l --format='%(contents)' "${GITHUB_REF_NAME}" > release-body.md
 
-      # SHA-pinned to action-gh-release v3.0.5 (88b7839): it carries contents:
+      # SHA-pinned to action-gh-release v3.0.6 (76df9a0): it carries contents:
       # write, so the third-party action runs pinned, not floating.
       - name: Attach BinderyRepair zip to the release
         uses: softprops/action-gh-release@76df9a0d4636bcedaa4271df5a97749b18adabf5
