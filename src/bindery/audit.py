@@ -87,7 +87,6 @@ import zipfile
 from collections import Counter
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
-from functools import partial
 from pathlib import Path
 from urllib.parse import unquote as _pct_decode
 from xml.etree import ElementTree as ET
@@ -184,6 +183,7 @@ class Book:
         "nav",
         "nav_html",
         "ncx",
+        "ncx_path",
         "obfuscated",
         "obfuscated_declared",
         "opf",
@@ -213,6 +213,7 @@ class Book:
         obfuscated_declared=None,
         opf=None,
         ncx=None,
+        ncx_path=None,
         nav_html="",
         extra_docs=None,
         opf_path="",
@@ -266,6 +267,7 @@ class Book:
         self.opf = opf
         self.opf_path = opf_path  # archive-relative package path for manifest hrefs
         self.ncx = ncx
+        self.ncx_path = ncx_path
         self.nav_html = nav_html
         # Non-spine content documents (v0.50.0): archive html the spine never
         # reaches. Fan-bundle junk (ad pages, pasted reviews) is package
@@ -501,6 +503,13 @@ def load_book(path: Path) -> Book:
                 raw[name] = blob
             return blob
 
+        def _readable_obfuscated() -> list[str]:
+            return [
+                n
+                for n in sorted(encrypted_names & obfuscated_declared)
+                if n in nameset and n not in corrupt and n not in encrypted
+            ]
+
         # guard on the nameset: _read records a failed probe as corrupt, and
         # most books simply have no encryption.xml at all
         enc_blob = (
@@ -509,25 +518,27 @@ def load_book(path: Path) -> Book:
             else None
         )
         if enc_blob:
-            try:
-                for ed in (_safe_xml_parse(enc_blob) or _ET_EMPTY).iter():
-                    if ed.tag.split("}")[-1] != "EncryptedData":
-                        continue
-                    algo = ""
-                    uri = ""
-                    for child in ed.iter():
-                        local = child.tag.split("}")[-1]
-                        if local == "EncryptionMethod":
-                            algo = child.get("Algorithm") or ""
-                        elif local == "CipherReference" and child.get("URI"):
-                            uri = child.get("URI")
-                    if not uri:
-                        continue
-                    encrypted_names.add(uri)
-                    if algo in OBFUSCATION_ALGOS:
-                        obfuscated_declared.add(uri)
-            except ET.ParseError:
-                pass
+            for ed in (_safe_xml_parse(enc_blob) or _ET_EMPTY).iter():
+                if ed.tag.split("}")[-1] != "EncryptedData":
+                    continue
+                algo = ""
+                uri = ""
+                for child in ed.iter():
+                    local = child.tag.split("}")[-1]
+                    if local == "EncryptionMethod":
+                        algo = child.get("Algorithm") or ""
+                    elif local == "CipherReference" and child.get("URI"):
+                        uri = child.get("URI")
+                if not uri:
+                    continue
+                # Issue #246: normalize percent-encoded or ./-prefixed URIs to
+                # match ZIP member names unless the raw URI is itself stored.
+                if uri not in nameset:
+                    decoded_uri = _pct_decode(uri.strip()).replace("\\", "/")
+                    uri = os.path.normpath(decoded_uri).replace("\\", "/").lstrip("/")
+                encrypted_names.add(uri)
+                if algo in OBFUSCATION_ALGOS:
+                    obfuscated_declared.add(uri)
 
         container_blob = _read("META-INF/container.xml")
         if container_blob is None:
@@ -536,11 +547,7 @@ def load_book(path: Path) -> Book:
             # verdict names the entry and the body-text analyzers stay
             # silent — instead of parsing None into a TypeError that reads
             # as a generic scan error.
-            obfuscated = [
-                n
-                for n in sorted(encrypted_names & obfuscated_declared)
-                if n not in corrupt and n not in encrypted
-            ]
+            obfuscated = _readable_obfuscated()
             return Book(
                 [],
                 None,
@@ -564,11 +571,7 @@ def load_book(path: Path) -> Book:
             # declarations: untrusted-XML policy, v0.43.0) or is otherwise
             # unparseable gets the same shell-book outcome as an absent
             # one -- the archive is the book's whole story.
-            obfuscated = [
-                n
-                for n in sorted(encrypted_names & obfuscated_declared)
-                if n not in corrupt and n not in encrypted
-            ]
+            obfuscated = _readable_obfuscated()
             return Book(
                 [],
                 None,
@@ -593,11 +596,7 @@ def load_book(path: Path) -> Book:
         opf = _safe_xml_parse(_read(opf_path))
         if opf is None:
             # same shell-book outcome for a refused/unparseable OPF
-            obfuscated = [
-                n
-                for n in sorted(encrypted_names & obfuscated_declared)
-                if n not in corrupt and n not in encrypted
-            ]
+            obfuscated = _readable_obfuscated()
             return Book(
                 [],
                 None,
@@ -728,11 +727,7 @@ def load_book(path: Path) -> Book:
         # declared entries land in `encrypted` via _read and are split by
         # algorithm at verdict time.) Computed after the full pass, when
         # corrupt/encrypted are final.
-        obfuscated = [
-            n
-            for n in sorted(encrypted_names & obfuscated_declared)
-            if n not in corrupt and n not in encrypted
-        ]
+        obfuscated = _readable_obfuscated()
 
         # ToC reference accounting: every nav/NCX anchor target checked against
         # the archive (manifest items are the spine's own source and already
@@ -800,6 +795,7 @@ def load_book(path: Path) -> Book:
         opf=opf,
         opf_path=opf_path,
         ncx=ncx_text,
+        ncx_path=ncx_path,
         nav_html=nav_html or "",
         extra_docs=extra_docs,
         image_dims=image_dims,
@@ -2027,17 +2023,31 @@ def analyze_tocdrift(book: Book) -> dict:
     nav_pairs = _toc_labels_from_nav(nav_html)
     out["ncx_points"] = len(ncx_pairs)
     out["nav_entries"] = len(nav_pairs)
-    # keyed on the full link target, fragment included: the two formats
-    # agree chapter by chapter, and a navPoint whose NCX target carries
-    # #two while the nav link points at the bare file IS drift. (A
-    # same-target different-label pair is drift in wording only, and is
-    # reported as a label mismatch.)
+
+    # keyed on the normalized full link target, fragment included (issue #246):
+    # NCX and nav may live in different directories (e.g. OEBPS/toc.ncx vs
+    # OEBPS/Text/nav.xhtml), so each side resolves against its own parent
+    # directory with percent-decoded path segments while keeping #fragment.
+    def _norm_toc_target(target: str, base_dir: str) -> str:
+        raw = html.unescape(target.strip())
+        if not raw or raw.startswith("#") or re.match(r"^[a-zA-Z][\w+.-]*:|//", raw):
+            return raw
+        path_part, sep, frag = raw.partition("#")
+        decoded = _pct_decode(path_part).replace("\\", "/")
+        joined = f"{base_dir}/{decoded}" if base_dir else decoded
+        normed = os.path.normpath(joined).replace("\\", "/").lstrip("/")
+        if normed == ".":
+            normed = ""
+        return f"{normed}#{frag}" if sep else normed
+
+    ncx_dir = os.path.dirname(book.ncx_path) if book.ncx_path else ""
+    nav_dir = os.path.dirname(book.nav) if book.nav else ""
     ncx_by_target: dict[str, str] = {}
     for label, target in ncx_pairs:
-        ncx_by_target.setdefault(target, label)
+        ncx_by_target.setdefault(_norm_toc_target(target, ncx_dir), label)
     nav_by_target: dict[str, str] = {}
     for label, target in nav_pairs:
-        nav_by_target.setdefault(target, label)
+        nav_by_target.setdefault(_norm_toc_target(target, nav_dir), label)
     for target, label in ncx_by_target.items():
         if target not in nav_by_target:
             out["missing_in_nav"].append((label, target))
@@ -3021,6 +3031,26 @@ def _obfuscated_sections(hits) -> int:
                 f"    obfuscated font(s): {r['obfuscated_n']} "
                 f"(first: {r['obfuscated_first']}): readable; benign"
             )
+            if r.get("dup_entries"):
+                print(
+                    f"    duplicate entries: {r['dup_entries']} "
+                    "(zip resolves last-wins; which copy wins is undefined)"
+                )
+        print()
+    return 0
+
+
+def _dup_entry_sections(hits) -> int:
+    """Print standalone duplicate-archive-entry advisories; never a failure."""
+    if hits:
+        print(
+            f"{YELLOW}{BOLD}DUPLICATE ARCHIVE ENTRIES ({len(hits)};"
+            f" reported, not flagged){RESET}"
+        )
+        for book_id, title, tag, lines in sorted(hits):
+            print(f"  {YELLOW}#{book_id}{RESET} [{tag}] {title}")
+            for ln in lines:
+                print(f"    {ln}")
         print()
     return 0
 
@@ -3117,6 +3147,7 @@ def run_library(
     analyzer_hits: dict[str, list[_AuditHit]] = {key: [] for key, _ in analyzers}
     corrupt_hits: list[tuple] = []
     obfuscated_hits: list[tuple] = []
+    dup_hits: list[tuple] = []
     spine_hits: list[tuple] = []
     spine_advisory: list[tuple] = []
     errors: list[tuple] = []
@@ -3148,14 +3179,16 @@ def run_library(
         # DRM-encrypted or broken-obfuscated-font book has n == 0 and must
         # still print, fail the run, and take the tag (issue #51). The
         # obfuscated advisory below and the JSON record stay unchanged.
-        c_problem, _c_status, c_lines = _corrupt_verdict(corrupt_r)
+        c_problem, c_status, c_lines = _corrupt_verdict(corrupt_r)
         if c_problem:
             corrupt_hits.append((book_id, title, tag, c_lines))
-        if corrupt_r["obfuscated_n"]:
+        elif corrupt_r["obfuscated_n"]:
             obfuscated_hits.append((book_id, title, tag, corrupt_r))
-        # the archive verdict is always recorded: OBFUSCATED (benign) and OK
-        # both come back from the verdict with problem False
-        _record_verdict(record, "archive", _corrupt_verdict(corrupt_r))
+        elif c_status == "ADVISORY":
+            dup_hits.append((book_id, title, tag, c_lines))
+        # the archive verdict is always recorded: OBFUSCATED/ADVISORY (benign)
+        # and OK come back from the verdict with problem False
+        _record_verdict(record, "archive", (c_problem, c_status, c_lines))
         if spine_r["class"] == "fragment":
             spine_hits.append((book_id, title, tag, spine_r))
             _record_verdict(record, "spine", _spine_verdict(spine_r))
@@ -3210,6 +3243,7 @@ def run_library(
     # a corrupt book exit 0 with "emptytext CLEAN".
     rc |= _corrupt_sections(corrupt_hits)
     rc |= _obfuscated_sections(obfuscated_hits)
+    rc |= _dup_entry_sections(dup_hits)
     rc |= _spine_sections(spine_hits, spine_advisory)
 
     if errors:
@@ -3487,17 +3521,6 @@ ALL: tuple[str, ...] = tuple(_ANALYZERS)
 
 def _selected_analyzers(selected: list[str]) -> list[tuple[str, AnalyzerSpec]]:
     return [(key, analyzer) for key, analyzer in _ANALYZERS.items() if key in selected]
-
-
-def _dir_dispatch(
-    min_chars: int, thin_chars: int, max_doc_chars: int
-) -> dict[str, Callable[[Book], _Verdict]]:
-    """Return the single-book verdict functions with default language expectations."""
-    options = _AuditOptions(min_chars, thin_chars, max_doc_chars)
-    return {
-        key: partial(analyzer.verdict, options=options)
-        for key, analyzer in _ANALYZERS.items()
-    }
 
 
 def _book_verdicts(

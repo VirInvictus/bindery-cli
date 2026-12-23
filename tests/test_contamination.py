@@ -377,7 +377,7 @@ class ContractTests(unittest.TestCase):
         # the pin: a key added to ALL without a wired analyzer is a loud
         # KeyError in directory/single mode, never a silent ocr misroute
         # (the v0.44.0 cover/tocdrift bug this map replaces)
-        self.assertEqual(set(audit._dir_dispatch(1, 2, 3)), set(audit.ALL))
+        self.assertEqual(set(audit._ANALYZERS), set(audit.ALL))
 
     def test_directory_mode_routes_cover_to_cover(self):
         # regression pin for the misroute: a book with no cover wiring must

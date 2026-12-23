@@ -8,7 +8,7 @@ resolution-markers = [
 
 [[package]]
 name = "bindery-cli"
-version = "1.25.5"
+version = "1.25.6"
 source = { editable = "." }
 dependencies = [
     { name = "cquarry", marker = "python_full_version >= '3.14'" },
@@ -26,7 +26,7 @@ requires-dist = [
     { name = "cquarry", marker = "python_full_version >= '3.14'", specifier = ">=2.18.0" },
     { name = "html5lib", marker = "extra == 'reserialize'", specifier = ">=1.1" },
     { name = "tqdm" },
-    { name = "vir-tui", marker = "python_full_version >= '3.14'", specifier = ">=2.6.0" },
+    { name = "vir-tui", marker = "python_full_version >= '3.14'", specifier = ">=2.8.0" },
 ]
 provides-extras = ["reserialize"]
 
@@ -84,11 +84,11 @@ wheels = [
 
 [[package]]
 name = "vir-tui"
-version = "2.6.0"
+version = "2.8.0"
 source = { registry = "https://pypi.org/simple" }
-sdist = { url = "https://files.pythonhosted.org/packages/a1/53/4ffb0478768dd980d8f6748148950a96549416f0b7c6392cfe09018716b9/vir_tui-2.6.0.tar.gz", hash = "sha256:6fd616fcd98f188ef8c532c0f5bd407136cb537f32d65e3b90848b76c3dd445a", size = 81315, upload-time = "2026-12-01T13:32:27.467Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/c5/f5/f64e503473a27140e5f62032171919c37d44e6303223440ecb1a988b7277/vir_tui-2.8.0.tar.gz", hash = "sha256:9e8d304ef3bedc620dda316bed450588fda7f50c2124651c9e0aee2e6ca648a4", size = 97718, upload-time = "2026-12-22T23:30:21.837Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/cd/67/480f211e48f5f0a771c5f94cbe4902ff0d327e504b936f8e6330c258d2b2/vir_tui-2.6.0-py3-none-any.whl", hash = "sha256:3adabfb2028bd6cf341dd7c693b731fab482276a14a951d607f5723cb125c36d", size = 40921, upload-time = "2026-12-01T13:32:26.407Z" },
+    { url = "https://files.pythonhosted.org/packages/6a/15/756cdcbde4c215c660ae732ea66870294222b64c4fa36e75fe9033e98672/vir_tui-2.8.0-py3-none-any.whl", hash = "sha256:df4df66c1750cddf9b14b64e2bf2693fcf503f1bf46bbb1caf6f0a902b84e119", size = 45923, upload-time = "2026-12-22T23:30:20.502Z" },
 ]
 
 [[package]]

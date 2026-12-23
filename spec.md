@@ -1310,9 +1310,13 @@ library audit exactly as a CRC-damaged one does.
 The archive verdict distinguishes font obfuscation from DRM: entries
 `encryption.xml` declares under a font-obfuscation algorithm (the IDPF `2008/embedding`
 URI and both Adobe forms, including the `ns.adobe.com` URI real-world files carry) that
-read fine are the OBFUSCATED advisory (publisher embedding, benign, never a failure); an
-unreadable obfuscation entry is CORRUPT (a broken font, not a business model), and only
-non-obfuscation algorithms give the ENCRYPTED verdict with its DRM skip advice.
+exist in the archive and read fine are the OBFUSCATED advisory (publisher embedding,
+benign, never a failure); `CipherReference` URIs are percent-decoded and path-normalized
+to match archive member names, and absent declarations are excluded from OBFUSCATED
+(issue #246). An unreadable obfuscation entry is CORRUPT (a broken font, not a business
+model), and only non-obfuscation algorithms give the ENCRYPTED verdict with its DRM skip
+advice. Duplicate archive entry names without CRC damage surface as a non-flagging
+ADVISORY naming the duplicate count (issue #246).
 
 Untrusted metadata XML (OPF, NCX, container) is parsed through a DOCTYPE-and-ENTITY
 refusing parser: a declaration is refused before the stdlib parser sees it, in ASCII
@@ -1328,7 +1332,9 @@ spine-resolution basis), not the archive root: a subdirectory-OPF package reads 
 cover correctly, and a root-level image cannot satisfy a nested package's cover
 reference. `tocdrift` diffs the two tables of contents
 an EPUB 3 book may carry. It compares all NCX navMap levels with the EPUB 3 nav
-marked as the table of contents and reports missing targets and differing labels.
+marked as the table of contents, resolving each side's link targets against its
+own document directory (percent-decoding path segments while keeping fragments)
+before reporting missing targets and differing labels (issue #246).
 The comparison can read navigation documents with a DOCTYPE by removing the
 declaration before parsing. Both checks produce advisories and leave the exit code alone.
 

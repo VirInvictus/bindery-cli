@@ -103,17 +103,22 @@ def _archive_owns_body(r: dict) -> bool:
 
 
 def _corrupt_verdict(r: dict) -> tuple[bool, str, list[str]]:
+    dup_line = (
+        f"duplicate entries: {r['dup_entries']} (zip resolves last-wins; "
+        "which copy wins is undefined)"
+        if r.get("dup_entries")
+        else None
+    )
     if r.get("encrypted_n") and not r.get("encrypted_drm_n"):
         # every unreadable declared entry is font-obfuscation: a broken
         # font, not a business model. Damage; the re-source advice is right.
-        return (
-            True,
-            "CORRUPT",
-            [
-                f"unreadable obfuscated font(s): {r['encrypted_n']} "
-                f"(first: {r['encrypted_first']}): broken, not DRM; re-source"
-            ],
-        )
+        lines = [
+            f"unreadable obfuscated font(s): {r['encrypted_n']} "
+            f"(first: {r['encrypted_first']}): broken, not DRM; re-source"
+        ]
+        if dup_line:
+            lines.append(dup_line)
+        return (True, "CORRUPT", lines)
     if r.get("encrypted_n"):
         lines = []
         if r.get("n"):
@@ -124,6 +129,8 @@ def _corrupt_verdict(r: dict) -> tuple[bool, str, list[str]]:
             f"encrypted:{r['encrypted_drm_n']} (first: {r['encrypted_first']})"
             ": DRM-protected; not repairable, skip"
         )
+        if dup_line:
+            lines.append(dup_line)
         return (
             True,
             "ENCRYPTED" if not r.get("n") else "CORRUPT",
@@ -131,26 +138,20 @@ def _corrupt_verdict(r: dict) -> tuple[bool, str, list[str]]:
         )
     if r.get("n"):
         lines = [f"corrupt:{r['n']} (first: {r['first']}): damaged archive; re-source"]
-        if r.get("dup_entries"):
-            lines.append(
-                f"duplicate entries: {r['dup_entries']} (zip resolves last-wins; "
-                "which copy wins is undefined)"
-            )
-        return (
-            True,
-            "CORRUPT",
-            lines,
-        )
+        if dup_line:
+            lines.append(dup_line)
+        return (True, "CORRUPT", lines)
     if r.get("obfuscated_n"):
-        return (
-            False,
-            "OBFUSCATED",
-            [
-                f"obfuscated font(s): {r['obfuscated_n']} "
-                f"(first: {r['obfuscated_first']}): publisher embedding, "
-                "readable; benign"
-            ],
-        )
+        lines = [
+            f"obfuscated font(s): {r['obfuscated_n']} "
+            f"(first: {r['obfuscated_first']}): publisher embedding, "
+            "readable; benign"
+        ]
+        if dup_line:
+            lines.append(dup_line)
+        return (False, "OBFUSCATED", lines)
+    if dup_line:
+        return (False, "ADVISORY", [dup_line])
     return (False, "OK", [])
 
 

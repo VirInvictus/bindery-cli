@@ -184,9 +184,10 @@ The rules that bite. Each states the rule and the one reason behind it.
   `cquarry.write.WritableCalibreDB`, and it is lock-class (refused with exit 1 while
   Calibre runs). The scan loop reuses `tag` as its per-book display column, so the
   argument is captured as `audit_tag` at function entry. Do not collapse them.
-- `run_directory` and `run_single` dispatch analyzers through `_dir_dispatch`, one
-  entry per analyzer in `ALL` (twelve as of the a11y analyzer, issue #70 item 5).
-  `tests/test_contamination.py` pins the key set.
+- `run_directory` and `run_single` dispatch analyzers through `_ANALYZERS`,
+  `_selected_analyzers`, and `_book_verdicts`, one entry per analyzer in `ALL`
+  (twelve as of the a11y analyzer, issue #70 item 5). `tests/test_contamination.py`
+  pins the key set.
 - Advisory analyzers (`completeness`, `cover`, `tocdrift`, `contamination`, `shell`,
   `a11y`) never flag a book and never move the exit code.
 - Untrusted metadata XML goes through `_safe_xml_parse`: DOCTYPE and ENTITY
