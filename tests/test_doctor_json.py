@@ -170,6 +170,15 @@ class TestDoctorJson(unittest.TestCase):
         self.assertFalse(report["capabilities"]["repair"]["ready"])
         self.jar.assert_called_once()
 
+    def test_text_jar_discovered_but_java_missing_is_not_ready(self):
+        self.which.side_effect = lambda name: None if name == "java" else f"/bin/{name}"
+        report = self.run_json()
+        self.assertFalse(report["capabilities"]["fast_sweep"]["ready"])
+        with redirect_stdout(io.StringIO()) as out:
+            cli._print_doctor(report)
+        self.assertNotIn("batch verbs ready", out.getvalue())
+        self.assertIn("batch prerequisites incomplete", out.getvalue())
+
     def test_java_eight_cannot_run_the_warm_source_launcher(self):
         self.version.side_effect = lambda cmd: (
             'java version "1.8.0_392"' if cmd[0] == "java" else "epubcheck version"
@@ -230,3 +239,28 @@ class TestDoctorJson(unittest.TestCase):
         help_data = json.loads(out.getvalue())
         doctor = next(c for c in help_data["subcommands"] if c["name"] == "doctor")
         self.assertTrue(any("--json" in flag["flags"] for flag in doctor["flags"]))
+
+
+class TestDoctorVersionProbe(unittest.TestCase):
+    def test_java_version_probe_skips_environment_preamble(self):
+        result = cli.subprocess.CompletedProcess(
+            ["java", "-version"],
+            0,
+            "",
+            "Picked up JAVA_TOOL_OPTIONS: -Dexample=redacted\n"
+            'openjdk version "21.0.1"\nRuntime environment\n',
+        )
+        with mock.patch("bindery.cli.subprocess.run", return_value=result):
+            self.assertEqual(
+                cli._probe_version(["java", "-version"]), 'openjdk version "21.0.1"'
+            )
+
+    def test_failed_java_version_probe_does_not_report_env_preamble(self):
+        result = cli.subprocess.CompletedProcess(
+            ["java", "-version"],
+            0,
+            "",
+            "Picked up JAVA_TOOL_OPTIONS: -Dexample=redacted\n",
+        )
+        with mock.patch("bindery.cli.subprocess.run", return_value=result):
+            self.assertIsNone(cli._probe_version(["java", "-version"]))

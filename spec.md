@@ -1609,7 +1609,8 @@ network or write operations. The object has:
   A validator or Java entry distinguishes a found executable from an available
   successful version probe; a failed probe has a null version and a
   diagnostic. Java also reports major and source_launcher (whether the version
-  establishes Java 11+); both are null when the major is unknown. A JAR entry
+  establishes Java 11+); both are null when the major is unknown. JVM preamble
+  lines are not versions and are never exposed in the diagnostic. A JAR entry
   distinguishes checked/discovered from unchecked
   (available: null), and contains the discovered path and any problem.
   An explicitly configured EPUBCHECK_JAR is checked even without a launcher.
@@ -1625,7 +1626,8 @@ network or write operations. The object has:
   the JAR, checking catalogue contents or granting write permissions.
   Loose repair needs the selected working executable; warm EPUBCheck and
   fast_sweep require the Java 11+ source launcher and a discovered JAR; observe follows the selected
-  oracle (Java/JAR for epubcheck, supported binary for epubveri).
+  oracle (Java/JAR for epubcheck, supported binary for epubveri). Stack module
+  checks establish discoverability, not successful import or runtime compatibility.
   Catalogue-dependent readiness refers to the discovered library; explicit
   paths may supply a catalogue that is not discovered in the current directory.
   An empty problems array does not imply optional capabilities are ready.

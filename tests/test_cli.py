@@ -1780,7 +1780,14 @@ class TestDoctor(unittest.TestCase):
             mock.patch.dict(os.environ, {"EPUBVERI_BIN": ""}),
             mock.patch("bindery.cli.epubcheck_available", return_value=True),
             mock.patch("bindery.cli.shutil.which", return_value="/usr/bin/java"),
-            mock.patch("bindery.cli._probe_version", return_value="epubcheck v5.2.1"),
+            mock.patch(
+                "bindery.cli._probe_version",
+                side_effect=lambda cmd: (
+                    'openjdk version "21.0.1"'
+                    if cmd[0] == "java"
+                    else "epubcheck v5.2.1"
+                ),
+            ),
             mock.patch(
                 "bindery.fastsweep.find_jar",
                 return_value=Path("/opt/epubcheck/epubcheck.jar"),

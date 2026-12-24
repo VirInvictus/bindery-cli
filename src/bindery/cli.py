@@ -1555,21 +1555,41 @@ def _repair_sweep(argv: list[str], *, phase1: bool = False) -> tuple[dict, int]:
     return captured.get("payload") or {}, rc
 
 
+_JAVA_VERSION_RE = re.compile(r'(?:openjdk|java) version "(\d+)(?:\.(\d+))?')
+
+
 def _probe_version(cmd: list[str]) -> str | None:
-    """First output line of a --version probe, or None on any failure."""
+    """Return the version line, never a JVM environment preamble."""
     try:
         r = subprocess.run(
             cmd,
             capture_output=True,
-            text=True,
+            encoding="utf-8",
+            errors="replace",
             timeout=15,
         )
     except (OSError, subprocess.TimeoutExpired, UnicodeError):
         return None
     if r.returncode:
         return None
-    line = (r.stdout or r.stderr).strip().splitlines()
-    return line[0].strip() if line else None
+    lines = [
+        line.strip()
+        for stream in (r.stdout, r.stderr)
+        for line in stream.splitlines()
+        if line.strip()
+    ]
+    if cmd[0] == "java":
+        # JAVA_TOOL_OPTIONS, JDK_JAVA_OPTIONS and _JAVA_OPTIONS can precede
+        # the actual version on stderr, and may contain sensitive arguments.
+        return next((line for line in lines if _JAVA_VERSION_RE.match(line)), None)
+    return next(
+        (
+            line
+            for line in lines
+            if not line.startswith(("Picked up ", "NOTE: Picked up "))
+        ),
+        None,
+    )
 
 
 def run_config(args) -> int:
@@ -1711,7 +1731,7 @@ def _collect_doctor() -> dict:
     # An unrecognized version line is not evidence of this prerequisite.
     java_major = None
     if java_version:
-        match = re.match(r'(?:openjdk|java) version "(\d+)(?:\.(\d+))?', java_version)
+        match = _JAVA_VERSION_RE.match(java_version)
         if match:
             java_major = int(match[2] if match[1] == "1" and match[2] else match[1])
 
@@ -1812,7 +1832,9 @@ def _print_doctor(diagnosis: dict) -> None:
     jar = tools["epubcheck_jar"]
     if jar["checked"]:
         if jar["available"]:
-            print(f"epubcheck jar: {jar['path']} (batch verbs ready)")
+            ready = diagnosis["capabilities"]["fast_sweep"]["ready"]
+            status = "batch verbs ready" if ready else "batch prerequisites incomplete"
+            print(f"epubcheck jar: {jar['path']} ({status})")
         else:
             print(f"epubcheck jar: not discoverable ({jar['problem']})")
 

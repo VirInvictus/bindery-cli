@@ -86,7 +86,8 @@ bindery library ./synthetic-epubs --sweep --limit 5 --json library-preview.json
   An **equal** candidate showed no gate improvement and is not written.
   `reject` means the gate refused the candidate (exit 1); do not apply it.
   A null before/after measurement is unknown, not proof of a clean result.
-- The directory scan is limited to five candidates and is dry-run without
+- The repair preview is limited to five candidates; the initial sweep may
+  validate the entire directory. It is dry-run without
   `--apply`. Its exit 2 reports trouble, including partial or rejected books
   and measured equal/no-change residual findings. Exit 1 indicates an invocation
   problem. Scope and inspect the per-book records before any further action.
