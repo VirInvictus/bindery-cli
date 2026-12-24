@@ -1,5 +1,25 @@
 # bindery-cli Patch Notes
 
+## v1.26.0 (2026-12-24): Structured doctor diagnostics and automation quickstart
+
+`bindery doctor --json` emits a single versioned diagnostic object while
+retaining the default text renderer and exit-zero diagnostic contract.
+Both renderers share one discovery snapshot: tool and validator availability,
+Java/JAR readiness, optional html5lib, Python stack tier, library discovery,
+and per-capability prerequisites. Unknown measurements remain null.
+Explicit EPUBCHECK_JAR works for discovery without a launcher.
+
+The automation quickstart documents read-only previews, structured reports,
+exit contracts, and consent before lossy flags, validation bypass or writes.
+Version probes ignore JVM option preambles rather than misreading them as
+version strings or exposing their contents; the text renderer does not
+claim the batch tools are ready when the JVM prerequisite is unmet.
+
+Thanks to @bhumika-231206 (Bhumika Gupta) for the implementation, documentation
+and regression tests (PR #279, issue #277).
+
+Suite: 1531 tests.
+
 ## v1.25.7 (2026-12-24): Fix atomic replacement of long filenames
 
 `atomic_replace` now uses a short, hashed temporary filename beside the
