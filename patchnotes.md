@@ -1,5 +1,19 @@
 # bindery-cli Patch Notes
 
+## v1.25.7 (2026-12-24): Fix atomic replacement of long filenames
+
+`atomic_replace` now uses a short, hashed temporary filename beside the
+book when appending `.bindery.tmp` would exceed the 255-byte filename
+limit. Repairs to valid long filenames no longer fail with `Errno 36`;
+short names retain the existing temporary name. Same-directory atomic
+replacement, mode preservation, fsync and failure cleanup are unchanged
+(issue #266). Regression tests cover both path selection and actual
+on-disk replacement.
+
+Thanks to @nobody-fullstack for the fix and regression tests (PR #268).
+
+Suite: 1515 tests.
+
 ## v1.25.6 (2026-12-22): Fix audit URI, tocdrift, and duplicate-entry reporting; bump vir-tui floor
 
 Audit correctness fixes, internal dead-code cleanup, and a `vir-tui` floor
