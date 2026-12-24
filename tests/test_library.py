@@ -70,6 +70,55 @@ class TestAtomicReplace(unittest.TestCase):
         atomic_replace(self.target, self.new)
         self.assertEqual(stat.S_IMODE(self.target.stat().st_mode), 0o640)
 
+    def test_long_name_temp_stays_within_name_max(self):
+        # issue #266: a 244-byte book name plus the 12-byte ".bindery.tmp"
+        # suffix is 256 bytes, over NAME_MAX (255), so the copy fails with
+        # Errno 36 and a repair can never land. The temp path must stay in
+        # the target's directory and fit a 255-byte filename.
+        long_name = "a" * 239 + ".epub"
+        self.assertEqual(len(long_name), 244)
+        target = self.d / long_name
+        seen = []
+
+        with (
+            mock.patch(
+                "bindery.library.shutil.copyfile",
+                side_effect=lambda src, dst: seen.append(Path(dst)),
+            ),
+            mock.patch("bindery.library.os.chmod"),
+            mock.patch("bindery.library.open", mock.mock_open(), create=True),
+            mock.patch("bindery.library.os.fsync"),
+            mock.patch("bindery.library.os.replace"),
+            mock.patch(
+                "bindery.library.os.open",
+                side_effect=OSError(95, "Operation not supported"),
+            ),
+        ):
+            atomic_replace(target, self.new)
+        self.assertEqual(len(seen), 1)
+        tmp = seen[0]
+        self.assertEqual(tmp.parent, target.parent)
+        self.assertNotEqual(tmp.name, target.name)
+        self.assertLessEqual(len(os.fsencode(tmp.name)), 255)
+
+    @unittest.skipIf(
+        os.name == "nt", "long file names need long-path support on Windows"
+    )
+    def test_long_name_replaces_on_disk(self):
+        # End-to-end form of the issue #266 case on a filesystem that
+        # enforces the 255-byte NAME_MAX.
+        long_name = "a" * 239 + ".epub"
+        target = self.d / long_name
+        target.write_bytes(b"OLD CONTENT")
+        os.chmod(target, 0o640)
+        atomic_replace(target, self.new)
+        self.assertEqual(target.read_bytes(), b"NEW REPAIRED CONTENT")
+        self.assertEqual(stat.S_IMODE(target.stat().st_mode), 0o640)
+        self.assertEqual(
+            sorted(p.name for p in self.d.iterdir()),
+            sorted([long_name, "book.epub", "new.epub"]),
+        )
+
     def test_backup_inplace(self):
         dst = make_backup(self.target, None)
         self.assertEqual(dst, self.target.with_suffix(".epub.bak"))

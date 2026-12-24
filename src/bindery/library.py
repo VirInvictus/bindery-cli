@@ -105,18 +105,40 @@ def make_backup(epub: Path, backup_dir: Path | None, keep: int | None = None) ->
     return final
 
 
+_NAME_MAX = 255
+
+
+def _atomic_temp_path(target: Path) -> Path:
+    """The temp path used beside `target` by atomic_replace.
+
+    The plain `<name>.bindery.tmp` name is kept while it fits the 255-byte
+    filename limit (NAME_MAX). A book name near that limit, such as the
+    244-byte name in issue #266 where the 12-byte suffix overflows to 256
+    bytes, uses a short hashed `.bindery-<digest>.tmp` in the same directory
+    instead. Either way the temp stays beside the target, so the final
+    os.replace is a same-filesystem rename.
+    """
+    candidate = target.name + ".bindery.tmp"
+    if len(os.fsencode(candidate)) <= _NAME_MAX:
+        return target.with_name(candidate)
+    digest = hashlib.sha256(os.fsencode(target.name)).hexdigest()[:16]
+    return target.with_name(f".bindery-{digest}.tmp")
+
+
 def atomic_replace(target: Path, new_file: Path) -> None:
     """Replace `target` with the contents of `new_file`, atomically and in place.
 
     `new_file` is copied into the target's directory first so the final os.replace is a
     same-filesystem rename (atomic). File mode of the original is preserved. On any
-    failure the temp file is removed, so a half-written .bindery.tmp never lingers in
-    the library.
+    failure the temp file is removed, so a half-written temp never lingers in the
+    library. The temp name is `<name>.bindery.tmp`, shortened to a hashed
+    `.bindery-<digest>.tmp` when the suffixed name would exceed the 255-byte
+    filename limit (#266).
     """
     # A fresh format's destination does not exist yet; a replacement
     # inherits the original's mode.
     mode = target.stat().st_mode if target.exists() else 0o644
-    tmp = target.with_name(target.name + ".bindery.tmp")
+    tmp = _atomic_temp_path(target)
     try:
         shutil.copyfile(new_file, tmp)
         os.chmod(tmp, mode)

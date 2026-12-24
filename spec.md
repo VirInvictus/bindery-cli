@@ -1176,10 +1176,12 @@ The write contract, on `--apply`:
   `cover.jpg`, and `metadata.db` are left for Calibre's own Quality Check sync to
   reconcile.
 - The replacement is atomic: the repaired bytes are copied into the target's
-  directory as a `<name>.bindery.tmp` temp, fsynced, then renamed over the target with
-  `os.replace` (a same-filesystem rename), and the directory is fsynced so the rename
-  itself survives a crash. The file's mode is preserved; on any failure the temp file
-  is removed, so a half-written temp never lingers in the library.
+  directory as a `<name>.bindery.tmp` temp (or a short hashed `.bindery-<digest>.tmp`
+  temp when `<name>.bindery.tmp` would exceed the 255-byte filename limit, so a
+  244-byte book name still gets repaired, issue #266), fsynced, then renamed over the
+  target with `os.replace` (a same-filesystem rename), and the directory is fsynced
+  so the rename itself survives a crash. The file's mode is preserved; on any failure
+  the temp file is removed, so a half-written temp never lingers in the library.
 - A corrupt or unreadable book is reported and skipped, never aborting the sweep. A
   per-book progress line goes to stderr; stdout stays the clean report.
 
