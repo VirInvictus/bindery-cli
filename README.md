@@ -19,6 +19,7 @@ need?](https://virinvictus.github.io/calibre-tools/) compares them.
 ## Contents
 
 - [Quick start](#quick-start)
+- [Automation quickstart](#automation-quickstart)
 - [What it fixes](#what-it-fixes)
 - [The safety contract](#the-safety-contract)
 - [Install](#install)
@@ -51,6 +52,53 @@ bindery library ~/MyLibrary --only fatals --sweep --apply --backup ~/bindery-bac
 
 Writing requires an output path (`repair`) or `--apply` (`library`). The repair
 gate uses epubcheck by default.
+
+## Automation quickstart
+
+For scripts or agents, discover the CLI contract and the local prerequisites before
+touching a book. The following examples assume a disposable directory
+`./synthetic-epubs` containing a test EPUB called `sample.epub` and a separate,
+writable working directory for the reports. They never write to the source EPUBs.
+
+```sh
+bindery --help-json
+bindery doctor --json
+bindery repair ./synthetic-epubs/sample.epub --json repair-preview.json
+bindery library ./synthetic-epubs --sweep --limit 5 --json library-preview.json
+```
+
+- Read the per-verb exit contracts in `--help-json`. `doctor --json` writes
+  one JSON object to stdout and exits 0 even if a prerequisite is missing.
+  Inspect `repair_oracle.available` and `capabilities.repair.ready` before a
+  default validated preview. For directory sweeps inspect
+  `capabilities.directory_library_sweep.ready`. A false readiness value has
+  a `reasons` list; an empty `problems` list does not establish that every
+  optional capability is ready.
+- Doctor's readiness reports detected prerequisites, not validation of any
+  particular book, proof that a JAR works, a catalogue integrity check, or
+  permission to write. A missing version/path or an unchecked JAR is `null`,
+  not zero. Catalogue-dependent readiness assumes the discovered current
+  library; commands accepting an explicit path can use a different one.
+  The diagnosis includes local paths: review/redact them before sharing.
+- `repair` without a destination is a preview. Read the separate JSON report's
+  `status`, `applied`, `before`/`after` and structured fixes. Exit 0 includes
+  a **partial** result: the candidate still has fatals and needs human review.
+  An **equal** candidate showed no gate improvement and is not written.
+  `reject` means the gate refused the candidate (exit 1); do not apply it.
+  A null before/after measurement is unknown, not proof of a clean result.
+- The directory scan is limited to five candidates and is dry-run without
+  `--apply`. Its exit 2 reports trouble, including partial or rejected books
+  and measured equal/no-change residual findings. Exit 1 indicates an invocation
+  problem. Scope and inspect the per-book records before any further action.
+- The selected oracle must be available for validated repairs. Ordinary
+  EPUBCheck repair can use its executable without a discoverable JAR; the JVM
+  census and fast-sweep need the Java 11+ source launcher and the JAR. Observe using epubveri needs the
+  supported epubveri executable, not the JVM.
+- Obtain explicit user consent before enabling `--all` (it includes lossy
+  strips), applying a repair to a library with `--apply`, or bypassing
+  validation with `--no-validate`. A preview is not permission to modify a
+  book. Keep validation enabled, use backups on any authorized library apply,
+  and respect the closed-Calibre requirement for database writes.
 
 ## What it fixes
 
@@ -198,7 +246,9 @@ library is discoverable from the current directory. It looks for epubveri using
 `EPUBVERI_BIN` or `PATH` and reports its version when available. It also shows
 the configured repair oracle. When the epubcheck executable is found on
 PATH, doctor also checks that the batch verbs can discover the JAR behind
-it and names `EPUBCHECK_JAR` when they cannot. The command always exits 0.
+it and names `EPUBCHECK_JAR` when they cannot. An explicitly configured JAR
+is checked even without the launcher. The command always exits 0. Add
+`--json` to receive the same discovery as structured diagnostics on stdout.
 
 On Python 3.12–3.13 you can use `repair`, `observe`, `fast-sweep`, `doctor`,
 `config`, and `library` scans of a directory, including `library DIR --sweep`.

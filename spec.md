@@ -1598,6 +1598,39 @@ shows the configured repair oracle and flags an unavailable selection. It
 imports none of the VirInvictus stack (their absence is the finding, not a
 crash), never raises, and always exits 0: a diagnosis is not a failure.
 
+`bindery doctor --json` prints one JSON object to stdout, using the same
+read-only discovery as the default text renderer. It retains exit 0 for
+environment findings and is advertised by `--help-json`. It adds no install,
+network or write operations. The object has:
+- `schema` (`bindery.doctor.v1`), `tool`, installed `version`;
+- `python` (version, executable, minimum) and `stack` (tier: full, core,
+  incomplete; missing modules; python_supported);
+- `tools` entries for epubcheck, epubveri, java, epubcheck_jar and html5lib.
+  A validator or Java entry distinguishes a found executable from an available
+  successful version probe; a failed probe has a null version and a
+  diagnostic. Java also reports major and source_launcher (whether the version
+  establishes Java 11+); both are null when the major is unknown. A JAR entry
+  distinguishes checked/discovered from unchecked
+  (available: null), and contains the discovered path and any problem.
+  An explicitly configured EPUBCHECK_JAR is checked even without a launcher.
+  Missing or unknown paths and versions are null.
+- `repair_oracle` (name, available and version), with a null name for invalid
+  configuration; `library` (found, root), with a null root when not discovered;
+  `problems`, the same list of environment findings printed by text doctor;
+- `capabilities`, a mapping from feature name to ready (boolean) and reasons
+  (array of unmet prerequisites): repair, directory_library_sweep,
+  reserialize, fast_sweep, observe, warm_epubcheck, audit, calibre_library_id,
+  calibre_install, run_phase1 and run_phase3. These are conservative
+  prerequisites, not results from invoking a validator on a book, testing
+  the JAR, checking catalogue contents or granting write permissions.
+  Loose repair needs the selected working executable; warm EPUBCheck and
+  fast_sweep require the Java 11+ source launcher and a discovered JAR; observe follows the selected
+  oracle (Java/JAR for epubcheck, supported binary for epubveri).
+  Catalogue-dependent readiness refers to the discovered library; explicit
+  paths may supply a catalogue that is not discovered in the current directory.
+  An empty problems array does not imply optional capabilities are ready.
+
+
 `bindery repair SRC [DST] [--json FILE] [--diff] [--force] [--no-validate] [--oracle ORACLE] [--evidence]` writes its record in the
 `library --json` per-book vocabulary (`status`, `applied`, `before`/`after`,
 the fix `summary`, and the structured fix breakdown: the `fixes` dict plus

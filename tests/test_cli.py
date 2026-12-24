@@ -1851,7 +1851,7 @@ class TestDoctor(unittest.TestCase):
             mock.patch("bindery.cli.epubcheck_available", return_value=False),
             mock.patch("bindery.cli.shutil.which", return_value=None),
             mock.patch("bindery.cli.resolve_library_root", return_value=None),
-            mock.patch.dict(os.environ, {"EPUBVERI_BIN": ""}),
+            mock.patch.dict(os.environ, {"EPUBVERI_BIN": "", "EPUBCHECK_JAR": ""}),
             mock.patch(
                 "bindery.fastsweep.find_jar",
                 side_effect=AssertionError("no JAR probe without epubcheck"),
