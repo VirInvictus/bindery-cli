@@ -116,7 +116,7 @@ class TestAtomicReplace(unittest.TestCase):
         self.assertEqual(stat.S_IMODE(target.stat().st_mode), 0o640)
         self.assertEqual(
             sorted(p.name for p in self.d.iterdir()),
-            sorted([long_name, "new.epub"]),
+            sorted([long_name, "book.epub", "new.epub"]),
         )
 
     def test_backup_inplace(self):
