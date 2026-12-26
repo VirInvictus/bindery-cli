@@ -1,5 +1,22 @@
 # bindery-cli Patch Notes
 
+## v1.31.0 (2026-12-26): Expose validator codes, epubveri evidence and accessibility metadata states
+
+Reports now say more about what a validator found and which repair to try.
+
+- `repair --evidence` works with epubveri. The finding comes from the report
+  the gate already read, so no extra validation runs (issue #254).
+- Each repair declares the EPUBCheck codes it can clear. `--help-json` lists
+  them as `codes`, and the repairs reference ends with an index by code. The
+  codes were measured with EPUBCheck 5.4.0, and a test keeps the README table
+  in agreement (issue #255).
+- `audit a11y` names each of the four EPUB Accessibility properties that the
+  package leaves out or declares empty. The EPUB 2 spelling now counts, an
+  empty declaration no longer does, and a link to another host written as
+  `//example.com` is no longer reported as root-absolute (issue #256).
+
+Suite: 1597 tests.
+
 ## v1.30.0 (2026-12-26): Repair EPUB 3 landmarks, body roles and dead guide targets
 
 Three EPUB 3 and package repairs for elements that name something twice, in

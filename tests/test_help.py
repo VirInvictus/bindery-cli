@@ -221,6 +221,13 @@ class TestHelpJson(unittest.TestCase):
             [g["group"] for g in data["repair_reference"]],
             list(cli._REPAIR_FLAG_TABLE),
         )
+        codes = {
+            flag["dest"]: flag["codes"]
+            for group in data["repair_reference"]
+            for flag in group["flags"]
+        }
+        self.assertEqual(codes["fix_unique_identifier"], ["OPF-030"])
+        self.assertEqual(codes["fix_cover"], [])
         self.assertEqual(
             data["calibre_gates"][0:2],
             ["audit --tag", "library --apply --install-to-calibre"],

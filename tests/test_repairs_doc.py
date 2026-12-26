@@ -54,6 +54,30 @@ class RepairsDocSyncTests(unittest.TestCase):
             "docs/repairs.md is stale: run scripts/render_repairs_doc.py",
         )
 
+    def test_the_readme_code_table_agrees_with_the_registry(self) -> None:
+        """Issue #255: each README row names codes its flags declare."""
+        specs = {
+            f"--{spec.dest.replace('_', '-')}": set(spec.codes)
+            for rows in cli._REPAIR_SPECS.values()
+            for spec in rows
+        }
+        for flag, codes in specs.items():
+            for code in codes:
+                self.assertRegex(code, r"^[A-Z]{3}-\d{3}$", flag)
+        readme = (REPO / "README.md").read_text(encoding="utf-8")
+        table = readme.split("| epubcheck says |", 1)[1].split("\n\n", 1)[0]
+        for row in table.splitlines()[2:]:
+            says, use = row.strip("|").split("|")
+            codes = set(re.findall(r"[A-Z]{3}-\d{3}", says))
+            flags = re.findall(r"--[\w-]+", use)
+            with self.subTest(row=row):
+                self.assertTrue(codes)
+                for flag in flags:
+                    self.assertTrue(codes & specs[flag], flag)
+                if flags:
+                    claimed = set().union(*(specs[flag] for flag in flags))
+                    self.assertLessEqual(codes, claimed)
+
     def test_every_flag_has_its_heading(self) -> None:
         # the heading shape is the anchor other docs and tools link to
         text = DOC.read_text(encoding="utf-8")

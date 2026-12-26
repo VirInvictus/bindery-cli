@@ -12,6 +12,7 @@ import json
 import os
 import shutil
 import struct
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -1617,34 +1618,72 @@ class TestRepairJson(unittest.TestCase):
             self.assertEqual(record["status"], "accept")
             self.assertNotIn("evidence", record)
 
-    def test_evidence_is_null_under_epubveri_oracle(self):
-        # Issue #249: epubveri evidence starts unavailable and records null.
-        with tempfile.TemporaryDirectory() as td:
-            src = Path(td) / "in.epub"
-            build(src)
-            j = Path(td) / "r.json"
-            results = [CheckResult(0, 0, 0), CheckResult(1, 0, 0)]
-            with (
-                mock.patch("bindery.cli.find_epubveri", return_value="/bin/epubveri"),
-                mock.patch("bindery.cli.run_epubveri", side_effect=results),
-                redirect_stdout(io.StringIO()),
-            ):
-                rc = main(
-                    [
-                        "repair",
-                        str(src),
-                        "--oracle",
-                        "epubveri",
-                        "--json",
-                        str(j),
-                        "--evidence",
-                        "--reserialize",
-                    ]
-                )
-            self.assertEqual(rc, 1)
-            record = json.loads(j.read_text())
-            self.assertEqual(record["status"], "reject")
-            self.assertIsNone(record["evidence"])
+    def test_evidence_comes_from_the_epubveri_report(self):
+        # Issue #254: the finding rides the report the gate already read.
+        def report(path, fatal, items):
+            return json.dumps(
+                {
+                    "tool": "epubveri",
+                    "convention": "0.7",
+                    "status": "problems" if fatal else "ok",
+                    "inputs": [
+                        {
+                            "path": path,
+                            "status": "problems" if fatal else "ok",
+                            "summary": {"fatal": fatal, "error": 0, "warning": 1},
+                            "items": items,
+                        }
+                    ],
+                }
+            )
+
+        found = {"type": "finding", "code": "RSC-016", "severity": "fatal"}
+        warning = {"type": "finding", "code": "OPF-003", "severity": "warning"}
+        note = {"type": "note", "code": "RSC-005", "severity": "error"}
+        bare = {"code": "RSC-016", "severity": "FATAL", "member": None}
+        for items, expected in (
+            (
+                [
+                    warning,
+                    note,
+                    found | {"location": "a.xhtml", "position": {"line": 7}},
+                    found | {"location": "b.xhtml"},
+                ],
+                bare | {"member": "a.xhtml", "line": 7},
+            ),
+            ([found], bare),
+            (
+                [found | {"location": "a.xhtml", "position": None}],
+                bare | {"member": "a.xhtml"},
+            ),
+            ([warning], None),
+            (None, None),
+        ):
+            with self.subTest(items=items), tempfile.TemporaryDirectory() as td:
+                src = Path(td) / "in.epub"
+                build(src)
+                j = Path(td) / "r.json"
+                runs = []
+
+                def run(cmd, items=items, runs=runs, **_kw):
+                    runs.append(cmd)
+                    fatal = len(runs) - 1
+                    text = report(cmd[2], fatal, items if fatal else [])
+                    return subprocess.CompletedProcess(cmd, fatal, text, "")
+
+                with (
+                    mock.patch(
+                        "bindery.cli.find_epubveri", return_value="/bin/epubveri"
+                    ),
+                    mock.patch("bindery.validate.subprocess.run", side_effect=run),
+                    redirect_stdout(io.StringIO()),
+                ):
+                    args = ["--oracle", "epubveri", "--json", str(j), "--evidence"]
+                    rc = main(["repair", str(src), *args, "--reserialize"])
+                self.assertEqual((rc, len(runs)), (1, 2))
+                record = json.loads(j.read_text())
+                self.assertEqual(record["status"], "reject")
+                self.assertEqual(record["evidence"], expected)
 
     def test_evidence_with_bisect_on_reject(self):
         # Issue #249: bisect replays do not discard evidence when all replays
@@ -3028,6 +3067,12 @@ class TestAuditTagWiring(unittest.TestCase):
     but the CLI never registered the flag, so the write path was unreachable
     from the command line."""
 
+    def setUp(self):
+        # Whether Calibre is open on this machine must not decide a test.
+        closed = mock.patch("bindery.cli._calibre_running", return_value=False)
+        closed.start()
+        self.addCleanup(closed.stop)
+
     def test_flag_parses_and_defaults_off(self):
         parser = build_parser()
         self.assertIsNone(parser.parse_args(["audit", "content"]).tag)
@@ -4211,6 +4256,12 @@ class TestPrePostOccurrenceTotals(unittest.TestCase):
 class TestRunPhase3(unittest.TestCase):
     """run phase3: the post-import scoped repair sweep. The phase-3 skill's
     step-10 scope warning is mechanized: no --ids, no sweep, exit 2."""
+
+    def setUp(self):
+        # Whether Calibre is open on this machine must not decide a test.
+        closed = mock.patch("bindery.cli._calibre_running", return_value=False)
+        closed.start()
+        self.addCleanup(closed.stop)
 
     def _library(self, root):
         return TestLibraryIdScoping._library(self, root)

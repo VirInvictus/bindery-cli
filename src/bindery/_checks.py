@@ -117,6 +117,31 @@ def first_finding(messages: object) -> dict | None:
     return None
 
 
+def first_epubveri_finding(items: object) -> dict | None:
+    """`first_finding` for epubveri's convention 0.7 `items` (issue #254)."""
+    if not isinstance(items, list):
+        return None
+    for item in items:
+        if not isinstance(item, dict) or item.get("type") != "finding":
+            continue
+        code, severity = item.get("code"), item.get("severity")
+        if severity not in ("fatal", "error") or not isinstance(code, str) or not code:
+            continue
+        member = item.get("location")
+        located = isinstance(member, str) and bool(member)
+        finding: dict = {
+            "code": code,
+            "severity": severity.upper(),
+            "member": member if located else None,
+        }
+        position = item.get("position")
+        line = position.get("line") if isinstance(position, dict) else None
+        if located and type(line) is int and line > 0:
+            finding["line"] = line
+        return finding
+    return None
+
+
 def counts_from_json(
     stdout: str, *, diagnostic: bool = False, evidence: bool = False
 ) -> CheckResult | None:

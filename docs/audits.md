@@ -108,9 +108,13 @@ Both checks are advisory.
 Run `bindery audit a11y` for accessibility checks alone. `bindery audit all`
 includes the same report in directory, library, and single-book modes. The
 advisory report lists images
-missing alternative text, documents missing a root language, missing
-accessibility metadata, and empty or root-absolute link targets. Decorative
-and hidden images are excluded from the alternative-text count.
+missing alternative text, documents missing a root language, and empty or
+root-absolute link targets. Decorative and hidden images are excluded from the
+alternative-text count.
+
+It also names each accessibility property the package leaves out or declares
+without a value: `accessMode`, `accessibilityFeature`, `accessibilityHazard`, and
+`accessibilitySummary`. EPUB 2 and EPUB 3 spellings both count.
 
 ## Machine-readable reports
 

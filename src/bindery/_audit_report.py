@@ -41,8 +41,9 @@ def _a11y_dir(r: dict) -> tuple[bool, str, list[str]]:
             else ""
         )
         findings.append(f"documents with no lang/xml:lang on the root: {names}{more}")
-    if not r["has_accessibility_metadata"]:
-        findings.append("no schema:accessMode/accessibilityFeature metadata in the OPF")
+    for state in ("missing", "empty"):
+        if names := r["accessibility_metadata"][state]:
+            findings.append(f"{state} accessibility metadata: {', '.join(names)}")
     if r["empty_hrefs"]:
         findings.append(f'{r["empty_hrefs"]} empty href="" references')
     if r["root_absolute_hrefs"]:

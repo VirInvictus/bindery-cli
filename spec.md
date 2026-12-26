@@ -975,7 +975,10 @@ The fourth lossy mode, the page-number strip, has its own section below.
 `--help-repairs` on either verb prints the full reference for every flag, the same text
 as `docs/repairs.md`. `bindery --help-json` prints the whole command surface as one JSON
 document on stdout, never colored: every verb and flag, the exit contract per verb, and
-the gate annotations. Each prints and exits 0 without running anything.
+the gate annotations. Each repair flag also lists its `codes`, the EPUBCheck codes it can
+clear, and `docs/repairs.md` ends with the same map ordered by code. A repair whose target
+the validator does not report has an empty list. The map helps choose a flag from a
+report; it never selects one and has no part in the gate. Each prints and exits 0 without running anything.
 
 ## Archive rewrite
 
@@ -1485,9 +1488,15 @@ Every audit mode supports the advisory `a11y` analyzer, individually and in `aud
 Calibre polish check's accessibility slice, narrowed to what a text scan can
 honestly answer): it counts images missing `alt` (decorative roles and
 aria-hidden excluded), names documents whose root carries no `lang`/`xml:lang`,
-reports the absence of `schema:accessMode`/`accessibilityFeature` metadata in
-the OPF, and counts the link-hygiene shapes a string check can name (empty
-`href=""`, root-absolute `href="/..."`). It never flags a book and never moves
+reports which of the four EPUB Accessibility 1.1 properties (`accessMode`,
+`accessibilityFeature`, `accessibilityHazard`, `accessibilitySummary`) the OPF leaves
+missing or empty, and counts the link-hygiene shapes a string check can name (empty
+`href=""`, root-absolute `href="/..."`; a protocol-relative `href="//..."` names another
+host and is not counted). A property is read from an EPUB 3 `meta property`, an EPUB 2
+`meta name` with `content`, or an element of that name, and one filled declaration makes
+it present. The report names the missing and the empty ones; in the analyzer's result, `accessibility_metadata` maps `present`, `empty`, and `missing`
+to property names; `has_accessibility_metadata` stays true when `accessMode` or
+`accessibilityFeature` is present. It never flags a book and never moves
 an exit code; the numbers are judgment material for a human, not a repair
 queue.
 
@@ -1785,9 +1794,10 @@ phase1 payload inherits them through its per-book repair records).
 On the reject outcome, the opt-in `--evidence` adds one bounded `evidence`
 field to the record: the oracle's first FATAL or ERROR finding from the
 measurement the gate rejected against, carrying its code, severity, the
-member, and a positive line when available, and null when the measurement
-carried no located finding or under the epubveri oracle, whose evidence
-starts unavailable (issue #226). The flag requires validation; the gate
+member, and a positive line when available. It is null when the measurement
+carried counts alone. Both validators supply it: under epubveri it comes from
+the findings in the report the gate already read, with the severity in the same
+capitals, so no extra validator run is made. The flag requires validation; the gate
 arithmetic is untouched and the record's other fields are unchanged, and
 no rejected candidate is ever retained.
 
