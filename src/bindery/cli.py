@@ -81,6 +81,7 @@ from .library import (
     CalibreIdResolver,
     FormatInstallError,
     atomic_replace,
+    file_sha256,
     install_format,
     iter_epubs,
     make_backup,
@@ -147,6 +148,7 @@ def process_book(
     flags: RepairFlags | None = None,
     before: CheckResult | None = None,
     *,
+    before_digest: str | None = None,
     epubveri_binary: str | None = None,
     diagnostic: bool = False,
     evidence: bool = False,
@@ -154,9 +156,27 @@ def process_book(
     """Repair `epub` into a temp file and decide whether the result is acceptable.
 
     `before` is a result from the selected oracle, measured by the live sweep
-    or supplied by a compatible audit CSV. When None it is measured here."""
+    or supplied by a compatible audit CSV. When None it is measured here.
+
+    Everything reads one private snapshot of the book, so the repair, both
+    measurements and the recorded digest describe the same bytes even when the
+    live file changes under the run (issue #319). `before_digest` names the
+    bytes `before` measured: the gate reuses the measurement only when it
+    matches the snapshot. A census CSV carries no digest, so its counts select
+    and describe the book but the gate measures the source again."""
+    # The suffix survives because the oracle reports on the file name's extension.
+    source = workdir / f"source{epub.suffix}"
+    shutil.copyfile(epub, source)
+    source_sha256 = file_sha256(source)
+    census = None
+    if before is not None and before_digest != source_sha256:
+        census = before if before_digest is None else None
+        before = None
+        remeasure = before_digest is not None
+    else:
+        remeasure = False
     repaired = workdir / "repaired.epub"
-    report = repair_epub(epub, repaired, flags=flags)
+    report = repair_epub(source, repaired, flags=flags)
     if not report:
         # A sweep-measured candidate keeps its measurement: the file is
         # unchanged, so its before counts ARE its after counts, and a
@@ -165,7 +185,23 @@ def process_book(
         # clean, null-counted nochange). The standalone probe (before is
         # None) stays unmeasured: the oracle would run a second time for no
         # gate value, and repair never exits 2.
-        return Outcome(epub, "nochange", before, before, "no applicable fixes")
+        if remeasure:
+            # The sweep flagged bytes that are gone; measure what is there.
+            try:
+                before = _measure(source, epubveri_binary)
+            except OracleTimeout:
+                before = None
+        residual = before if before is not None else census
+        return Outcome(
+            epub,
+            "nochange",
+            residual,
+            residual,
+            "no applicable fixes",
+            source_sha256=source_sha256,
+        )
+
+    candidate_sha256 = file_sha256(repaired)
 
     summary = ", ".join(f"{k}:{v}" for k, v in report.fixes.items())
     if report.ncx_uid_synced:
@@ -186,6 +222,8 @@ def process_book(
             ncx_uid_synced=report.ncx_uid_synced,
             watermark_refusals=report.watermark_refusals,
             renamed_entries=report.renamed_entries,
+            source_sha256=source_sha256,
+            candidate_sha256=candidate_sha256,
         )
 
     timed_out = False
@@ -194,7 +232,7 @@ def process_book(
     if before is None:
         try:
             before = _measure(
-                epub,
+                source,
                 epubveri_binary,
                 entry_count=report.entry_count,
                 report_failure=True,
@@ -242,9 +280,15 @@ def process_book(
             ncx_uid_synced=report.ncx_uid_synced,
             watermark_refusals=report.watermark_refusals,
             renamed_entries=report.renamed_entries,
+            source_sha256=source_sha256,
+            candidate_sha256=candidate_sha256,
         )
     verdict, spine_collapse, spine_halved = repair_verdict(
-        before, after, report.fixes, spine_resolution(epub), spine_resolution(repaired)
+        before,
+        after,
+        report.fixes,
+        spine_resolution(source),
+        spine_resolution(repaired),
     )
     if verdict == "reject":
         summary += " (REGRESSION)"
@@ -265,6 +309,8 @@ def process_book(
         ncx_uid_synced=report.ncx_uid_synced,
         watermark_refusals=report.watermark_refusals,
         renamed_entries=report.renamed_entries,
+        source_sha256=source_sha256,
+        candidate_sha256=candidate_sha256,
     )
 
 
@@ -331,6 +377,20 @@ def _sweep_display_path(path: Path, root: Path) -> Path:
         return path
 
 
+def _sweep_measure(
+    epub: Path, epubveri_binary: str | None
+) -> tuple[str | None, CheckResult | None]:
+    """The oracle's counts and the digest of the bytes they describe."""
+    try:
+        digest = file_sha256(epub)
+    except OSError:
+        digest = None
+    try:
+        return digest, _measure(epub, epubveri_binary)
+    except OracleTimeout:
+        return digest, None
+
+
 def _sweep_select(
     epubs,
     only: str,
@@ -339,6 +399,7 @@ def _sweep_select(
     *,
     quiet: bool,
     epubveri_binary: str | None = None,
+    digests: dict[Path, str] | None = None,
 ):
     """Candidate selection driven by a live sweep of the selected oracle.
 
@@ -349,12 +410,11 @@ def _sweep_select(
     for epub in epubs:
         if not quiet:
             tqdm.write(f"[sweep] {_sweep_display_path(epub, root)}", file=sys.stderr)
-        try:
-            counts = _measure(epub, epubveri_binary)
-        except OracleTimeout:
-            counts = None
+        digest, counts = _sweep_measure(epub, epubveri_binary)
         if counts is not None:
             checks[epub] = counts
+            if digests is not None and digest is not None:
+                digests[epub] = digest
         if only == "fatals":
             if counts is not None and counts.fatals == 0:
                 continue
@@ -372,6 +432,7 @@ def _sweep_select_parallel(
     quiet: bool,
     workers: int,
     epubveri_binary: str | None = None,
+    digests: dict[Path, str] | None = None,
 ):
     """--workers N: k concurrent validator workers over the sweep pass.
 
@@ -390,12 +451,6 @@ def _sweep_select_parallel(
     if not todo:
         return
 
-    def _oracle(epub: Path) -> CheckResult | None:
-        try:
-            return _measure(epub, epubveri_binary)
-        except OracleTimeout:
-            return None
-
     with ThreadPoolExecutor(max_workers=workers) as ex:
         progress = (
             None if quiet else tqdm(total=len(todo), desc="Sweeping", unit="book")
@@ -403,9 +458,11 @@ def _sweep_select_parallel(
         try:
             for start in range(0, len(todo), workers):
                 window = todo[start : start + workers]
-                futures = [ex.submit(_oracle, epub) for epub in window]
+                futures = [
+                    ex.submit(_sweep_measure, epub, epubveri_binary) for epub in window
+                ]
                 for epub, fut in zip(window, futures, strict=True):
-                    c = fut.result()
+                    digest, c = fut.result()
                     if not quiet:
                         tqdm.write(
                             f"[sweep] {_sweep_display_path(epub, root)}",
@@ -414,6 +471,8 @@ def _sweep_select_parallel(
                         progress.update(1)
                     if c is not None:
                         checks[epub] = c
+                        if digests is not None and digest is not None:
+                            digests[epub] = digest
                     if only == "fatals":
                         keep = c is None or c.fatals > 0
                     else:  # only == "all": skip clean books
@@ -872,6 +931,7 @@ def run_library(args, *, phase1: bool = False, json_sink: dict | None = None) ->
             )
             return 1
     checks: dict[Path, CheckResult] = {}
+    digests: dict[Path, str] = {}  # the bytes each sweep measurement describes
 
     workers = getattr(args, "workers", 1)
     if workers is None:
@@ -899,6 +959,7 @@ def run_library(args, *, phase1: bool = False, json_sink: dict | None = None) ->
                 quiet=args.quiet,
                 workers=workers,
                 epubveri_binary=epubveri_binary,
+                digests=digests,
             )
         else:
             iterator = (
@@ -913,6 +974,7 @@ def run_library(args, *, phase1: bool = False, json_sink: dict | None = None) ->
                 checks,
                 quiet=args.quiet,
                 epubveri_binary=epubveri_binary,
+                digests=digests,
             )
     else:
         selected = _select(all_epubs, args.only, audit, checks)
@@ -967,6 +1029,7 @@ def run_library(args, *, phase1: bool = False, json_sink: dict | None = None) ->
                     validate,
                     flags=_flags_from_args(args),
                     before=checks.get(epub),
+                    before_digest=digests.get(epub),
                     epubveri_binary=epubveri_binary,
                     diagnostic=phase1,
                 )
@@ -1054,13 +1117,29 @@ def run_library(args, *, phase1: bool = False, json_sink: dict | None = None) ->
             if args.apply:
                 try:
                     if backup_dir is not None or args.backup_inplace:
-                        make_backup(epub, backup_dir, keep=args.backup_keep)
+                        make_backup(
+                            epub,
+                            backup_dir,
+                            keep=args.backup_keep,
+                            expected_digest=o.source_sha256,
+                        )
                     if args.install_to_calibre:
                         # The id comes from cquarry's metadata.db view — accurate
                         # even when the (id) directory was renamed.
-                        install_format(epub, work / "repaired.epub", id_resolver)
+                        install_format(
+                            epub,
+                            work / "repaired.epub",
+                            id_resolver,
+                            expected_target=o.source_sha256,
+                            expected_source=o.candidate_sha256,
+                        )
                     else:
-                        atomic_replace(epub, work / "repaired.epub")
+                        atomic_replace(
+                            epub,
+                            work / "repaired.epub",
+                            expected_target=o.source_sha256,
+                            expected_source=o.candidate_sha256,
+                        )
                 except OSError as e:
                     failure = str(e)
                     if isinstance(e, FormatInstallError):
@@ -1097,6 +1176,8 @@ def run_library(args, *, phase1: bool = False, json_sink: dict | None = None) ->
                             fixes=o.fixes,
                             ncx_uid_synced=o.ncx_uid_synced,
                             watermark_refusals=o.watermark_refusals,
+                            source_sha256=o.source_sha256,
+                            candidate_sha256=o.candidate_sha256,
                         )
                     )
                     tqdm.write(
@@ -1345,6 +1426,7 @@ def _retry_rejected_repair(
                 validate=True,
                 flags=replace(flags, **{field_name: False}),
                 before=outcome.before,
+                before_digest=outcome.source_sha256,
                 epubveri_binary=epubveri_binary,
             )
             if retry.status == "error":
@@ -1444,7 +1526,11 @@ def run_repair(args) -> int:
             emit(record)
             return 1
         if getattr(args, "diff", None) and o.status != "error":
-            _print_repair_diff(src, work / "repaired.epub", renames=o.renamed_entries)
+            _print_repair_diff(
+                work / f"source{src.suffix}",
+                work / "repaired.epub",
+                renames=o.renamed_entries,
+            )
         base_record = repair_record(o, dst)
         if reverted is not None:
             base_record["reverted_flags"] = [reverted]
@@ -1506,7 +1592,11 @@ def run_repair(args) -> int:
         # preserved), so the rename targets the referent.
         install = dst.resolve() if dst.is_symlink() else dst
         try:
-            atomic_replace(install, work / "repaired.epub")
+            atomic_replace(
+                install,
+                work / "repaired.epub",
+                expected_source=o.candidate_sha256,
+            )
         except OSError as exc:
             print(f"error: cannot write {dst}: {exc}", file=sys.stderr)
             base_record["status"] = "error"

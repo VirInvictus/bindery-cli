@@ -6,9 +6,11 @@ without an audit."""
 
 import argparse
 import contextlib
+import hashlib
 import io
 import json
 import os
+import shutil
 import struct
 import sys
 import tempfile
@@ -31,7 +33,7 @@ from bindery.cli import (
 )
 from bindery.epub import RepairFlags, RepairReport
 from bindery.validate import CheckResult, OracleTimeout
-from tests.helpers import write_zip
+from tests.helpers import fake_repair, gate_verdict, write_zip
 
 try:
     import html5lib  # noqa: F401
@@ -112,16 +114,7 @@ class TestEpubcheckFailureIsError(unittest.TestCase):
 class TestStripPaginationGate(unittest.TestCase):
     def _strip_verdict(self, before, after):
         report = RepairReport(fixes={"stripped_pagination": 5})
-        with (
-            mock.patch("bindery.cli.repair_epub", return_value=report),
-            mock.patch("bindery.cli.run_epubcheck", side_effect=[before, after]),
-        ):
-            return process_book(
-                Path("x.epub"),
-                Path("."),
-                validate=True,
-                flags=RepairFlags(strip_pagination=True),
-            )
+        return gate_verdict(report, before, after, RepairFlags(strip_pagination=True))
 
     def test_still_fatal_book_is_partial_not_accept(self):
         # Regression: no_worse used to overwrite the gate's verdict outright, so a
@@ -145,16 +138,7 @@ class TestStripWatermarkGate(unittest.TestCase):
 
     def _strip_verdict(self, before, after):
         report = RepairReport(fixes={"stripped_watermarks": 2})
-        with (
-            mock.patch("bindery.cli.repair_epub", return_value=report),
-            mock.patch("bindery.cli.run_epubcheck", side_effect=[before, after]),
-        ):
-            return process_book(
-                Path("x.epub"),
-                Path("."),
-                validate=True,
-                flags=RepairFlags(strip_watermarks=True),
-            )
+        return gate_verdict(report, before, after, RepairFlags(strip_watermarks=True))
 
     def test_identical_counts_accept_via_no_worse(self) -> None:
         # the strip's gain is invisible to epubcheck: identical counts pass
@@ -577,14 +561,131 @@ class TestRepairRefusesOverwrite(unittest.TestCase):
             self.assertIn("output EPUB", err.getvalue())
 
 
+class TestValidatedBytesReachTheInstall(unittest.TestCase):
+    """Issue #319: the run installs only the candidate the gate accepted, and
+    only over the source bytes it measured. Swaps keep the file size, so only
+    a digest can notice them."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.base = Path(self.tmp.name)
+        self.root = self.base / "lib"
+        self.root.mkdir()
+        self.book = self.root / "book.epub"
+        build(self.book)
+        self.original = self.book.read_bytes()
+        self.swapped = self.original[:-1] + b"X"
+        checker = mock.patch("bindery.cli.epubcheck_available", return_value=True)
+        checker.start()
+        self.addCleanup(checker.stop)
+
+    def _library(self, oracle, *extra):
+        report = self.base / "r.json"
+        with (
+            mock.patch("bindery.cli.run_epubcheck", side_effect=oracle) as check,
+            redirect_stdout(io.StringIO()),
+            redirect_stderr(io.StringIO()),
+        ):
+            rc = main(
+                ["library", str(self.root), "--apply", "--json", str(report), *extra]
+            )
+        return rc, json.loads(report.read_text())["books"][0], check
+
+    @staticmethod
+    def _counts(path):
+        return CheckResult(0, 0 if path.name == "repaired.epub" else 1, 0)
+
+    def test_applied_record_names_both_digests(self):
+        rc, record, _ = self._library(lambda path, **_: self._counts(path))
+        self.assertEqual((rc, record["applied"]), (0, True))
+        self.assertEqual(
+            record["source_sha256"], hashlib.sha256(self.original).hexdigest()
+        )
+        self.assertEqual(
+            record["candidate_sha256"],
+            hashlib.sha256(self.book.read_bytes()).hexdigest(),
+        )
+
+    def test_swap_during_validation_is_never_overwritten_or_backed_up(self):
+        def oracle(path, **_):
+            if path.name == "repaired.epub":
+                self.book.write_bytes(self.swapped)
+            return self._counts(path)
+
+        backups = self.base / "backups"
+        for extra in ((), ("--backup", str(backups))):
+            with self.subTest(extra=extra):
+                self.book.write_bytes(self.original)
+                rc, record, _ = self._library(oracle, *extra)
+                self.assertEqual((rc, record["status"]), (2, "error"))
+                self.assertFalse(record["applied"])
+                self.assertIn("changed since it was validated", record["summary"])
+                self.assertEqual(self.book.read_bytes(), self.swapped)
+                self.assertEqual([p.name for p in self.root.iterdir()], ["book.epub"])
+                self.assertEqual([p for p in backups.rglob("*") if p.is_file()], [])
+                kept = Path(record["summary"].rpartition("kept at ")[2])
+                self.addCleanup(shutil.rmtree, kept.parent)
+                self.assertEqual(
+                    record["candidate_sha256"],
+                    hashlib.sha256(kept.read_bytes()).hexdigest(),
+                )
+
+    def test_candidate_altered_after_validation_is_refused(self):
+        def oracle(path, **_):
+            if path.name == "repaired.epub":
+                path.write_bytes(b"not what was hashed")
+            return self._counts(path)
+
+        rc, record, _ = self._library(oracle)
+        self.assertEqual((rc, record["status"]), (2, "error"))
+        self.assertIn("the repaired candidate changed", record["summary"])
+        kept = Path(record["summary"].rpartition("kept at ")[2])
+        self.addCleanup(shutil.rmtree, kept.parent)
+        self.assertEqual(self.book.read_bytes(), self.original)
+
+    def test_swap_after_the_sweep_is_measured_again(self):
+        def oracle(path, **_):
+            if path == self.book:
+                self.book.write_bytes(self.swapped)
+                return CheckResult(5, 5, 5)
+            return self._counts(path)
+
+        # The sweep's counts describe bytes that are gone, so the gate reads
+        # the snapshot of what is there now.
+        _, record, check = self._library(oracle, "--sweep", "--only", "all")
+        self.assertEqual(record["before"]["fatals"], 0)
+        self.assertEqual(
+            [call.args[0].name for call in check.call_args_list],
+            ["book.epub", "source.epub", "repaired.epub"],
+        )
+
+    def test_stale_census_counts_never_reach_the_gate(self):
+        # The CSV claims five fatals; the bytes on disk are clean and the
+        # candidate regresses, which the stale counts would have accepted.
+        census = self.base / "census.csv"
+        census.write_text(f"5,5,0,{self.book.resolve()}\n")
+
+        def oracle(path, **_):
+            return CheckResult(1 if path.name == "repaired.epub" else 0, 0, 0)
+
+        rc, record, _ = self._library(oracle, "--audit", str(census))
+        self.assertEqual((rc, record["status"]), (2, "reject"))
+        self.assertEqual(self.book.read_bytes(), self.original)
+
+
 class TestRepairForceAtomicWrite(unittest.TestCase):
     """Issue #200: a forced replacement stages the accepted bytes beside the
     destination and installs them with a rename; a copy that dies mid-write
     must leave the previous file byte-identical (or a fresh destination
     absent) and no staging file behind."""
 
-    @staticmethod
-    def _explode(new_file, tmp):
+    _copyfile = staticmethod(shutil.copyfile)
+
+    @classmethod
+    def _explode(cls, new_file, tmp):
+        if not tmp.name.endswith(".bindery.tmp"):
+            return cls._copyfile(new_file, tmp)  # the source snapshot
         tmp.write_bytes(b"XXXXXXXX")
         raise OSError(28, "No space left on device")
 
@@ -828,6 +929,8 @@ class TestReportDestinationCollisions(unittest.TestCase):
                     "fixes",
                     "ncx_uid_synced",
                     "watermark_refusals",
+                    "source_sha256",
+                    "candidate_sha256",
                     "applied",
                 ],
             )
@@ -1009,7 +1112,7 @@ class TestRepairProbeForm(unittest.TestCase):
             report = RepairReport(fixes={"fix_named_entities": 1})
             out = io.StringIO()
             with (
-                mock.patch("bindery.cli.repair_epub", return_value=report),
+                mock.patch("bindery.cli.repair_epub", side_effect=fake_repair(report)),
                 mock.patch(
                     "bindery.cli.run_epubcheck",
                     side_effect=[CheckResult(0, 0, 0), CheckResult(0, 0, 0)],
@@ -1034,7 +1137,7 @@ class TestRepairProbeForm(unittest.TestCase):
             report = RepairReport(fixes={"fix_named_entities": 1})
             out = io.StringIO()
             with (
-                mock.patch("bindery.cli.repair_epub", return_value=report),
+                mock.patch("bindery.cli.repair_epub", side_effect=fake_repair(report)),
                 mock.patch(
                     "bindery.cli.run_epubcheck",
                     side_effect=[CheckResult(0, 0, 0), CheckResult(0, 0, 0)],
@@ -1144,7 +1247,7 @@ class TestRetryRejectedRepair(unittest.TestCase):
             )
 
     def test_retries_reuse_the_original_measurement_and_write_the_accepted_bytes(self):
-        rc, record, content, calls, source = self._run()
+        rc, record, content, calls, _ = self._run()
         self.assertEqual(rc, 0)
         self.assertEqual(record["status"], "accept")
         self.assertEqual(record["reverted_flags"], ["--fix-empty-body"])
@@ -1152,7 +1255,7 @@ class TestRetryRejectedRepair(unittest.TestCase):
         self.assertIn(b"<title>Unknown</title>", content)
         self.assertIn(b"<body></body>", content)
         self.assertEqual(len(calls), 3)
-        self.assertEqual(sum(call.args[0] == source for call in calls), 1)
+        self.assertEqual(sum(call.args[0].name == "source.epub" for call in calls), 1)
 
     def test_accepted_repairs_pay_no_extra_validation_cost(self):
         rc, record, _, calls, _ = self._run(accepted_initially=True)
@@ -1451,7 +1554,9 @@ class TestRepairJson(unittest.TestCase):
                 fixes={"reserialized": 1, "stripped_bad_attrs": 1}
             )
             with (
-                mock.patch("bindery.cli.repair_epub", return_value=fake_report),
+                mock.patch(
+                    "bindery.cli.repair_epub", side_effect=fake_repair(fake_report)
+                ),
                 mock.patch("bindery.cli.run_epubcheck", side_effect=fake_run),
                 mock.patch("bindery.cli.epubcheck_available", return_value=True),
                 redirect_stdout(io.StringIO()),
@@ -1741,6 +1846,8 @@ class TestStructuredFixRecord(unittest.TestCase):
                 "fixes",
                 "ncx_uid_synced",
                 "watermark_refusals",
+                "source_sha256",
+                "candidate_sha256",
             ],
         )
         self.assertEqual((data["path"], data["output"]), (str(src), str(dst)))
@@ -2324,7 +2431,7 @@ class TestNoChangeMeasuredResiduals(unittest.TestCase):
         # process_book, so every candidate re-measured its before live and a
         # no-change book carried null counts on this door too. The CSV is
         # the cached measurement now, and the no-change early return needs
-        # no oracle at all.
+        # no oracle at all. Only the gate re-measures (issue #319).
         with tempfile.TemporaryDirectory() as td:
             root = Path(td) / "lib"
             root.mkdir()
@@ -2398,10 +2505,13 @@ class TestNoChangeMeasuredResiduals(unittest.TestCase):
                         rec["before"], {"fatals": 0, "errors": 3, "warnings": 0}
                     )
                     self.assertEqual(rec["after"], rec["before"])
-                    self.assertEqual(books[changed.name]["before"]["fatals"], 1)
-                    check.assert_called_once()
-                    sources = {changed.resolve(), unchanged.resolve()}
-                    self.assertNotIn(check.call_args.args[0].resolve(), sources)
+                    self.assertEqual(books[changed.name]["before"]["fatals"], 0)
+                    # The census row carries no digest, so the gate measures
+                    # the changed book's source again beside its candidate.
+                    self.assertEqual(
+                        [call.args[0].name for call in check.call_args_list],
+                        ["source.epub", "repaired.epub"],
+                    )
 
     def test_clean_sweep_still_exits_zero(self):
         with tempfile.TemporaryDirectory() as td:
@@ -2685,6 +2795,8 @@ class TestJsonAndManualList(unittest.TestCase):
                         "fixes",
                         "ncx_uid_synced",
                         "watermark_refusals",
+                        "source_sha256",
+                        "candidate_sha256",
                         "applied",
                     ],
                 )
@@ -2781,7 +2893,9 @@ class TestOptInFlagWiring(unittest.TestCase):
             report = RepairReport(fixes={"self_close_void": 1})
             out, err = io.StringIO(), io.StringIO()
             with (
-                mock.patch("bindery.cli.repair_epub", return_value=report) as repair,
+                mock.patch(
+                    "bindery.cli.repair_epub", side_effect=fake_repair(report)
+                ) as repair,
                 mock.patch("bindery.cli.run_epubcheck", return_value=None),
                 redirect_stdout(out),
                 redirect_stderr(err),
@@ -4363,16 +4477,7 @@ class TestCoverGate(unittest.TestCase):
 
     def _cover_verdict(self, before, after):
         report = RepairReport(fixes={"cover_meta_repointed": 1})
-        with (
-            mock.patch("bindery.cli.repair_epub", return_value=report),
-            mock.patch("bindery.cli.run_epubcheck", side_effect=[before, after]),
-        ):
-            return process_book(
-                Path("x.epub"),
-                Path("."),
-                validate=True,
-                flags=RepairFlags(fix_cover=True),
-            )
+        return gate_verdict(report, before, after, RepairFlags(fix_cover=True))
 
     def test_identical_counts_accept_via_no_worse(self):
         o = self._cover_verdict(CheckResult(0, 0, 0), CheckResult(0, 0, 0))
@@ -4415,16 +4520,7 @@ class TestStripStubDocsGate(unittest.TestCase):
 
     def _strip_verdict(self, before, after):
         report = RepairReport(fixes={"stub_docs_dropped": 3})
-        with (
-            mock.patch("bindery.cli.repair_epub", return_value=report),
-            mock.patch("bindery.cli.run_epubcheck", side_effect=[before, after]),
-        ):
-            return process_book(
-                Path("x.epub"),
-                Path("."),
-                validate=True,
-                flags=RepairFlags(strip_stub_docs=True),
-            )
+        return gate_verdict(report, before, after, RepairFlags(strip_stub_docs=True))
 
     def test_identical_counts_accept_via_no_worse(self) -> None:
         o = self._strip_verdict(CheckResult(0, 0, 0), CheckResult(0, 0, 0))
@@ -4449,11 +4545,7 @@ class TestMaskedFatalGain(unittest.TestCase):
     work the oracle could not see, still-fatal rules intact."""
 
     def _verdict(self, before, after, report):
-        with (
-            mock.patch("bindery.cli.repair_epub", return_value=report),
-            mock.patch("bindery.cli.run_epubcheck", side_effect=[before, after]),
-        ):
-            return process_book(Path("x.epub"), Path("."), validate=True)
+        return gate_verdict(report, before, after)
 
     def test_masked_sync_is_partial_not_equal(self):
         report = RepairReport(ncx_uid_synced=True)

@@ -28,6 +28,10 @@ class Outcome:
     watermark_refusals: int = 0
     renamed_entries: dict[str, str] = field(default_factory=dict)
     oracle_error: str | None = None
+    # The exact bytes the run read and the exact bytes the gate judged; an
+    # install refuses anything else (issue #319).
+    source_sha256: str | None = None
+    candidate_sha256: str | None = None
 
 
 class CheckCounts(TypedDict):
@@ -48,6 +52,8 @@ class RepairMeasurements(TypedDict):
     fixes: dict[str, int]
     ncx_uid_synced: bool
     watermark_refusals: int
+    source_sha256: str | None
+    candidate_sha256: str | None
 
 
 class LibraryBookRecord(RepairMeasurements):
@@ -91,6 +97,8 @@ def _measurements(outcome: Outcome) -> RepairMeasurements:
         "fixes": outcome.fixes,
         "ncx_uid_synced": outcome.ncx_uid_synced,
         "watermark_refusals": outcome.watermark_refusals,
+        "source_sha256": outcome.source_sha256,
+        "candidate_sha256": outcome.candidate_sha256,
     }
 
 

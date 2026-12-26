@@ -10,6 +10,7 @@ intentional remap updates both copies, and an accidental one fails
 here."""
 
 import re
+import tempfile
 import unittest
 from argparse import ArgumentParser, _StoreTrueAction
 from dataclasses import fields
@@ -126,12 +127,17 @@ class WiringTests(unittest.TestCase):
         (repair_epub mocked to a falsy report, so process_book stops
         before the epubcheck leg)."""
         args = cli.build_parser().parse_args(["repair", "x.epub", *option_flags])
-        with mock.patch(
-            "bindery.cli.repair_epub", return_value=RepairReport()
-        ) as repair:
+        with (
+            tempfile.TemporaryDirectory() as directory,
+            mock.patch(
+                "bindery.cli.repair_epub", return_value=RepairReport()
+            ) as repair,
+        ):
+            book = Path(directory) / "x.epub"
+            book.write_bytes(b"book")
             cli.process_book(
-                Path("x.epub"),
-                Path("."),
+                book,
+                Path(directory),
                 validate=False,
                 flags=cli._flags_from_args(args),
             )

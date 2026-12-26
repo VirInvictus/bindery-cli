@@ -82,6 +82,8 @@ class _TempBook(unittest.TestCase):
         def fake_repair(epub, dst, flags=None):
             if write_candidate:
                 shutil.copyfile(candidate, dst)
+            else:
+                dst.write_bytes(b"unreadable")
             return RepairReport(fixes=fixes)
 
         with (
@@ -364,6 +366,8 @@ class SpineHalvedVetoTests(_TempBook):
         def fake_repair(epub, dst, flags=None):
             if candidate is not None:
                 shutil.copyfile(candidate, dst)
+            else:
+                dst.write_bytes(b"unreadable")
             return RepairReport(fixes=fixes)
 
         with (

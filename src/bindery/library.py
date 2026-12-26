@@ -15,6 +15,31 @@ import sqlite3
 from pathlib import Path
 
 
+class FormatInstallError(OSError):
+    """An install failed. The caller still owns the repaired candidate."""
+
+
+class DigestMismatch(FormatInstallError):
+    """A file no longer holds the bytes the run reviewed (issue #319)."""
+
+
+def file_sha256(path: Path) -> str:
+    with path.open("rb") as stream:
+        return hashlib.file_digest(stream, "sha256").hexdigest()
+
+
+def require_digest(path: Path, expected: str | None, role: str) -> None:
+    """Raise DigestMismatch unless `path` holds exactly the `expected` bytes."""
+    if expected is None:
+        return
+    try:
+        actual = file_sha256(path)
+    except FileNotFoundError as exc:
+        raise DigestMismatch(f"{role} is gone: {path}") from exc
+    if actual != expected:
+        raise DigestMismatch(f"{role} changed since it was validated: {path}")
+
+
 def iter_epubs(root: Path):
     """Yield every .epub under a Calibre library tree, sorted. Case-insensitive on the
     suffix: Calibre emits lowercase, but a hand-added Book.EPUB should not be invisible.
@@ -46,7 +71,13 @@ def backup_path(epub: Path, backup_dir: Path | None) -> Path:
     return backup_dir / f"{resolved.parent.name}--{digest}" / resolved.name
 
 
-def make_backup(epub: Path, backup_dir: Path | None, keep: int | None = None) -> Path:
+def make_backup(
+    epub: Path,
+    backup_dir: Path | None,
+    keep: int | None = None,
+    *,
+    expected_digest: str | None = None,
+) -> Path:
     """Back `epub` up, never overwriting an earlier backup.
 
     The slots are per source file (backup_path's digest key), so rotation
@@ -64,6 +95,9 @@ def make_backup(epub: Path, backup_dir: Path | None, keep: int | None = None) ->
     original. The new bytes are copied to a scratch name before any rotation
     move, so a failed copy (disk full, interrupt) leaves every existing
     backup in place (issue #56's delete-before-copy defect).
+
+    `expected_digest` pins the copied bytes to the ones the run reviewed: a
+    book that changed since then is never filed as the original.
     """
     dst = backup_path(epub, backup_dir)
     dst.parent.mkdir(parents=True, exist_ok=True)
@@ -88,6 +122,8 @@ def make_backup(epub: Path, backup_dir: Path | None, keep: int | None = None) ->
     tmp = dst.with_name(dst.name + ".part")
     try:
         shutil.copy2(epub, tmp)
+        if expected_digest is not None and file_sha256(tmp) != expected_digest:
+            raise DigestMismatch(f"the book changed since it was validated: {epub}")
         for i in range(2 + excess, highest + 1):
             os.replace(
                 dst.with_name(dst.name + str(i)),
@@ -125,7 +161,13 @@ def _atomic_temp_path(target: Path) -> Path:
     return target.with_name(f".bindery-{digest}.tmp")
 
 
-def atomic_replace(target: Path, new_file: Path) -> None:
+def atomic_replace(
+    target: Path,
+    new_file: Path,
+    *,
+    expected_target: str | None = None,
+    expected_source: str | None = None,
+) -> None:
     """Replace `target` with the contents of `new_file`, atomically and in place.
 
     `new_file` is copied into the target's directory first so the final os.replace is a
@@ -134,6 +176,11 @@ def atomic_replace(target: Path, new_file: Path) -> None:
     library. The temp name is `<name>.bindery.tmp`, shortened to a hashed
     `.bindery-<digest>.tmp` when the suffixed name would exceed the 255-byte
     filename limit (#266).
+
+    `expected_source` pins the staged copy to the bytes the gate accepted, and
+    `expected_target` pins the file being replaced to the bytes the run read.
+    The target check is the last step before the rename; a mismatch raises
+    DigestMismatch and leaves the target alone.
     """
     # A fresh format's destination does not exist yet; a replacement
     # inherits the original's mode.
@@ -144,6 +191,8 @@ def atomic_replace(target: Path, new_file: Path) -> None:
         os.chmod(tmp, mode)
         with open(tmp, "rb") as fh:
             os.fsync(fh.fileno())
+        require_digest(tmp, expected_source, "the repaired candidate")
+        require_digest(target, expected_target, "the book")
         os.replace(tmp, target)
     except BaseException:
         tmp.unlink(missing_ok=True)
@@ -227,10 +276,6 @@ def guess_calibre_id(epub: Path) -> str | None:
     return match.group(1) if match else None
 
 
-class FormatInstallError(OSError):
-    """A catalogue write failed. The caller still owns the repaired candidate."""
-
-
 class _UnverifiedBookId(Exception):
     """A book id whose link to the target file could not be verified against
     metadata.db: the data row must never be updated from this file."""
@@ -292,7 +337,12 @@ def _verify_guess(
 
 
 def install_format(
-    target: Path, new_file: Path, resolver: CalibreIdResolver | None = None
+    target: Path,
+    new_file: Path,
+    resolver: CalibreIdResolver | None = None,
+    *,
+    expected_target: str | None = None,
+    expected_source: str | None = None,
 ) -> None:
     """Install a repaired EPUB through cquarry's writer.
 
@@ -304,7 +354,20 @@ def install_format(
     A stray whose name diverges from the name cquarry derives for its book
     falls back to the guarded add_format two-step, registering under the
     stray's own name.
+
+    `expected_target` and `expected_source` are the SHA-256 digests of the book
+    the run reviewed and of the candidate the gate accepted. Every route checks
+    both before it replaces anything.
     """
+
+    def save_in_place() -> None:
+        atomic_replace(
+            target,
+            new_file,
+            expected_target=expected_target,
+            expected_source=expected_source,
+        )
+
     calibre_id: str | None = None
     guess_only = False
     if resolver is not None:
@@ -322,7 +385,7 @@ def install_format(
             "(not in metadata.db, no (id) directory). Saving in place instead.",
             file=sys.stderr,
         )
-        atomic_replace(target, new_file)
+        save_in_place()
         return
 
     if resolver is not None:
@@ -341,7 +404,7 @@ def install_format(
             "library, CALIBRE_DBPATH unset or missing). Saving in place instead.",
             file=sys.stderr,
         )
-        atomic_replace(target, new_file)
+        save_in_place()
         return
 
     from cquarry.helpers import is_safe_file_name
@@ -395,10 +458,12 @@ def install_format(
                         f"{target.name} is a distinct file from book {calibre_id}'s "
                         f"catalogued EPUB ({catalogued.name}); the row stands"
                     )
-                with catalogued.open("rb") as stream:
-                    expected_digest = hashlib.file_digest(stream, "sha256").hexdigest()
                 wdb.replace_format_file(
-                    int(calibre_id), "EPUB", new_file, expected_digest=expected_digest
+                    int(calibre_id),
+                    "EPUB",
+                    new_file,
+                    expected_digest=expected_target or file_sha256(catalogued),
+                    expected_source_digest=expected_source,
                 )
             else:
                 registering_new = True
@@ -437,8 +502,15 @@ def install_format(
                 # agrees with the stray's own name; a divergent name aborts
                 # the batch and the handler below re-registers through the
                 # guarded two-step, which places the file under its own name.
+                # cquarry takes no destination digest for a file without a
+                # row, so the stray is checked here, under the write lock.
+                require_digest(target, expected_target, "the book")
                 wdb.add_format_file(
-                    int(calibre_id), "EPUB", new_file, adopt_untracked=True
+                    int(calibre_id),
+                    "EPUB",
+                    new_file,
+                    adopt_untracked=True,
+                    expected_source_digest=expected_source,
                 )
                 registered = Path(
                     wdb.catalogued_format_path(int(calibre_id), "EPUB", verify=False)
@@ -474,7 +546,14 @@ def install_format(
                     )
                 dest_dir = Path(db_path).parent / book["path"]
                 dest_dir.mkdir(parents=True, exist_ok=True)
-                atomic_replace(dest_dir / f"{name}.epub", new_file)
+                destination = dest_dir / f"{name}.epub"
+                require_digest(target, expected_target, "the book")
+                atomic_replace(
+                    destination,
+                    new_file,
+                    expected_target=expected_target if destination.exists() else None,
+                    expected_source=expected_source,
+                )
                 placed = True
                 wdb.add_format(int(calibre_id), "EPUB", name, new_file.stat().st_size)
         except _UnverifiedBookId as e:
@@ -484,7 +563,7 @@ def install_format(
                 # The repair is never lost to a catalog mismatch: save it in
                 # place (the path the file already lives at) and say what
                 # happened.
-                atomic_replace(target, new_file)
+                save_in_place()
                 placed = True
             print(
                 f"WARNING: {e}; saving the repaired file in place and leaving the "
@@ -498,7 +577,7 @@ def install_format(
                 # The repair must never be lost to a database problem: save
                 # it in place (same path the library already knows) and say
                 # what happened.
-                atomic_replace(target, new_file)
+                save_in_place()
                 placed = True
             print(
                 f"WARNING: the repaired file for book {calibre_id} was saved in "
@@ -511,7 +590,7 @@ def install_format(
         if not placed:
             # The repair is never lost to a catalog mismatch: save it in place
             # (the path the file already lives at) and say what happened.
-            atomic_replace(target, new_file)
+            save_in_place()
             placed = True
         print(
             f"WARNING: {e}; saving the repaired file in place and leaving the "
@@ -529,7 +608,7 @@ def install_format(
         if not placed:
             # The repair must never be lost to a database problem: save it in
             # place (same path the library already knows) and say what happened.
-            atomic_replace(target, new_file)
+            save_in_place()
             placed = True
         print(
             f"WARNING: the repaired file for book {calibre_id} was saved in "

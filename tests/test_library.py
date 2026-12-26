@@ -1,6 +1,9 @@
 """Tests for the in-place library replacement: it must be atomic, preserve the path
 and mode, and back up when asked."""
 
+import contextlib
+import hashlib
+import io
 import os
 import sqlite3
 import stat
@@ -11,6 +14,8 @@ from unittest import mock
 
 from bindery.library import (
     CalibreIdResolver,
+    DigestMismatch,
+    FormatInstallError,
     atomic_replace,
     backup_path,
     guess_calibre_id,
@@ -457,6 +462,76 @@ class TestInstallFormat(unittest.TestCase):
         self.assertEqual(self._rows(), [("EPUB", "Title - Author", 10)])
         self.assertEqual(self._dirtied(), [])
         self.assertEqual(list(self.epub.parent.glob(".cquarry-format-*")), [])
+
+    def test_digest_mismatches_leave_the_catalogue_and_file_alone(self):
+        # Issues #319 and #324: the catalogued route, with the reviewed
+        # source gone and with the candidate altered.
+        source = hashlib.sha256(b"EPUB").hexdigest()
+        candidate = hashlib.sha256(b"REPAIRED").hexdigest()
+        resolver = CalibreIdResolver(self.root)
+        for on_disk, staged in ((b"SWAP", b"REPAIRED"), (b"EPUB", b"ALTERED!")):
+            with self.subTest(on_disk=on_disk, staged=staged):
+                self.epub.write_bytes(on_disk)
+                self.new.write_bytes(staged)
+                with self.assertRaises(FormatInstallError):
+                    install_format(
+                        self.epub,
+                        self.new,
+                        resolver,
+                        expected_target=source,
+                        expected_source=candidate,
+                    )
+                self.assertEqual(self.epub.read_bytes(), on_disk)
+                self.assertEqual(self.new.read_bytes(), staged)
+                self.assertEqual(self._rows(), [("EPUB", "Title - Author", 10)])
+                self.assertEqual(self._dirtied(), [])
+        self.epub.write_bytes(b"EPUB")
+        self.new.write_bytes(b"REPAIRED")
+        install_format(
+            self.epub,
+            self.new,
+            resolver,
+            expected_target=source,
+            expected_source=candidate,
+        )
+        self.assertEqual(self.epub.read_bytes(), b"REPAIRED")
+
+    def test_digest_mismatches_refuse_an_adopted_stray(self):
+        # The adoption route: a book row, a file, and no EPUB row. The second
+        # name diverges from the one cquarry derives, which is the two-step.
+        source = hashlib.sha256(b"EPUB").hexdigest()
+        candidate = hashlib.sha256(b"REPAIRED").hexdigest()
+        for number, name in enumerate(("Title - Author", "Odd name")):
+            for on_disk, staged in ((b"SWAP", b"REPAIRED"), (b"EPUB", b"ALTERED!")):
+                with self.subTest(name=name, on_disk=on_disk):
+                    root = make_library(
+                        Path(self.tmp.name) / f"adopt{number}-{on_disk.decode()}"
+                    )
+                    con = sqlite3.connect(root / "metadata.db")
+                    con.execute("DELETE FROM data")
+                    con.commit()
+                    con.close()
+                    book_dir = root / "Author" / "Title (1)"
+                    stray = book_dir / f"{name}.epub"
+                    (book_dir / "Title - Author.epub").rename(stray)
+                    stray.write_bytes(on_disk)
+                    self.new.write_bytes(staged)
+                    with (
+                        mock.patch.dict(os.environ, {"CALIBRE_DBPATH": str(root)}),
+                        contextlib.redirect_stderr(io.StringIO()),
+                        self.assertRaises(DigestMismatch),
+                    ):
+                        install_format(
+                            stray,
+                            self.new,
+                            expected_target=source,
+                            expected_source=candidate,
+                        )
+                    self.assertEqual(stray.read_bytes(), on_disk)
+                    self.assertEqual(self._rows(root), [])
+                    self.assertEqual(
+                        [p.name for p in book_dir.glob("*.epub")], [stray.name]
+                    )
 
     def test_guess_fallback_uses_calibre_dbpath(self):
         # No resolver: the legacy (id) guess plus CALIBRE_DBPATH (the old
