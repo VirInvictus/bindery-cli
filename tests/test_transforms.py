@@ -28,6 +28,7 @@ from bindery.transforms import (
     fix_stray_close,
     fix_svg_dup_ids,
     fix_unbound_prefixes,
+    fix_unclosed_inline,
     fix_unterminated_attr,
     self_close_void,
     strip_attrs_in_start_tags,
@@ -1705,6 +1706,56 @@ class TestUnwrapBlockInInlineBalance(unittest.TestCase):
             "<span>" * 40000 + "<p>x</p>" + "</span>" * 40000,
         ):
             unwrap_block_in_inline(doc)
+        self.assertLess(time.perf_counter() - start, 5.0)
+
+
+class TestFixUnclosedInline(unittest.TestCase):
+    """Issue #267: formatting tags left open at a block's end."""
+
+    FIXED = (
+        ("<p><b>HETZAUS FOLLY</p>", "<p><b>HETZAUS FOLLY</b></p>", 1),
+        ("<p><b><i>x</p><p>y</p>", "<p><b><i>x</i></b></p><p>y</p>", 2),
+        ("<P><B class='t'>x</P>", "<P><B class='t'>x</B></P>", 1),
+        ("<li><i>a<br>b</li>", "<li><i>a<br>b</i></li>", 1),
+        ("<p>a</b></p><p><i>c</p>", "<p>a</b></p><p><i>c</i></p>", 1),
+        ("<i><p>T <b>x</b></i></p>", "<p><i>T <b>x</b></i></p>", 1),
+        ("<i class='n'> <p k='v'>T</i> </p>", " <p k='v'><i class='n'>T</i> </p>", 1),
+        ("<p><!-- </b> --><b>x</p>", "<p><!-- </b> --><b>x</b></p>", 1),
+    )
+    UNTOUCHED = (
+        "<p><b>fine</b></p>",
+        "<p><b>one</p><p>two</b></p>",  # the bold may be meant for both
+        "<p><a href='x'>link</p>",
+        "<div><b>x<p>y</p></div>",
+        "<div><p>x</div>",
+        "<i><p>a</p><p>b</i></p>",
+        "<i>lead<p>b</i></p>",
+        "<i><p>b</i> tail</p>",
+        "<i id='k'><p>b</i></p>",
+        "<b><i>x</b></i>",
+        "<p><b>x</p><div>",
+        "<script>'<p><b>x</p>'</script>",
+        "<!-- <p><b>x</p> -->",
+    )
+
+    def test_missing_and_crossed_ends_are_repaired_once(self):
+        for doc, expected, count in self.FIXED:
+            with self.subTest(doc=doc):
+                out, n = fix_unclosed_inline(doc)
+                self.assertEqual((out, n), (expected, count))
+                self.assertEqual(fix_unclosed_inline(out), (out, 0))
+
+    def test_uncertain_shapes_are_left_alone(self):
+        for doc in self.UNTOUCHED:
+            with self.subTest(doc=doc):
+                self.assertEqual(fix_unclosed_inline(doc), (doc, 0))
+
+    def test_deep_nesting_stays_linear(self):
+        import time
+
+        start = time.perf_counter()
+        for doc in ("<div>" * 40000 + "</b>" * 40000, "<b>" * 40000 + "<p>" * 40000):
+            fix_unclosed_inline(doc)
         self.assertLess(time.perf_counter() - start, 5.0)
 
 

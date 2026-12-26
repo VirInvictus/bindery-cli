@@ -78,8 +78,10 @@ from .transforms import (
     fix_stray_close,
     fix_svg_dup_ids,
     fix_unbound_prefixes,
+    fix_unclosed_inline,
     fix_unterminated_attr,
     has_image_element,
+    is_bare_fragment,
     outside_protected_map,
     rewrite_css_references,
     rewrite_markup_references,
@@ -92,6 +94,7 @@ from .transforms import (
     unwrap_block_in_inline,
     unwrap_illegal_tags,
     walk_attrs,
+    wrap_bare_fragment,
 )
 from .watermark import strip_watermark_html
 
@@ -426,6 +429,8 @@ class RepairFlags:
     misnested_inline: bool = False
     stray_close: bool = False
     unterminated_attr: bool = False
+    unclosed_inline: bool = False
+    bare_xhtml: bool = False
     unbound_prefix: bool = False
     unique_identifier: bool = False
     rewire_package_uid: bool = False
@@ -4524,6 +4529,8 @@ class _ContentFixCtx:
     nav_documents: frozenset[str]
     doc_titles: dict[str, str]
     book_title: str | None
+    # Manifest XHTML documents in source spelling; read by the fragment wrap.
+    xhtml_docs: frozenset[str]
     path_recovery: _PathRecovery | None
     space_renames: dict[str, str]
     space_resolved: dict[str, str]
@@ -4560,7 +4567,22 @@ def _content_fix_pipeline(
     src_doc_dir = posixpath.dirname(src_doc_name)
     counts: dict[str, int] = {}
     refused = 0
+    # Before the core pass: its prolog fix reads any text ahead of the first tag
+    # as junk, and in a bare fragment that would be content.
+    wrapped = (
+        flags.bare_xhtml
+        and _norm_path(src_doc_name) in ctx.xhtml_docs
+        and is_bare_fragment(text)
+    )
+    if wrapped:
+        text = wrap_bare_fragment(
+            text,
+            _XHTML11_DOCTYPE if (ctx.pkg_major or 2) < 3 else "<!DOCTYPE html>",
+            ctx.doc_titles.get(_norm_path(src_doc_name)) or ctx.book_title or "Unknown",
+        )
     text, counts = apply_transforms(text, HTML_TRANSFORMS)
+    if wrapped:
+        counts["bare_xhtml_wrapped"] = 1
     if flags.cdata_terminator:
         text, n = fix_cdata_terminator(text)
         if n:
@@ -4595,9 +4617,14 @@ def _content_fix_pipeline(
         text, n = add_img_alt(text)
         if n:
             counts["img_alt_added"] = n
-    # The XML-structural pair runs before --reserialize so the
+    # The XML-structural repairs run before --reserialize so the
     # html5lib rebuild only sees documents still broken after the
-    # narrow repairs had their turn.
+    # narrow repairs had their turn. The unclosed inline goes first: a stray
+    # end tag may be the one it is missing.
+    if flags.unclosed_inline:
+        text, n = fix_unclosed_inline(text)
+        if n:
+            counts["fix_unclosed_inline"] = n
     if flags.stray_close:
         text, n = fix_stray_close(text)
         if n:
@@ -5996,6 +6023,10 @@ def repair_epub(
     own `>` (`<p class="footnote>` -> `<p class="footnote">`; the RSC-016
     'must not contain the < character' fatal). It runs before the tag-shape
     readers, which an open value otherwise lies to.
+    With `unclosed_inline`, end a formatting element where its block ends
+    (`<p><b>Text</p>`), and move one that crosses its only block inside it.
+    With `bare_xhtml`, put a document shell around a manifest XHTML file that
+    holds body markup alone.
     With `unbound_prefix`, bind a prefix the OPF never declares in scope
     inline on the element that uses it (the Calibre embed scar: one dc:
     element carries `ns0:scheme` while the xmlns declaration sits on a
@@ -6030,6 +6061,7 @@ def repair_epub(
         or flags.repoint_moved_fragments
         or flags.repoint_missing_paths
         or flags.missing_title
+        or flags.bare_xhtml
         or flags.strip_pagination
         or flags.item_properties
         or flags.declare_missing
@@ -6136,7 +6168,9 @@ def repair_epub(
                     if path is not None:
                         nav_documents.add(path)
         doc_titles, book_title = (
-            _package_title_sources(zin, profile) if flags.missing_title else ({}, None)
+            _package_title_sources(zin, profile)
+            if flags.missing_title or flags.bare_xhtml
+            else ({}, None)
         )
         path_recovery = (
             _plan_path_recovery(zin, profile, layout, stub_renamed)
@@ -6154,6 +6188,15 @@ def repair_epub(
             nav_documents=frozenset(nav_documents),
             doc_titles=doc_titles,
             book_title=book_title,
+            xhtml_docs=frozenset(
+                path
+                for path, media in _manifest_media_type_map(
+                    profile.text or "", profile.directory
+                ).items()
+                if media == "application/xhtml+xml"
+            )
+            if flags.bare_xhtml
+            else frozenset(),
             path_recovery=path_recovery,
             space_renames=layout.renames,
             space_resolved=layout.resolved,

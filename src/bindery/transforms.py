@@ -677,6 +677,10 @@ def unwrap_block_in_inline(s: str) -> tuple[str, int]:
     return "".join(out), count
 
 
+def _id_bearing(tag: str) -> bool:
+    return any(name.lower() in ("id", "xml:id") for name, *_ in walk_attrs(tag, 1))
+
+
 def _moved_id(
     span: str, block: re.Match[str], taken: set[int]
 ) -> list[tuple[int, int, str]] | None:
@@ -689,11 +693,7 @@ def _moved_id(
     ]
     if not ids:
         return []
-    if (
-        len(ids) > 1
-        or block.start() in taken
-        or any(name.lower() in ("id", "xml:id") for name, *_ in walk_attrs(block[0], 1))
-    ):
+    if len(ids) > 1 or block.start() in taken or _id_bearing(block[0]):
         return None
     taken.add(block.start())
     at = block.end(2)
@@ -1804,6 +1804,152 @@ def fix_stray_close(s: str) -> tuple[str, int]:
         last = end
     out.append(s[last:])
     return "".join(out), len(removals)
+
+
+# --fix-unclosed-inline (issue #267). The formatting elements whose whole effect
+# is styling the text they hold. `a` is absent: where a link ends is meaning.
+_FORMATTING = frozenset(
+    "b i em strong u s strike small big sub sup tt code cite span".split()
+)
+_TEXT_BLOCKS = frozenset("p h1 h2 h3 h4 h5 h6 div li dt dd td th blockquote".split())
+
+
+class _Frame:
+    """One open element on the unclosed-inline walk."""
+
+    __slots__ = ("name", "tag", "has_block")
+
+    def __init__(self, name: str, tag: re.Match[str]):
+        self.name = name
+        self.tag = tag
+        self.has_block = False
+
+
+def fix_unclosed_inline(s: str) -> tuple[str, int]:
+    """End a formatting element where its block ends, and put one that
+    crosses its only block inside that block.
+
+    Opt-in (--fix-unclosed-inline), for two shapes that are always a fatal
+    parse error:
+
+    - `<p><b>Text</p>`: the missing end tag is written before the block's own.
+    - `<i><p>Text</i></p>`: the start tag moves inside the block, so the same
+      text keeps the same formatting.
+
+    The document is returned untouched when any other element is crossed or
+    left open, or when an end tag later in the document could be the missing
+    one: then the author's intended span is not known.
+    """
+    view = _mask_protected(s)
+    stack: list[_Frame] = []
+    open_names: Counter[str] = Counter()
+    edits: list[tuple[int, int, str]] = []
+    closed_here: set[str] = set()
+    count = 0
+    raw_until = 0
+    for tag in _ANY_TAG_RE.finditer(view):
+        if tag.start() < raw_until:
+            continue
+        name = tag[2].lower()
+        if not tag[1]:
+            if name in _TEXT_BLOCKS:
+                for frame in reversed(stack):
+                    if frame.has_block:
+                        break  # and so do all the frames around it
+                    frame.has_block = True
+            if name in _VOID_NAMES or tag[0].endswith("/>"):
+                continue
+            if name in _RAW_TEXT_END:
+                end = _RAW_TEXT_END[name].search(view, tag.end())
+                if end is None:
+                    return s, 0
+                raw_until = end.end()
+                continue
+            stack.append(_Frame(name, tag))
+            open_names[name] += 1
+            continue
+        if stack and stack[-1].name == name:
+            stack.pop()
+            open_names[name] -= 1
+            continue
+        if not open_names[name]:
+            if name in closed_here:
+                return s, 0  # this may be the end tag that was missing
+            continue  # a stray end tag, --fix-stray-close's shape
+        if name in _TEXT_BLOCKS:
+            closers = []
+            while stack[-1].name != name:
+                frame = stack.pop()
+                if frame.name not in _FORMATTING or frame.has_block:
+                    return s, 0
+                closers.append(f"</{frame.tag[2]}>")
+                closed_here.add(frame.name)
+                open_names[frame.name] -= 1
+                count += 1
+            stack.pop()
+            open_names[name] -= 1
+            edits.append((tag.start(), tag.start(), "".join(closers)))
+            continue
+        # A formatting end tag inside the one block its element opened around.
+        inner, outer = stack[-1], stack[-2] if len(stack) > 1 else None
+        after = _ANY_TAG_RE.search(view, tag.end())
+        if (
+            outer is None
+            or outer.name != name
+            or name not in _FORMATTING
+            or inner.name not in _TEXT_BLOCKS
+            or inner.has_block
+            or _id_bearing(outer.tag[0])
+            or view[outer.tag.end() : inner.tag.start()].strip()
+            or after is None
+            or not after[1]
+            or after[2].lower() != inner.name
+            or view[tag.end() : after.start()].strip()
+        ):
+            return s, 0
+        edits.append((*outer.tag.span(), ""))
+        edits.append((inner.tag.end(), inner.tag.end(), outer.tag[0]))
+        del stack[-2]
+        open_names[name] -= 1
+        count += 1
+    if not count or stack:
+        return s, 0
+    out, at = [], 0
+    for start, end, new in sorted(edits):
+        out += [s[at:start], new]
+        at = end
+    out.append(s[at:])
+    return "".join(out), count
+
+
+# --wrap-bare-xhtml (issue #267). A fragment opens with one of these; anything
+# else (text, svg, a script) is not a page body and is left alone.
+_FRAGMENT_START_RE = re.compile(
+    r"\ufeff?\s*<(?:p|div|h[1-6]|blockquote|ul|ol|dl|table|pre|hr|a|b|i|em|strong|u"
+    r"|small|span|img|br|center)(?=[\s/>])",
+    re.IGNORECASE,
+)
+_DOCUMENT_MARKUP_RE = re.compile(
+    r"<\?xml[\s?]|<!doctype\b|</?(?:html|head|body|frameset)(?=[\s/>])", re.IGNORECASE
+)
+
+
+def is_bare_fragment(s: str) -> bool:
+    """True when a page is body markup alone, with no document around it."""
+    return bool(
+        _FRAGMENT_START_RE.match(s)
+        and not _DOCUMENT_MARKUP_RE.search(_mask_protected(s))
+    )
+
+
+def wrap_bare_fragment(s: str, doctype: str, title: str) -> str:
+    """Put the declaration, DOCTYPE, head and body around a bare fragment."""
+    return (
+        f'<?xml version="1.0" encoding="utf-8"?>\n{doctype}\n'
+        '<html xmlns="http://www.w3.org/1999/xhtml">\n'
+        f"<head>\n<title>{_xml_escape(title)}</title>\n</head>\n<body>\n"
+        f"{s.removeprefix(chr(0xFEFF))}\n</body>\n</html>\n"
+    )
 
 
 # An attribute value whose closing quote is missing before the tag's own `>`:

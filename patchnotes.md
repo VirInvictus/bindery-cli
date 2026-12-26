@@ -1,5 +1,22 @@
 # bindery-cli Patch Notes
 
+## v1.27.0 (2026-12-26): Repair unclosed inline elements and bare XHTML fragments
+
+Two more fatal parse errors that can be repaired without guessing, each
+behind its own flag (issue #267).
+
+- `--fix-unclosed-inline` ends a formatting tag where its block ends
+  (`<p><b>Text</p>`), and moves one that crosses its only block inside that
+  block (`<i><p>Text</i></p>`). Links are never closed this way, and the
+  document is left alone when a later end tag could be the missing one.
+- `--wrap-bare-xhtml` puts the declaration, DOCTYPE, head and body around a
+  manifest XHTML file that holds body markup and nothing else. It reads the
+  file before the core pass, so no leading text can be lost.
+
+The omnibus from the report goes from 2 fatals to none.
+
+Suite: 1571 tests.
+
 ## v1.26.4 (2026-12-26): Correct the manual, contracts and PyPI links
 
 The manual, the contracts and the package page, corrected against the code.

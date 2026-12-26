@@ -19,7 +19,7 @@ it does not attempt to fix arbitrary schema (RSC-005) violations, which are usua
 harmless to readers and not safely mechanizable.
 
 The deliberate exceptions to "semantics-preserving" come in opt-in groups. The
-fifty-six **structural repairs** (`--fix-opf-scheme`, `--fix-empty-body`, `--fix-missing-title`,
+fifty-eight **structural repairs** (`--fix-opf-scheme`, `--fix-empty-body`, `--fix-missing-title`,
 `--fix-id-colons`, `--fix-page-map`, `--strip-epub3-attrs`, `--downgrade-epub3-tags`, `--wrap-blockquote-inline`,
 `--relocate-table-filepos`,
 `--unwrap-block-in-inline`, `--strip-invalid-value`, `--unwrap-illegal-tags`,
@@ -27,7 +27,8 @@ fifty-six **structural repairs** (`--fix-opf-scheme`, `--fix-empty-body`, `--fix
 `--prune-dangling-ncx-targets`, `--encode-url-spaces`, `--fix-container`,
 `--fix-media-types`, `--fix-cover`, `--fix-comment-double-hyphen`, `--fix-svg-dup-ids`,
 `--fix-duplicate-ids`, `--fix-cdata-terminator`, `--fix-misnested-inline`,
-`--fix-stray-close`, `--fix-unterminated-attr`, `--fix-unbound-prefix`,
+`--fix-stray-close`, `--fix-unterminated-attr`, `--fix-unclosed-inline`, `--wrap-bare-xhtml`,
+`--fix-unbound-prefix`,
 `--fix-unique-identifier`, `--fix-package-version`, `--fix-doctype`,
 `--fix-ncx-ref`, `--dedupe-opf-entries`, `--strip-empty-identifiers`,
 `--fix-spine-mimes`,
@@ -634,6 +635,22 @@ EPUB 2 declaration).
   between, `</body>` included); raw-text elements (`script`, `style`) are skipped to
   their end tag so JS/CSS text is never read as markup; the walk stops at an unclosed
   comment or CDATA opener, where the parser stops reading markup too.
+- **`--fix-unclosed-inline`**: two shapes that always stop the parser. A formatting
+  element (`b`, `i`, `em`, `strong`, `u`, `s`, `span` and the like, never `a`) still open
+  when its block ends gets its end tag there: `<p><b>Text</p>` becomes
+  `<p><b>Text</b></p>`. One that crosses its only block (`<i><p>Text</i></p>`) has its
+  start tag moved inside that block, so the same text keeps the same formatting; it must
+  carry no id and hold nothing but the block. The whole document is left untouched when
+  a matching end tag appears later (the span may have been meant to run on), when the
+  open element holds a block, or when any other element is crossed or left open. It
+  runs before `--fix-stray-close`, which would remove that later end tag.
+- **`--wrap-bare-xhtml`**: put an XML declaration, DOCTYPE, `<head>` and `<body>` around
+  a manifest `application/xhtml+xml` file that opens directly with body markup. The
+  DOCTYPE is XHTML 1.1 below EPUB 3 and `<!DOCTYPE html>` from EPUB 3. The title is the
+  document's table-of-contents label, then the package title, then `Unknown`. A file that
+  opens with text, or carries any `html`, `head`, `body` or `frameset` tag, DOCTYPE or XML
+  declaration, is left alone. The test reads the source text before the core pass, whose
+  prolog fix would drop leading text.
 - **`--fix-unterminated-attr`**: close an attribute value left open to the tag's own
   `>` (`<p class="footnote>` -> `<p class="footnote">`; the parser swallows prose into
   the value until the next quote, meets a `<`, and dies with the RSC-016 fatal "the

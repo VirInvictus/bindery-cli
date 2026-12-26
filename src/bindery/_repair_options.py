@@ -321,6 +321,33 @@ _REPAIR_SPECS: dict[str, list[RepairSpec]] = {
             counters=("fix_unterminated_attr",),
         ),
         RepairSpec(
+            "fix_unclosed_inline",
+            "close formatting tags left open at a block's end (<p><b>Text</p>)",
+            "Close a formatting element left open when its block ends: "
+            "`<p><b>Text</p>` becomes `<p><b>Text</b></p>`. When the element crosses "
+            "its only block (`<i><p>Text</i></p>`), its start tag moves inside the "
+            "block instead."
+            "\n\n"
+            "Links are never closed this way. The document is left alone when a "
+            "matching end tag appears later, when the element holds a block of its "
+            "own, or when any other element is crossed or left open.",
+            flag_field="unclosed_inline",
+            counters=("fix_unclosed_inline",),
+        ),
+        RepairSpec(
+            "wrap_bare_xhtml",
+            "add the missing document around an XHTML file that is only a fragment",
+            "Put an XML declaration, DOCTYPE, head and body around a manifest XHTML "
+            "file that starts straight at its body markup. The DOCTYPE follows the "
+            "package version. The title comes from the table of contents, then the "
+            "package title."
+            "\n\n"
+            "A file that starts with text, or that carries any `<html>`, `<head>`, "
+            "`<body>`, DOCTYPE or XML declaration, is left alone.",
+            flag_field="bare_xhtml",
+            counters=("bare_xhtml_wrapped",),
+        ),
+        RepairSpec(
             "fix_cdata_terminator",
             "complete truncated /*]]> closers in inline <style> blocks (CSS-008)",
             "Complete a truncated CDATA-terminator comment in an inline `<style>` "
