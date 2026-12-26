@@ -534,6 +534,25 @@ def _has_id_tokens(id_csv: str) -> bool:
     return any(part.strip() for part in id_csv.split(","))
 
 
+def _parse_calibre_ids(id_csv: str) -> tuple[list[int], list[tuple[str, str]]]:
+    """Comma-separated book ids, each once in the order given, and the refused
+    ones with the reason: `not a number` or `out of range`."""
+    ids: dict[int, None] = {}
+    refused: list[tuple[str, str]] = []
+    for raw in filter(None, (part.strip() for part in id_csv.split(","))):
+        try:
+            book_id = int(raw)
+        except ValueError:
+            refused.append((raw, "not a number"))
+            continue
+        # SQLite binds signed 64-bit integers, and Python reads wider ones.
+        if -(2**63) <= book_id < 2**63:
+            ids[book_id] = None
+        else:
+            refused.append((raw, "out of range"))
+    return list(ids), refused
+
+
 def _epubs_for_ids(root: Path, id_csv: str) -> list[Path] | None:
     """Resolve comma-separated Calibre book ids to EPUB paths via cquarry's
     get_format_path (the audit --id contract, sweep-shaped). Unresolvable ids
@@ -550,32 +569,11 @@ def _epubs_for_ids(root: Path, id_csv: str) -> list[Path] | None:
         print(f"error: cannot open {db_path}: {e}", file=sys.stderr)
         return None
     epubs: list[Path] = []
-    seen: set[int] = set()
     try:
-        for raw in id_csv.split(","):
-            raw = raw.strip()
-            if not raw:
-                continue
-            try:
-                bid = int(raw)
-            except ValueError:
-                print(
-                    f"warning: --id {raw!r} is not a number; skipped", file=sys.stderr
-                )
-                continue
-            # SQLite binds signed 64-bit integers; Python's int() accepts
-            # wider decimals, and the binding's OverflowError used to abort
-            # the whole scoped sweep with a traceback (issue #65). The same
-            # skip-and-warn policy as any other unresolvable id applies.
-            if not -(2**63) <= bid < 2**63:
-                print(
-                    f"warning: --id {raw!r} is out of range; skipped",
-                    file=sys.stderr,
-                )
-                continue
-            if bid in seen:
-                continue
-            seen.add(bid)
+        ids, refused = _parse_calibre_ids(id_csv)
+        for raw, reason in refused:
+            print(f"warning: --id {raw!r} is {reason}; skipped", file=sys.stderr)
+        for bid in ids:
             try:
                 epubs.append(Path(db.get_format_path(bid, "EPUB", verify=False)))
             except (ValueError, FileNotFoundError) as e:
@@ -2399,23 +2397,13 @@ def run_audit_cmd(args: argparse.Namespace) -> int:
                 file=sys.stderr,
             )
             return 2
-        id_list = [s.strip() for s in str(args.id).split(",") if s.strip()]
-        if not id_list:
+        book_ids, refused = _parse_calibre_ids(str(args.id))
+        if not book_ids and not refused:
             print("ERROR: --id requires at least one book id.", file=sys.stderr)
             return 2
-        for raw in id_list:
-            try:
-                bid = int(raw)
-            except ValueError:
-                print(f"ERROR: --id {raw!r} is not a book id.", file=sys.stderr)
-                rc = 2
-                continue
-            if not -(2**63) <= bid < 2**63:
-                print(f"ERROR: --id {raw!r} is out of range.", file=sys.stderr)
-                rc = 2
-                continue
-            if bid not in book_ids:
-                book_ids.append(bid)
+        for raw, reason in refused:
+            print(f"ERROR: --id {raw!r} is {reason}.", file=sys.stderr)
+            rc = 2
         if args.json and len(book_ids) > 1:
             # Each run_single writes the file wholesale; two ids would leave
             # only the second book's report behind with no warning.

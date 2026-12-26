@@ -174,7 +174,7 @@ The rules that bite. Each states the rule and the one reason behind it.
   (`non_utf8_docs_skipped`), never decoded with replacement. The same guard covers
   the stylesheet branches that the reference encodes select.
 
-### Audit (audit.py)
+### Audit (audit.py and _audit_*.py)
 
 - `_ANALYZERS` supplies the audit choices, analyzer verdicts, and library
   section order. Register a new analyzer there. The archive and spine

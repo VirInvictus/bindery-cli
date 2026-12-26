@@ -174,4 +174,4 @@ for a scan-quality check.
 Only `IMAGE-PAGE BOOK` books take the audit tag: the low-resolution
 fixed-layout class is a quality signal, the same shape as a THIN emptytext
 advisory. Thresholds live beside the analyzer
-(`_IMAGE_CARRIER_*`, `_LOW_RES_WIDTH` in `audit.py`).
+(`_IMAGE_CARRIER_*`, `_LOW_RES_WIDTH` in `_audit_shape.py`).

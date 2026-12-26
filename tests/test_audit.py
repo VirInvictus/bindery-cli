@@ -4,10 +4,12 @@ import json
 import os
 import pathlib
 import tempfile
+import types
 import unittest
 from unittest import mock
 
-from bindery import audit
+from bindery import _audit_book, audit
+from bindery._archive import resolve_href
 from tests.test_library import make_library
 
 ocr = audit
@@ -378,18 +380,34 @@ class TestExtensionlessSpineDocs(unittest.TestCase):
             self.assertIn("Ordinary chapter prose", book.docs["Text/html_split_000"])
 
 
-class TestPctDecode(unittest.TestCase):
-    def test_reserved_char(self):
-        self.assertEqual(
-            audit._pct_decode("Text/CR%21X_split.html"), "Text/CR!X_split.html"
+class TestResolveHref(unittest.TestCase):
+    """The one resolver behind the spine, nav, cover, ToC, and image lookups."""
+
+    def test_the_member_a_reference_names(self):
+        for href, base, member in (
+            ("Text/CR%21X_split.html", "", "Text/CR!X_split.html"),
+            # 'ö' is the two-byte run %C3%B6, which must decode together
+            ("a%C3%B6b", "", "aöb"),
+            ("50%-off", "", "50%-off"),
+            ("../Images/a.png#x", "OEBPS/Text", "OEBPS/Images/a.png"),
+            ("..\\Images\\a.png", "OEBPS/Text", "OEBPS/Images/a.png"),
+            ("a%23b.xhtml#frag", "OEBPS", "OEBPS/a#b.xhtml"),
+            ("./a//b.xhtml", "", "a/b.xhtml"),
+        ):
+            with self.subTest(href=href):
+                self.assertEqual(resolve_href(href, base), member)
+
+
+class TestContentEntities(unittest.TestCase):
+    def test_entity_spelled_text_counts_as_text(self):
+        # A converter may write a whole Cyrillic body as numeric references.
+        text = "".join(f"&#{ord(c)};" for c in "книжный импорт")
+        book = types.SimpleNamespace(
+            spine=["a"], docs={"a": f"<p>{text}&nbsp;the</p>"}, lang="en"
         )
-
-    def test_multibyte_utf8(self):
-        # 'ö' is the two-byte run %C3%B6, which must decode together, not per-byte
-        self.assertEqual(audit._pct_decode("a%C3%B6b"), "aöb")
-
-    def test_invalid_escape_left_literal(self):
-        self.assertEqual(audit._pct_decode("50%-off"), "50%-off")
+        result = audit.analyze_content(book)
+        self.assertEqual(result["nonlatin"], 13)
+        self.assertTrue(result["signature"])
 
 
 class TestPercentEncodedSpine(unittest.TestCase):
@@ -786,20 +804,22 @@ class TestVisibleTextCache(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             book = self._book(tmp)
             calls = []
-            real = audit._visible_text
-            audit._visible_text = lambda html: (calls.append(1), real(html))[1]
+            real = _audit_book._visible_text
+            _audit_book._visible_text = lambda html: (calls.append(1), real(html))[1]
             try:
                 audit.analyze_emptytext(book)
                 after_first = len(calls)
                 audit.analyze_ocr(book)
                 self.assertEqual(len(calls), after_first)  # ocr reused the cache
             finally:
-                audit._visible_text = real
+                _audit_book._visible_text = real
 
     def test_cached_text_matches_a_direct_extraction(self):
         with tempfile.TemporaryDirectory() as tmp:
             book = self._book(tmp)
-            direct = [audit._visible_text(book.docs.get(d, "")) for d in book.spine]
+            direct = [
+                _audit_book._visible_text(book.docs.get(d, "")) for d in book.spine
+            ]
             self.assertEqual(book.visible_texts(), direct)
 
 
@@ -2859,7 +2879,7 @@ class TestLibraryModeUnreadableAndShell(unittest.TestCase):
         # decompressed), so a cap of 1000 refuses exactly the body document
         root = self._library(self._epub_bytes(big=True))
         book_path = root / "Author" / "Title (1)" / "Title - Author.epub"
-        with mock.patch.object(audit, "_MAX_ENTRY_BYTES", 1000):
+        with mock.patch.object(_audit_book, "_MAX_ENTRY_BYTES", 1000):
             book = audit.load_book(book_path)
         self.assertIn("text.xhtml", book.corrupt)
         r = audit.analyze_corrupt(book)
@@ -2960,6 +2980,16 @@ class TestImagescan(unittest.TestCase):
             p = self._epub(tmp, [self._text_page()])
             book = audit.load_book(p)
         self.assertEqual(book.image_dims.get("img.png"), (800, 600))
+
+    def test_an_entity_in_an_image_reference_resolves(self):
+        page = self._carrier().replace("img.png", "a&amp;b.png")
+        book = types.SimpleNamespace(
+            spine=["t/p.xhtml"],
+            docs={"t/p.xhtml": page},
+            image_dims={"t/a&b.png": (640, 480)},
+            opf=None,
+        )
+        self.assertEqual(audit.analyze_imagescan(book)["median_width"], 640)
 
     def test_page_scan_spine_is_flagged(self):
         bodies = [self._carrier() for _ in range(8)] + [self._text_page()]

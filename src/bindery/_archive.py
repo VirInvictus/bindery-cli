@@ -31,6 +31,15 @@ def norm_path(path: str) -> str:
     return posixpath.normpath(unquote(path))
 
 
+def resolve_href(href: str, base: str = "") -> str:
+    """The archive member that `href` names from the directory `base`.
+
+    Drops the fragment, decodes percent escapes, and normalizes separators and dot
+    segments. Raw markup callers unescape entities first; an XML parser already has."""
+    path = unquote(href.split("#", 1)[0]).replace("\\", "/")
+    return posixpath.normpath(f"{base}/{path}" if base else path)
+
+
 class EpubArchive(zipfile.ZipFile):
     """Cache small source text entries without retaining media payloads.
 
