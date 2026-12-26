@@ -36,6 +36,7 @@ from ._phase_reports import (
     _phase3_decisions,
     _pre_post_summary,
 )
+from ._protection import ProtectedBook
 from ._repair_options import (
     _REPAIR_FLAG_TABLE,
     _add_repair_flags,
@@ -176,7 +177,18 @@ def process_book(
     else:
         remeasure = False
     repaired = workdir / "repaired.epub"
-    report = repair_epub(source, repaired, flags=flags)
+    try:
+        report = repair_epub(source, repaired, flags=flags)
+    except ProtectedBook as exc:
+        # No candidate exists, so there is nothing to measure, retry or write.
+        return Outcome(
+            epub,
+            "reject",
+            before if before is not None else census,
+            None,
+            f"protected: {exc}",
+            source_sha256=source_sha256,
+        )
     if not report:
         # A sweep-measured candidate keeps its measurement: the file is
         # unchanged, so its before counts ARE its after counts, and a
@@ -1082,9 +1094,8 @@ def run_library(args, *, phase1: bool = False, json_sink: dict | None = None) ->
                 continue
             if o.status == "reject":
                 rejected += 1
-                tqdm.write(
-                    f"  REJECT  {rel}\n            {o.before} -> {o.after}  {o.summary}"
-                )
+                measured = f"{o.before} -> {o.after}  " if o.after else ""
+                tqdm.write(f"  REJECT  {rel}\n            {measured}{o.summary}")
                 continue
             if o.status == "equal":
                 equal += 1
@@ -1409,7 +1420,11 @@ def _retry_rejected_repair(
     epubveri_binary: str | None,
 ) -> tuple[Outcome, str | None]:
     """Try each bounded single-flag omission through the existing gate."""
-    if outcome.status != "reject" or outcome.before is None:
+    if (
+        outcome.status != "reject"
+        or outcome.before is None
+        or outcome.after is None  # refused before a candidate existed
+    ):
         return outcome, None
     fired = fired_repair_specs(flags, outcome.fixes, outcome.renamed_entries)
     if len(fired) < 2:
@@ -1525,7 +1540,8 @@ def run_repair(args) -> int:
             record["error"] = f"{type(e).__name__}: {e}"
             emit(record)
             return 1
-        if getattr(args, "diff", None) and o.status != "error":
+        refused = o.status == "reject" and o.after is None
+        if getattr(args, "diff", None) and o.status != "error" and not refused:
             _print_repair_diff(
                 work / f"source{src.suffix}",
                 work / "repaired.epub",
@@ -1538,9 +1554,13 @@ def run_repair(args) -> int:
             print("no applicable fixes; nothing written.")
             return 0 if emit(base_record) else 1
         if o.status == "reject":
-            print(
-                f"repair REJECTED (regression): {o.before} -> {o.after}; nothing written."
-            )
+            if refused:
+                print(f"repair REFUSED ({o.summary}); nothing written.")
+            else:
+                print(
+                    f"repair REJECTED (regression): {o.before} -> {o.after}; "
+                    "nothing written."
+                )
             # Issue #226: the opt-in evidence names the oracle's first FATAL
             # or ERROR finding from the measurement the gate rejected
             # against; null when no located finding is available or under

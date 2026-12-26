@@ -21,7 +21,7 @@ import zipfile
 import zlib
 from collections import Counter
 from collections.abc import Callable, Iterable, Iterator
-from contextlib import ExitStack
+from contextlib import ExitStack, nullcontext
 from dataclasses import dataclass, field, replace
 from html import unescape
 from pathlib import Path
@@ -35,6 +35,7 @@ from xml.sax.saxutils import unescape as _xml_unescape
 from ._archive import TEXT_CACHE_BYTES, EpubArchive, read_archive_text
 from ._archive import norm_path as _norm_path
 from ._epub2_markup import repair_epub2_markup
+from ._protection import require_repairable
 from .pagination import (
     collect_internal_numbering,
     collect_runheads,
@@ -211,6 +212,19 @@ def _locate_opf(z: zipfile.ZipFile) -> str | None:
     if rootfile is not None:
         return rootfile.path
     return next((name for name in names if name.lower().endswith(".opf")), None)
+
+
+def _obfuscated_fonts(zin: EpubArchive) -> frozenset[str]:
+    """Refuse a signed or encrypted book before any candidate exists (#320)."""
+    opf = _locate_opf(zin)
+    media_types = (
+        _manifest_media_type_map(
+            zin.read_text(opf, errors="replace"), posixpath.dirname(opf)
+        )
+        if opf
+        else {}
+    )
+    return require_repairable(zin, media_types)
 
 
 def _plan_renames(existing: set[str]) -> dict[str, str]:
@@ -4797,10 +4811,10 @@ def _read_repair_profile(zin: EpubArchive, flags: RepairFlags) -> _RepairProfile
     # when uid is "" (the non-strict-UTF-8 OPF case: never drive a
     # mojibake uid into the NCX).
     wired_uid = None
-    if flags.rewire_package_uid and any(
-        name.casefold() == "meta-inf/encryption.xml" for name in zin.namelist()
-    ):
-        flags = replace(flags, rewire_package_uid=False)
+    if any(name.casefold() == "meta-inf/encryption.xml" for name in zin.namelist()):
+        # The package UID is the font-obfuscation key: changing which
+        # identifier it names would leave every obfuscated font unreadable.
+        flags = replace(flags, rewire_package_uid=False, unique_identifier=False)
     if uid is None and probe_opf is not None:
         if flags.rewire_package_uid:
             proposed, fixed = rewire_package_uid(probe_opf)
@@ -5072,7 +5086,10 @@ def _plan_case_collisions(
 
 
 def _plan_reference_layout(
-    zin: EpubArchive, profile: _RepairProfile, content_entries: set[zipfile.ZipInfo]
+    zin: EpubArchive,
+    profile: _RepairProfile,
+    content_entries: set[zipfile.ZipInfo],
+    fonts: frozenset[str],
 ) -> _ReferenceLayout:
     """Plan both archive spellings before reference checks or candidate writes."""
     flags = profile.flags
@@ -5101,6 +5118,10 @@ def _plan_reference_layout(
         else {}
     )
     space_renames.update(case_moves)
+    # encryption.xml names obfuscated fonts by path and is never edited.
+    for name in fonts:
+        space_renames.pop(name, None)
+        case_moves.pop(name, None)
     if space_renames:
         for i in zin.infolist():
             if (
@@ -5871,6 +5892,9 @@ def repair_epub(
 ) -> RepairReport:
     """Write a repaired copy of `src` to `dst`. Returns a RepairReport.
 
+    Raises ProtectedBook, before `dst` is created, when the book is signed or
+    its encryption descriptor covers anything but obfuscated fonts.
+
     With `fix_ids`, also rewrite invalid manifest ids in the OPF (off by default, since
     it touches the OPF; the dc: metadata is never altered, only item ids and their refs)
     and invalid ids in the NCX.
@@ -6020,6 +6044,7 @@ def repair_epub(
     reader = _LegacyXmlArchive if flags.transcode_xml_utf8 else EpubArchive
     with (
         reader(src, cache_bytes=cache_limit) as zin,
+        nullcontext(_obfuscated_fonts(zin)) as fonts,
         zipfile.ZipFile(dst, "w") as zout,
         ExitStack() as resources,
     ):
@@ -6073,7 +6098,7 @@ def repair_epub(
                     *css_texts, tags=tuple(EPUB3_DOWNGRADE_TAGS)
                 )
 
-        layout = _plan_reference_layout(zin, profile, content_entries)
+        layout = _plan_reference_layout(zin, profile, content_entries, fonts)
 
         census = _collect_package_census(zin, profile, layout)
         flags = census.flags

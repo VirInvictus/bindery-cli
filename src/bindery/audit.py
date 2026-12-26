@@ -101,6 +101,8 @@ from bindery.transforms import (
 from bindery.transforms import body_visible_text as _body_visible_text
 from bindery.transforms import visible_text as _visible_text
 
+from . import _protection
+from ._archive import norm_path
 from ._audit_analyzers import analyze_a11y as analyze_a11y
 from ._audit_analyzers import analyze_corrupt as analyze_corrupt
 from ._audit_analyzers import spine_integrity as spine_integrity
@@ -155,16 +157,6 @@ from bindery._ui import BOLD, GREEN, RED, RESET, YELLOW  # noqa: E402
 CONTAINER_NS = {"c": "urn:oasis:names:tc:opendocument:xmlns:container"}
 OPF_NS = "{http://www.idpf.org/2007/opf}"
 
-# Font-obfuscation algorithms (publisher embedding; the font is scrambled at
-# offset 0 but the entry decompresses fine). The ns.adobe.com URI is what
-# real-world ADE-processed files actually carry; the adobe.com/2005 form is
-# the spec text. Both must be recognized (Phase 16 prevalence study).
-OBFUSCATION_ALGOS = {
-    "http://www.idpf.org/2008/embedding",
-    "http://www.adobe.com/2005/pdf/enc#RC",
-    "http://ns.adobe.com/pdf/enc#RC",
-}
-
 
 class Book:
     """A decompressed EPUB: spine documents read once and shared by every
@@ -186,6 +178,8 @@ class Book:
         "ncx_path",
         "obfuscated",
         "obfuscated_declared",
+        "protected",
+        "conflicts",
         "opf",
         "opf_path",
         "spine",
@@ -211,6 +205,8 @@ class Book:
         dup_entries=0,
         obfuscated=None,
         obfuscated_declared=None,
+        protected=None,
+        conflicts=None,
         opf=None,
         ncx=None,
         ncx_path=None,
@@ -238,6 +234,10 @@ class Book:
             obfuscated_declared if obfuscated_declared is not None else set()
         )
         self.obfuscated = obfuscated if obfuscated is not None else []
+        # Why a repair would refuse the book, and the stored entries whose
+        # font-obfuscation declaration contradicts what they are (issue #320).
+        self.protected = protected if protected is not None else []
+        self.conflicts = conflicts if conflicts is not None else []
         # itemrefs that could not be resolved to an archive file (dangling
         # idref, decoded-href vs stored-name mismatch): a large count on an
         # EMPTY-verdict book is the diagnostic, not a content-less stub.
@@ -456,6 +456,8 @@ def load_book(path: Path) -> Book:
         # classifies its unreadable entries by algorithm.
         encrypted_names: set[str] = set()
         obfuscated_declared: set[str] = set()
+        conflicts: list[str] = []
+        target_types: dict[str, str] = {}
 
         def _read(name: str) -> bytes | None:
             """Fully read one entry (CRC + real decompression, not just the
@@ -504,6 +506,17 @@ def load_book(path: Path) -> Book:
             return blob
 
         def _readable_obfuscated() -> list[str]:
+            # A font algorithm proves nothing by itself: the target has to be
+            # a font, or the declaration contradicts the package (issue #320).
+            conflicts.extend(
+                _protection.contradictions(declarations, names, target_types)
+            )
+            obfuscated_declared.difference_update(conflicts)
+            protected.extend(
+                f"{d.target} is declared encrypted"
+                for d in declarations
+                if not d.obfuscated and d.target not in encrypted
+            )
             return [
                 n
                 for n in sorted(encrypted_names & obfuscated_declared)
@@ -517,28 +530,19 @@ def load_book(path: Path) -> Book:
             if ("META-INF/encryption.xml" in nameset)
             else None
         )
+        declarations: list[_protection.Declaration] = []
+        protected: list[str] = []
         if enc_blob:
-            for ed in (_safe_xml_parse(enc_blob) or _ET_EMPTY).iter():
-                if ed.tag.split("}")[-1] != "EncryptedData":
-                    continue
-                algo = ""
-                uri = ""
-                for child in ed.iter():
-                    local = child.tag.split("}")[-1]
-                    if local == "EncryptionMethod":
-                        algo = child.get("Algorithm") or ""
-                    elif local == "CipherReference" and child.get("URI"):
-                        uri = child.get("URI")
-                if not uri:
-                    continue
-                # Issue #246: normalize percent-encoded or ./-prefixed URIs to
-                # match ZIP member names unless the raw URI is itself stored.
-                if uri not in nameset:
-                    decoded_uri = _pct_decode(uri.strip()).replace("\\", "/")
-                    uri = os.path.normpath(decoded_uri).replace("\\", "/").lstrip("/")
-                encrypted_names.add(uri)
-                if algo in OBFUSCATION_ALGOS:
-                    obfuscated_declared.add(uri)
+            declarations, enc_problem = _protection.parse_encryption(enc_blob, names)
+            if enc_problem:
+                protected.append(enc_problem)
+            encrypted_names.update(d.target for d in declarations)
+            obfuscated_declared.update(d.target for d in declarations if d.obfuscated)
+        if _protection.SIGNATURES in nameset:
+            sig_blob = _read(_protection.SIGNATURES)
+            sig_problem = sig_blob and _protection.signature_problem(sig_blob)
+            if sig_problem:
+                protected.append(sig_problem)
 
         container_blob = _read("META-INF/container.xml")
         if container_blob is None:
@@ -561,6 +565,8 @@ def load_book(path: Path) -> Book:
                 dup_entries=dup_entries,
                 obfuscated=obfuscated,
                 obfuscated_declared=obfuscated_declared,
+                protected=protected,
+                conflicts=conflicts,
                 opf=None,
                 ncx=None,
                 nav_html="",
@@ -585,6 +591,8 @@ def load_book(path: Path) -> Book:
                 dup_entries=dup_entries,
                 obfuscated=obfuscated,
                 obfuscated_declared=obfuscated_declared,
+                protected=protected,
+                conflicts=conflicts,
                 opf=None,
                 ncx=None,
                 nav_html="",
@@ -610,6 +618,8 @@ def load_book(path: Path) -> Book:
                 dup_entries=dup_entries,
                 obfuscated=obfuscated,
                 obfuscated_declared=obfuscated_declared,
+                protected=protected,
+                conflicts=conflicts,
                 opf=None,
                 ncx=None,
                 nav_html="",
@@ -683,6 +693,11 @@ def load_book(path: Path) -> Book:
             for item_id, href in manifest.items()
             if (manifest_types.get(item_id) or "").lower() in _CONTENT_MEDIA_TYPES
         }
+
+        target_types.update(
+            (norm_path(full(href)), manifest_types.get(item_id) or "")
+            for item_id, href in manifest.items()
+        )
 
         # The single full pass: every archive entry is fully read here (the
         # CRC sweep), so the text analysis below runs on what actually
@@ -792,6 +807,8 @@ def load_book(path: Path) -> Book:
         dup_entries=dup_entries,
         obfuscated=obfuscated,
         obfuscated_declared=obfuscated_declared,
+        protected=protected,
+        conflicts=conflicts,
         opf=opf,
         opf_path=opf_path,
         ncx=ncx_text,
@@ -3040,14 +3057,18 @@ def _obfuscated_sections(hits) -> int:
     return 0
 
 
-def _dup_entry_sections(hits) -> int:
-    """Print standalone duplicate-archive-entry advisories; never a failure."""
-    if hits:
-        print(
-            f"{YELLOW}{BOLD}DUPLICATE ARCHIVE ENTRIES ({len(hits)};"
-            f" reported, not flagged){RESET}"
-        )
-        for book_id, title, tag, lines in sorted(hits):
+def _archive_advisory_sections(hits) -> int:
+    """Print duplicate-entry and protection advisories; never a failure."""
+    duplicates = [h for h in hits if h[3].get("dup_entries")]
+    protected = [h for h in hits if not h[3].get("dup_entries")]
+    for heading, group in (
+        ("DUPLICATE ARCHIVE ENTRIES", duplicates),
+        ("PROTECTED BOOKS", protected),
+    ):
+        if not group:
+            continue
+        print(f"{YELLOW}{BOLD}{heading} ({len(group)}; reported, not flagged){RESET}")
+        for book_id, title, tag, _, lines in sorted(group, key=lambda h: h[:3]):
             print(f"  {YELLOW}#{book_id}{RESET} [{tag}] {title}")
             for ln in lines:
                 print(f"    {ln}")
@@ -3147,7 +3168,7 @@ def run_library(
     analyzer_hits: dict[str, list[_AuditHit]] = {key: [] for key, _ in analyzers}
     corrupt_hits: list[tuple] = []
     obfuscated_hits: list[tuple] = []
-    dup_hits: list[tuple] = []
+    advisory_hits: list[tuple] = []
     spine_hits: list[tuple] = []
     spine_advisory: list[tuple] = []
     errors: list[tuple] = []
@@ -3185,7 +3206,7 @@ def run_library(
         elif corrupt_r["obfuscated_n"]:
             obfuscated_hits.append((book_id, title, tag, corrupt_r))
         elif c_status == "ADVISORY":
-            dup_hits.append((book_id, title, tag, c_lines))
+            advisory_hits.append((book_id, title, tag, corrupt_r, c_lines))
         # the archive verdict is always recorded: OBFUSCATED/ADVISORY (benign)
         # and OK come back from the verdict with problem False
         _record_verdict(record, "archive", (c_problem, c_status, c_lines))
@@ -3243,7 +3264,7 @@ def run_library(
     # a corrupt book exit 0 with "emptytext CLEAN".
     rc |= _corrupt_sections(corrupt_hits)
     rc |= _obfuscated_sections(obfuscated_hits)
-    rc |= _dup_entry_sections(dup_hits)
+    rc |= _archive_advisory_sections(advisory_hits)
     rc |= _spine_sections(spine_hits, spine_advisory)
 
     if errors:

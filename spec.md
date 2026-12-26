@@ -935,6 +935,33 @@ the destination's offsets; sharing the source's info repoints the open source
 archive's own name lookups into the output file mid-loop, and one drifted probe
 reads whole books as unreadable.
 
+### Signed and encrypted books
+
+`repair_epub` reads the book's own descriptors before it creates a candidate and
+refuses to rewrite the book when any of these hold:
+
+- `META-INF/signatures.xml` carries a `Signature`, or cannot be parsed.
+- `META-INF/encryption.xml` cannot be parsed, declares a DTD, declares an
+  `EncryptedData` with no target, or carries anything else.
+- It declares an entry under any algorithm that is not font obfuscation, whether or
+  not that entry is in the archive.
+- It declares font obfuscation on a stored entry that is not a font. The algorithm
+  is not proof: a content, style, image, or package suffix or media type contradicts it,
+  and an entry with neither a font suffix nor a font media type is not a font.
+- A ZIP member carries the encryption flag.
+
+The refusal applies to every entry point and every flag, `--no-validate`, `--force`, and
+`--reserialize` included. `repair`, `library`, and the run verbs record `reject` with a
+`protected:` summary, no `after` counts, and a null `candidate_sha256`; there is
+nothing to bisect. A ZIP-encrypted member keeps the `unreadable` status and its
+`encrypted` reason. The plugin logs `refused` and imports the original.
+
+A book whose only declarations are obfuscated fonts is repaired. An obfuscation
+declaration for a file the archive does not carry is stale and harmless. Descriptors
+are copied through and never edited, so an obfuscated font keeps its archive name
+under every rename, and `--rewire-package-uid` and `--fix-unique-identifier` stand
+down whenever `encryption.xml` is present: the package identifier is the font key.
+
 ## The epubcheck gate
 
 ### The three acceptance bars
@@ -1321,7 +1348,10 @@ present documents form a consecutive chapter span) or `fragment` (the span itsel
 
 The archive verdict drives the archive section, the exit code, and `--tag` in
 every mode: a DRM-encrypted book or a book with broken obfuscated fonts fails a
-library audit exactly as a CRC-damaged one does.
+library audit exactly as a CRC-damaged one does. So does CONFLICT, an entry that is
+declared as an obfuscated font and is not a font. A readable book that repair would
+refuse (see [Signed and encrypted books](#signed-and-encrypted-books)) is an ADVISORY
+naming the reason.
 
 The archive verdict distinguishes font obfuscation from DRM: entries
 `encryption.xml` declares under a font-obfuscation algorithm (the IDPF `2008/embedding`

@@ -32,7 +32,7 @@ is exercised in CI even without a local install.
 - **No new dependencies without discussion.** Open an issue first. The runtime
   set is `tqdm`, `vir-tui`, and `cquarry`, with `html5lib` as the one optional
   extra.
-- **The seven modules the Calibre plugin vendors must parse on Python 3.11.**
+- **The modules the Calibre plugin vendors must parse on Python 3.11.**
   Keep `except (A, B):` parenthesized. CI byte-compiles the plugin under 3.11
   to 3.14.
 

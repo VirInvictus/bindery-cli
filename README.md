@@ -609,6 +609,11 @@ book, or it damaged the spine. The summary names the reason, for example
 `(spine collapse)` or `(spine halved)`. Try the single flag for its error class
 ([above](#which-flag-for-which-epubcheck-error)) instead of `--all`.
 
+**A book comes back `reject` with `protected:`.** It is digitally signed, or its
+`encryption.xml` covers something other than embedded fonts. Any rewrite could break the
+signature or the protected files, so bindery leaves the book alone and no flag overrides
+that. Books that only obfuscate their fonts are repaired normally.
+
 **`(epubcheck timeout)` or `(epubveri timeout)`.** The validator did not finish inside the book's budget. Large
 and entry-heavy books get a larger budget automatically (up to 30 minutes). Run the
 book on its own, without `--workers`, and try again.

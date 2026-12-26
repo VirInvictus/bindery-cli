@@ -88,6 +88,7 @@ house convention for live-library-free testing across the Calibre CLI repos
 | `test_help.py` | The closed-Calibre doors and `--help-json` |
 | `test_observe.py` | The `.observe` artifact schema and trend blocks |
 | `test_opf_hygiene.py` | The OPF-hygiene transforms (issue #70 item 4): toc= wiring, the dedupe, the empty-identifier strip, the spine mimes, the Nook reorder |
+| `test_protection.py` | The signed and encrypted refusals at every entry point, and the font exceptions |
 | `test_a11y.py` | The advisory a11y analyzer: the alt census, the root-language check, the metadata absence, the link-hygiene shapes |
 | `test_upgrade.py` | The 2.0-C readiness ports: the guide-to-landmark map and the root `xml:lang` to `lang` sync |
 | `test_fastsweep.py` | The fast-sweep module: the `.caltrash` exclusion, the classpath, the summary aggregation, and the JEP 330 run (skipped without a Java toolchain) |
@@ -190,6 +191,7 @@ implement.
 | `src/bindery/validate.py` | Validator wrappers, `gate`, `no_worse`, `oracle_timeout_for`, the epubcheck daemon |
 | `src/bindery/_config.py` | The saved per-user repair oracle |
 | `src/bindery/_archive.py` | Archive access and bounded source text caching |
+| `src/bindery/_protection.py` | The signature and encryption preflight shared by repair and audit |
 | `src/bindery/_checks.py` | Validator counts and the shared acceptance comparison |
 | `src/bindery/_oracle_launcher.py` | Discover validators and share the Java census runner and report parsing |
 | `src/bindery/_reports.py` | Repair outcomes and structured records |

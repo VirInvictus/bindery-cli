@@ -106,6 +106,8 @@ def analyze_corrupt(book: Book) -> dict:
         "obfuscated_n": len(book.obfuscated),
         "obfuscated_first": book.obfuscated[0] if book.obfuscated else "",
         "dup_entries": book.dup_entries,
+        "protected": book.protected,
+        "conflicts": book.conflicts,
     }
 
 

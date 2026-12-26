@@ -43,6 +43,7 @@ VENDOR_MODULES = (
     "reserialize.py",
     "_checks.py",
     "_archive.py",
+    "_protection.py",
 )
 IMPORT_NAME_MARKER = "plugin-import-name-bindery_repair.txt"
 
