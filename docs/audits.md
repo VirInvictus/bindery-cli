@@ -48,8 +48,9 @@ A single spine document at or above `--max-doc-chars` (300,000 by default)
 yields FLAG. The report names the largest document. Check it on the intended
 reader, then split the document or find an edition with smaller chapters.
 
-These five analyzers can contribute flagged books to `--tag`. Consult the
-tagging section for the supported audit modes.
+The analyzers above can contribute flagged books to `--tag`. So can `imagescan`
+and the archive and spine checks that run with every audit. Consult the tagging section
+for the supported audit modes.
 
 ## Completeness spot-check
 
@@ -120,7 +121,7 @@ bindery audit all ~/Downloads/epubs --json vetting-report.json
 ```
 
 With `--id`, `--json` accepts exactly one book id (each single-book run writes the file wholesale).
-A `--json FILE` that resolves onto one of the audited EPUBs is refused with a usage
+A `--json FILE` that resolves onto one of the audited EPUBs, or onto the library's `metadata.db`, is refused with a usage
 error before any book is read, so a report can never replace a book.
 
 ## Thresholds

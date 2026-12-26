@@ -59,9 +59,7 @@ epubcheck latency ruling defines; the shipped default is ungated).
   its comparison internals folded onto observe's shared harness as 2.0-program
   work (the divergence that caused #93 is the argument for the fold). The no-op
   `--non-interactive` flag on `run phase1`/`run phase3` retires with them.
-  `src/bindery/upgrade.py` stays staged for the 2.0-C ports; its unquoted
-  `lang=en` duplication bug (issue #97 item 5) fixes with the first flag that
-  wires it.
+  `src/bindery/upgrade.py` stays staged for the 2.0-C ports.
 - **NCX targets in the undeclared-resource census** (found 2026-11-20 from the 5.4
   observe sampling). The RSC-008 remainder is 20 books and 133 messages. The shape
   is content documents the NCX references and the OPF never declared (Courtship
@@ -129,9 +127,8 @@ changes the mix:
 The idea: rebuild every EPUB in the library to a current, clean state, "clean first,
 then convert, then clean again", with the house method (census first, then one
 surgical gated flag per repeated defect class) and a manual remainder. Researched
-2026-11-20 (an assay idea-mode grade plus a landscape report at
-`~/docs/reports/bindery-cli-epub34/2026-11-20-epub-3.4-migration-landscape.md`, all
-keyless sources, the two streams cross-confirming) and decided the same day. The
+2026-11-20 (an assay idea-mode grade plus a separate landscape report, all keyless
+sources, the two streams cross-confirming) and decided the same day. The
 research reshaped the goal before any code:
 
 - **There is no `version="3.4"` package.** EPUB 3.4 mandates `version="3.0"` verbatim
@@ -203,12 +200,6 @@ the first flag:
 
 ### 2.0-A Groundwork (decision-independent)
 
-- Review the `fast-sweep` census modes and the `--non-interactive` flag as
-  part of the 2.0 interface decision (#117). Both stay supported in 1.x.
-  The census commands share their EPUBCheck runner. Keep the staged
-  `upgrade.py` helpers for the planned conversion flags below.
-
-
 A sample-library observe under the 3.4 rules mode, to measure what actually fires
 (OBS_001 outdated classes, deprecation reports) instead of assuming; the version
 census promoted into a first-class audit analyzer; the annotations presence scan
@@ -216,7 +207,7 @@ census promoted into a first-class audit analyzer; the annotations presence scan
 the flag inventory below.
 
 Done 2026-11-20: epubcheck 5.4.0 installed as the default oracle (5.3.0 kept as
-rollback), `update_epubcheck` in the update suite, and the baseline re-run
+rollback), and the baseline re-run
 (`observe-2026-11-20-epubcheck540.observe`, against the 2026-11-09 artifact). OBS_001
 never fired library-wide. The census-cap fix shipped as v1.2.3 from the same lane.
 Remaining: the version-census analyzer and the annotations presence scan.

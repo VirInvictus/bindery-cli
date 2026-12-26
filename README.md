@@ -1,17 +1,17 @@
 <div align="center">
-  <img src="logo.svg" width="96" height="96" alt="bindery logo: an open book with a sewn gutter"/>
+  <img src="https://raw.githubusercontent.com/VirInvictus/bindery-cli/main/logo.svg" width="96" height="96" alt="bindery logo: an open book with a sewn gutter"/>
   <h1>bindery-cli</h1>
   <p>Audit EPUB body text and repair broken EPUBs with safe, deterministic fixes, validated by epubcheck by default, with optional in-place replacement in a Calibre library.</p>
 </div>
 
 <p align="center">
-  <img src="docs/screenshots/library-sweep.png" alt="bindery-cli's dry-run library sweep: per-book epubcheck results and a summary table ending in 'no files written'">
+  <img src="https://raw.githubusercontent.com/VirInvictus/bindery-cli/main/docs/screenshots/library-sweep.png" alt="bindery-cli's dry-run library sweep: per-book epubcheck results and a summary table ending in 'no files written'">
 </p>
 
 **Status: stable (1.0).** The flag surface is additive from here. New opt-in flags may
 appear; existing flags keep their names and documented behavior; the gate and the JSON
 record shapes are the contract. The details are in the
-[1.0 stability contract](spec.md#the-10-stability-contract-2026-11-05).
+[1.0 stability contract](https://github.com/VirInvictus/bindery-cli/blob/main/spec.md#the-10-stability-contract-2026-11-05).
 
 bindery is part of a small family of Calibre tools; [Which Calibre tool do I
 need?](https://virinvictus.github.io/calibre-tools/) compares them.
@@ -167,7 +167,7 @@ content), so they never run by default. They group the way the CLI help groups t
     drop through the archive, manifest, spine, and table of contents. A book whose
     *every* spine document is the stub is refused: it needs a re-source, never a repair.
 
-[docs/repairs.md](docs/repairs.md) is the full reference for every flag: its rules, its
+[docs/repairs.md](https://github.com/VirInvictus/bindery-cli/blob/main/docs/repairs.md) is the full reference for every flag: its rules, its
 refusals, and where it runs. It is the same text `bindery repair --help-repairs`
 prints, and `bindery repair --help` lists the one-line summaries.
 
@@ -207,7 +207,8 @@ after the gate accepts the result.
 
 Use Python 3.14 or later for every command. Python 3.12–3.13 support repair and filesystem-only sweeps. Install epubcheck on `PATH` for the default gate. Dependencies: `tqdm` for progress
 output, plus the VirInvictus libraries `vir-tui` (TUI rendering) and `cquarry`
-(read-only Calibre database access), which install on Python 3.14+ only. `html5lib` is
+(Calibre database access: read-only, except for the two opt-in writes named under
+[Exit codes](#exit-codes)), which install on Python 3.14+ only. `html5lib` is
 an optional extra, needed only for `--reserialize`.
 
 ```sh
@@ -312,6 +313,12 @@ tries up to six alternatives, each omitting one of those flags. It keeps the
 first alternative the same gate accepts. The report identifies the omitted
 flag in `reverted_flags`. Repairs that pass on the first attempt use the
 usual two validator calls.
+
+`--evidence` adds the validator's first fatal or error finding to the `--json`
+record when a repair is rejected, so you can see what the candidate broke. The
+`evidence` field holds the code, the severity, and the file inside the book. It is null
+when the validator located nothing, and always null under epubveri. The flag needs
+validation, so it cannot be combined with `--no-validate`.
 
 Use `--diff` to preview added, deleted, renamed, and edited text entries.
 Binary additions, deletions, and renames appear by name. The preview works
@@ -435,7 +442,7 @@ or `--id` modes, and a directory of loose files combined with `--tag` is refused
 (directory mode never tags).
 
 The analyzer detail (thresholds, the `--json` shape, spine and archive integrity
-verdicts, the tagging contract) is in [docs/audits.md](docs/audits.md).
+verdicts, the tagging contract) is in [docs/audits.md](https://github.com/VirInvictus/bindery-cli/blob/main/docs/audits.md).
 
 ## Observing a library
 
@@ -473,8 +480,8 @@ bindery observe ~/MyLibrary --oracle epubveri -o ~/observe/veri.observe --agains
 repair classes of their own: they run the shipped audit and library commands in the
 documented order, and both speak `--json` for a calling program.
 
-**`run phase1 DIR`** vets a directory of loose files before import. It runs the audit
-battery (corruption, content, oversized documents) in one pass per book, then the gated
+**`run phase1 DIR`** vets a directory of loose files before import. It runs every
+audit analyzer plus the archive and spine checks in one pass per book, then the gated
 repair sweep over the same directory. The verb is read-only until `--apply-lossy` is
 passed. Keep `--backup DIR` outside the vetted directory to mirror originals
 before replacement. A preview records `apply_lossy` when an accepted repair
@@ -516,12 +523,13 @@ cd ~/MyLibrary && bindery run phase3 --ids 5071,5072 --json phase3-report.json
 
 ## The Calibre plugin (Bindery Repair)
 
-Each release also ships **BinderyRepair-v\<VERSION\>.zip**, attached to the GitHub release.
+Each release also ships **BinderyRepair-v\<VERSION\>.zip**, attached to the
+[GitHub release](https://github.com/VirInvictus/bindery-cli/releases/latest).
 Load it through Calibre's Preferences, Plugins, "Load plugin from file".
 
 The plugin runs the default repair pass on import. It supports Linux on
 Calibre 7.0 and later. See the plugin reference for configuration and optional
-epubcheck validation. [Plugin reference](docs/plugin.md)
+epubcheck validation. [Plugin reference](https://github.com/VirInvictus/bindery-cli/blob/main/docs/plugin.md)
 
 ## Which flag for which epubcheck error
 
@@ -564,7 +572,7 @@ Two shapes are not repair errors. A **shell book** (half or more of the manifest
 files the archive never carried) has lost its content; `bindery audit shell` names it
 and it needs a re-source. If those files are present but their references carry a raw
 `#` or `?`, the fix is `--encode-ref-delims`, not a re-source. Each flag's rules and
-refusals are in [docs/repairs.md](docs/repairs.md).
+refusals are in [docs/repairs.md](https://github.com/VirInvictus/bindery-cli/blob/main/docs/repairs.md).
 
 ## Exit codes
 
@@ -667,13 +675,13 @@ Both output flags refuse destinations that point to the scanned library's
 ```
 
 The suite builds its own synthetic EPUBs and needs no Calibre library. The contract is
-[spec.md](spec.md); programmer-facing rules, decisions, and the module map are in
-[AGENTS.md](AGENTS.md); [roadmap.md](roadmap.md) holds the plan. Setup and the
-ground rules for changes are in [CONTRIBUTING.md](CONTRIBUTING.md).
+[spec.md](https://github.com/VirInvictus/bindery-cli/blob/main/spec.md); programmer-facing rules, decisions, and the module map are in
+[AGENTS.md](https://github.com/VirInvictus/bindery-cli/blob/main/AGENTS.md); [roadmap.md](https://github.com/VirInvictus/bindery-cli/blob/main/roadmap.md) holds the plan. Setup and the
+ground rules for changes are in [CONTRIBUTING.md](https://github.com/VirInvictus/bindery-cli/blob/main/CONTRIBUTING.md).
 
-Reference pages: [docs/repairs.md](docs/repairs.md) for every opt-in flag,
-[docs/audits.md](docs/audits.md) for the audit analyzers, and
-[docs/plugin.md](docs/plugin.md) for the Calibre plugin.
+Reference pages: [docs/repairs.md](https://github.com/VirInvictus/bindery-cli/blob/main/docs/repairs.md) for every opt-in flag,
+[docs/audits.md](https://github.com/VirInvictus/bindery-cli/blob/main/docs/audits.md) for the audit analyzers, and
+[docs/plugin.md](https://github.com/VirInvictus/bindery-cli/blob/main/docs/plugin.md) for the Calibre plugin.
 
 ## Related projects
 
@@ -690,7 +698,7 @@ comparison. [Veripublica](https://github.com/veripublica)
 
 ## License
 
-MIT. See [LICENSE](LICENSE).
+MIT. See [LICENSE](https://github.com/VirInvictus/bindery-cli/blob/main/LICENSE).
 
 ## Support
 

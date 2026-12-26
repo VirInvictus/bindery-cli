@@ -11,7 +11,7 @@ the repair core.
 Single source of truth for the version. pyproject.toml must match VERSION below.
 """
 
-VERSION = "1.26.3"
+VERSION = "1.26.4"
 __version__ = VERSION
 
 from .epub import RepairReport, repair_epub  # noqa: E402

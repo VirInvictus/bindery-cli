@@ -1,5 +1,25 @@
 # bindery-cli Patch Notes
 
+## v1.26.4 (2026-12-26): Correct the manual, contracts and PyPI links
+
+The manual, the contracts and the package page, corrected against the code.
+No behavior changes.
+
+- Links and images in the README are absolute, so the PyPI page no longer
+  sends readers to files that do not exist there. The package now lists
+  its product page, documentation and issue tracker beside the repository
+  and changelog, and a test keeps relative links out (issue #276).
+- The README covers `--evidence`, says that cquarry also handles the two
+  opt-in library writes, and describes the full `run phase1` audit. The
+  spec gains the missing `a11y` analyzer, `--bisect-on-reject`, `--quiet`
+  and help-surface lines, the catalogue refusal for `audit --json`, and the
+  plugin's full module list. The audit guide names every check that feeds
+  `--tag` (issue #252).
+- The contributor docs drop removed symbol names, a bug that was already
+  fixed, local paths, and a decision listed twice (issue #253).
+
+Suite: 1564 tests.
+
 ## v1.26.3 (2026-12-26): Balance nested span unwrapping and check sweep options up front
 
 Three failures that a run could only discover at the end, or by damaging the

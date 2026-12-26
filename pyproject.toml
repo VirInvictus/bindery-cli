@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "bindery-cli"
-version = "1.26.3"
+version = "1.26.4"
 description = "Audit EPUB body text and repair broken EPUBs with deterministic, validator-gated fixes and atomic in-place replacement in a Calibre library."
 readme = "README.md"
 classifiers = [
@@ -44,9 +44,11 @@ reserialize = ["html5lib>=1.1"]
 bindery = "bindery.cli:main"
 
 [project.urls]
-Homepage = "https://github.com/VirInvictus/bindery-cli"
+Homepage = "https://virinvictus.github.io/codex/bindery/"
+Documentation = "https://github.com/VirInvictus/bindery-cli#readme"
 Repository = "https://github.com/VirInvictus/bindery-cli"
 Changelog = "https://github.com/VirInvictus/bindery-cli/blob/main/patchnotes.md"
+Issues = "https://github.com/VirInvictus/bindery-cli/issues"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/bindery"]

@@ -231,7 +231,7 @@ applies.
 
 ### Opt-in: structural repairs
 
-Forty-six repairs go past well-formedness and therefore require their own flag; none is ever
+The repairs below go past well-formedness and therefore require their own flag; none is ever
 part of the default pipeline:
 
 - **`--fix-empty-body`**: `<p>&#160;</p>` inside a strictly empty `<body></body>` ("body
@@ -900,6 +900,14 @@ needs a replacement source. The `no_worse` bar and partial rule apply.
 
 The fourth lossy mode, the page-number strip, has its own section below.
 
+### Help surfaces
+
+`bindery repair --help` and `bindery library --help` list the repair flags in groups.
+`--help-repairs` on either verb prints the full reference for every flag, the same text
+as `docs/repairs.md`. `bindery --help-json` prints the whole command surface as one JSON
+document on stdout, never colored: every verb and flag, the exit contract per verb, and
+the gate annotations. Each prints and exits 0 without running anything.
+
 ## Archive rewrite
 
 Entries are copied one at a time; `mimetype` is written first and `ZIP_STORED`. Its
@@ -1188,7 +1196,8 @@ the improvement-demanding `gate` does not apply.
 ## Library replacement
 
 `bindery library` sweeps a Calibre library tree (`Author/Title (id)/Title - Author.epub`)
-and is a dry run by default: nothing is written without `--apply`. `--id IDS` scopes
+and is a dry run by default: nothing is written without `--apply`. A per-book progress
+line goes to stderr, and `--quiet` suppresses it. `--id IDS` scopes
 the run to comma-separated Calibre book ids (resolved through cquarry's
 `get_format_path`; incompatible with `--audit`). An omitted `--id` is the tree walk;
 an explicitly empty, whitespace-only, or comma-only value is a usage error (exit 1)
@@ -1344,7 +1353,7 @@ accept the `default` preset.
 
 ## Audit subcommand (read-only)
 
-`bindery audit {content,pagenumbers,emptytext,ocr,monolithic,completeness,cover,tocdrift,contamination,shell,imagescan,all} [PATH] [--min-chars N] [--thin-chars N] [--max-doc-chars N] [--tag TAG] [--id IDs] [--json FILE]` (`audit.py`) inspects
+`bindery audit {content,pagenumbers,emptytext,ocr,monolithic,completeness,cover,tocdrift,contamination,shell,imagescan,a11y,all} [PATH] [--min-chars N] [--thin-chars N] [--max-doc-chars N] [--tag TAG] [--id IDs] [--json FILE]` (`audit.py`) inspects
 EPUB body text for flaws epubcheck cannot see: non-English script blocks, baked-in page-number
 layers (sliding-window density heuristics), empty or thin books, systemic OCR damage, and
 single oversized content documents (one spine doc at or above 300k characters: readers refuse
@@ -1473,7 +1482,8 @@ docs read as empty text, so an EMPTY verdict there would be the wrong disease),
 and a scan error becomes its own record (`status: "error"`, an `error` message, no verdicts).
 All three modes write it (directory, library, and single-book); `--json` with `--id` accepts
 exactly one book id, since each single-book run writes the file wholesale.
-A `--json FILE` destination that resolves onto an audited EPUB is refused as
+A `--json FILE` destination that resolves onto an audited EPUB, or in library and `--id` modes onto
+`metadata.db`, is refused as
 a usage error (exit 2) before any book is read (issue #193).
 
 Audit exits 0 on a clean run, 1 for findings or scan errors, 2 for usage or setup
@@ -1692,7 +1702,7 @@ network or write operations. The object has:
   An empty problems array does not imply optional capabilities are ready.
 
 
-`bindery repair SRC [DST] [--json FILE] [--diff] [--force] [--no-validate] [--oracle ORACLE] [--evidence]` writes its record in the
+`bindery repair SRC [DST] [--json FILE] [--diff] [--force] [--no-validate] [--bisect-on-reject] [--oracle ORACLE] [--evidence]` writes its record in the
 `library --json` per-book vocabulary (`status`, `applied`, `before`/`after`,
 the fix `summary`, and the structured fix breakdown: the `fixes` dict plus
 `ncx_uid_synced` and `watermark_refusals`, and the `source_sha256` and
@@ -1740,8 +1750,8 @@ replaced.
 Each release vendors the repair core into a Calibre plugin zip,
 `BinderyRepair-v<VERSION>.zip`, generated from the tagged tree by
 `scripts/build_plugin.py` and attached to the GitHub release. The zip carries
-`transforms.py`, `epub.py`, `pagination.py`, `watermark.py`, `reserialize.py`,
-`_checks.py`, and `_archive.py`, byte-identical to `src/bindery/` (the zip root is a package,
+`transforms.py`, `_epub2_markup.py`, `epub.py`, `pagination.py`, `watermark.py`,
+`reserialize.py`, `_checks.py`, `_archive.py`, and `_protection.py`, byte-identical to `src/bindery/` (the zip root is a package,
 so their relative imports resolve unchanged; a suite drift test pins the
 equality) plus the plugin entry `plugin/__init__.py` with the version tuple
 substituted from the single-source version, `VERSION` in
