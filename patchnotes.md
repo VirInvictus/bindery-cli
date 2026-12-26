@@ -1,5 +1,20 @@
 # bindery-cli Patch Notes
 
+## v1.32.2 (2026-12-26): Keep cover declarations on the image
+
+`--fix-cover` no longer points a cover declaration at the cover page.
+
+A dangling `<meta name="cover">` often carries the image's file name where an
+id belongs. Bindery followed the guide instead, which usually names an XHTML
+page, so tools that read the declared cover found no image (issue #331).
+
+- The repair now uses the image the declaration names, then the image the guide
+  names, then the only image on the cover page.
+- When those do not settle on one image, the declaration is left as it was. It
+  is still removed when nothing names a file in the manifest.
+
+Suite: 1621 tests.
+
 ## v1.32.1 (2026-12-26): Split the audit module and unify shared helpers
 
 The audit is easier to work on, and a few helpers that had drifted apart now

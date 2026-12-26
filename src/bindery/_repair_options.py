@@ -942,9 +942,12 @@ _REPAIR_SPECS: dict[str, list[RepairSpec]] = {
             "fix_cover",
             "re-point or remove a dangling EPUB2 cover meta (no-worse bar)",
             'Repair dangling EPUB 2 cover wiring. A `<meta name="cover">` whose '
-            "content names no manifest item is re-pointed when the OPF guide's own "
-            "cover reference names exactly one existing item, and removed when "
-            "nothing identifies it. A cover meta whose `content` attribute is "
+            "content names no manifest item is re-pointed at the image it was meant "
+            "to name: the image whose file name the meta carries, the image the "
+            "OPF guide's cover reference names, or the only image on the cover page "
+            "that either one names. The page itself is never used. If those do not "
+            "settle on one image, the meta is left alone, and it is removed only "
+            "when nothing names a file in the manifest. A cover meta whose `content` attribute is "
             "spelled before its `name` has the two swapped (some readers, the Nook "
             "notably, only recognize the cover when `name` comes first). EPUB 3's "
             '`properties="cover-image"` is deliberately audit-only, since guessing '
