@@ -311,6 +311,27 @@ class TestCoverMetaTarget(unittest.TestCase):
         both = self.PAGE + self.IMAGE
         self.assertEqual(self._fix("img123", both, page=self.SHOWN), "img123")
 
+    def test_a_declaration_that_names_the_page_moves_to_its_image(self):
+        # What --fix-cover itself wrote before v1.32.2.
+        both = self.PAGE + self.IMAGE + self.OTHER
+        for guide in ("cover.xhtml", None):
+            for page in (self.SHOWN, self.SVG):
+                with self.subTest(guide=guide, page=page):
+                    self.assertEqual(
+                        self._fix("cover", both, guide=guide, page=page), "img123"
+                    )
+
+    def test_a_declared_page_without_one_image_is_left_alone(self):
+        both = self.PAGE + self.IMAGE + self.OTHER
+        two = self.SHOWN + '<img src="Images/4.jpg"/>'
+        for page in (None, "<p>Cover</p>", two, '<img src="gone.jpg"/>'):
+            with self.subTest(page=page):
+                self.assertEqual(self._fix("cover", both, page=page), "cover")
+        # The guide's image does not overrule a declaration that names an item.
+        self.assertEqual(self._fix("cover", both, guide="Images/4.jpg"), "cover")
+        shared = both + self.OTHER.replace("img4", "cover")
+        self.assertEqual(self._fix("cover", shared, page=self.SHOWN), "cover")
+
     def test_a_meta_that_nothing_explains_is_still_removed(self):
         self.assertIsNone(self._fix("ghost", self.IMAGE, guide=None))
         self.assertIsNone(self._fix("ghost", self.IMAGE, guide="gone.xhtml"))

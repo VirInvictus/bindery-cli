@@ -576,7 +576,9 @@ EPUB 2 declaration).
   href, then the OPF guide's `<reference type="cover">`. When one of them names a page, the
   single image that page shows is used, and the page itself never is. A statement that names a
   declared file without settling on one image leaves the meta unchanged. The meta is removed
-  only when no statement names a declared file. A meta whose id exists in the manifest is never touched here, even when the item's
+  only when no statement names a declared file. A meta whose id names a page in the manifest
+  moves to the single image that page shows, and stays when there is not exactly one. Any
+  other meta whose id exists in the manifest is never touched here, even when the item's
   file is absent: that class belongs to `--prune-missing-resources` and its edge completion.
   The EPUB3 `properties="cover-image"` slice is audit-only by ruling. A cover meta whose
   `content` attribute is spelled before its `name` has the two moved to the attrs region's

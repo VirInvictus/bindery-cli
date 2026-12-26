@@ -843,10 +843,11 @@ image whose file name the meta carries, the image the OPF guide's cover
 reference names, or the only image on the cover page that either one names. The
 page itself is never used. If those do not settle on one image, the meta is
 left alone, and it is removed only when nothing names a file in the manifest. A
-cover meta whose `content` attribute is spelled before its `name` has the two
-swapped (some readers, the Nook notably, only recognize the cover when `name`
-comes first). EPUB 3's `properties="cover-image"` is deliberately audit-only,
-since guessing which image is the cover is not deterministic.
+meta that names the cover page's own manifest item moves to the only image on
+that page. A cover meta whose `content` attribute is spelled before its `name`
+has the two swapped (some readers, the Nook notably, only recognize the cover
+when `name` comes first). EPUB 3's `properties="cover-image"` is deliberately
+audit-only, since guessing which image is the cover is not deterministic.
 
 Cover wiring is invisible to epubcheck, so cover-only repairs are accepted
 under the no-worse bar rather than the normal gate.
