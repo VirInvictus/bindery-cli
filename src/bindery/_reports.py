@@ -32,6 +32,8 @@ class Outcome:
     # install refuses anything else (issue #319).
     source_sha256: str | None = None
     candidate_sha256: str | None = None
+    # What the opt-in iterative repair tried; None when it did not run.
+    iterative: IterativeReport | None = None
 
 
 class CheckCounts(TypedDict):
@@ -45,6 +47,25 @@ class CheckCounts(TypedDict):
     warnings_occurrences: NotRequired[int]
 
 
+class Attempt(TypedDict):
+    """One validated candidate of an iterative repair."""
+
+    flag: str | None  # None is the default fixes on their own
+    result: Literal["accepted", "rejected", "equal", "error"]
+    before: CheckCounts | None
+    after: CheckCounts | None
+    fixes: dict[str, int]
+    reason: NotRequired[str]
+    finding: NotRequired[dict]
+
+
+class IterativeReport(TypedDict):
+    attempts: list[Attempt]
+    no_op: int
+    passes: int
+    stop_reason: str
+
+
 class RepairMeasurements(TypedDict):
     before: CheckCounts | None
     after: CheckCounts | None
@@ -54,6 +75,7 @@ class RepairMeasurements(TypedDict):
     watermark_refusals: int
     source_sha256: str | None
     candidate_sha256: str | None
+    iterative: NotRequired[IterativeReport]
 
 
 class LibraryBookRecord(RepairMeasurements):
@@ -72,7 +94,7 @@ class RepairRecord(LibraryBookRecord):
     evidence: NotRequired[dict | None]
 
 
-def _counts(result: CheckResult | None) -> CheckCounts | None:
+def counts_record(result: CheckResult | None) -> CheckCounts | None:
     if result is None:
         return None
     counts: CheckCounts = {
@@ -90,9 +112,9 @@ def _counts(result: CheckResult | None) -> CheckCounts | None:
 
 
 def _measurements(outcome: Outcome) -> RepairMeasurements:
-    return {
-        "before": _counts(outcome.before),
-        "after": _counts(outcome.after),
+    measurements: RepairMeasurements = {
+        "before": counts_record(outcome.before),
+        "after": counts_record(outcome.after),
         "summary": outcome.summary,
         "fixes": outcome.fixes,
         "ncx_uid_synced": outcome.ncx_uid_synced,
@@ -100,6 +122,9 @@ def _measurements(outcome: Outcome) -> RepairMeasurements:
         "source_sha256": outcome.source_sha256,
         "candidate_sha256": outcome.candidate_sha256,
     }
+    if outcome.iterative is not None:
+        measurements["iterative"] = outcome.iterative
+    return measurements
 
 
 def measured_residual(status: str, fatals: int | None, errors: int | None) -> bool:

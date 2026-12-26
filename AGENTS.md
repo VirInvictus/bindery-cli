@@ -83,6 +83,7 @@ house convention for live-library-free testing across the Calibre CLI repos
 | `test_spine_guard.py` | The spine-resolution veto's arms and the keyed promotions |
 | `test_validate.py` | `gate`, `no_worse`, the oracle budget, retry then `OracleTimeout` |
 | `test_pagination.py`, `test_watermark.py`, `test_reserialize.py` | The lossy strips' nets and refusals; the html5lib rebuild |
+| `test_iterative.py` | `--iterative`: what it keeps, retries, and refuses, its budgets, and library installs |
 | `test_library.py` | Atomic replace, backups, `CalibreIdResolver` |
 | `test_cli.py` | The parser surface, the two help levels, the JSON records, exit codes |
 | `test_help.py` | The closed-Calibre doors and `--help-json` |
@@ -197,6 +198,7 @@ implement.
 | `src/bindery/_checks.py` | Validator counts and the shared acceptance comparison |
 | `src/bindery/_oracle_launcher.py` | Discover validators and share the Java census runner and report parsing |
 | `src/bindery/_reports.py` | Repair outcomes and structured records |
+| `src/bindery/_iterative.py` | The one-flag-at-a-time retry behind `--iterative` |
 | `src/bindery/_ui.py` | Terminal palette, theme selection, and progress import |
 | `src/bindery/library.py` | The Calibre walk, `atomic_replace`, `make_backup`, `CalibreIdResolver`, `install_format` |
 | `src/bindery/audit.py` | The read-only audit runners, book loading, and the `_LazyUI` console proxy |

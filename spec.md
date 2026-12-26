@@ -1116,6 +1116,31 @@ identify the omitted flag. An oracle error stops the retries. If no
 alternative is accepted, the original rejection stands. The core repairs
 remain enabled in every attempt.
 
+`--iterative`, on `repair` and `library`, requires validation and excludes
+`--bisect-on-reject`. It runs when the combined candidate is a `reject`, a `partial`,
+or an `equal` with errors or fatals left; any other book costs no extra validator
+call. It starts from the source, or from the combined candidate when that was
+`partial`. The core fixes go first by themselves and become the starting point unless
+they make the book worse, which ends the run. Each enabled flag is then tried alone, in
+repair flag table order, on the last accepted state. Dependent edits stay together
+because one flag performs all of its own.
+
+An attempt is kept when it passes the usual gate and spine veto against the last accepted
+state, passes both again against the original book with every kept fix counted, and
+does not return to earlier bytes. A flag is retried only after the accepted state has
+changed. The run stops with a `stop_reason`: `converged`, `attempt_budget` (24 validated
+candidates), `time_budget` (15 minutes, checked between attempts), `validator_error`,
+or `default_fixes_rejected`. What was kept before a stop still stands. A flag the user
+did not enable is never tried, lossy or not.
+
+The outcome then carries the cumulative counts, fixes, and bytes, with `accept` or
+`partial` judged against the original, and is written or installed like any other. If
+nothing was kept, the first outcome stands unchanged. The record's `iterative` field
+holds the `attempts` (`flag`, null for the core fixes; `result`; counts before and after;
+`fixes`; the `reason` for a refusal; and the candidate's first `finding`), the number of
+`no_op` trials that changed nothing and were not validated, and the `passes`. The phase
+commands do not use this mode.
+
 ### The structural veto
 
 One veto rides above the count gate: the spine-resolution check. The
@@ -1780,7 +1805,7 @@ network or write operations. The object has:
   An empty problems array does not imply optional capabilities are ready.
 
 
-`bindery repair SRC [DST] [--json FILE] [--diff] [--force] [--no-validate] [--bisect-on-reject] [--oracle ORACLE] [--evidence]` writes its record in the
+`bindery repair SRC [DST] [--json FILE] [--diff] [--force] [--no-validate] [--bisect-on-reject \| --iterative] [--oracle ORACLE] [--evidence]` writes its record in the
 `library --json` per-book vocabulary (`status`, `applied`, `before`/`after`,
 the fix `summary`, and the structured fix breakdown: the `fixes` dict plus
 `ncx_uid_synced` and `watermark_refusals`, and the `source_sha256` and

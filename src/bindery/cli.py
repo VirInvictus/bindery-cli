@@ -18,12 +18,14 @@ import zipfile
 import zlib
 from contextlib import closing
 from dataclasses import replace
+from functools import partial
 from itertools import islice
 from pathlib import Path
 
 from . import __version__, fastsweep
 from ._archive import norm_path
 from ._config import ORACLES, ConfigError, config_path, configured_oracle, save_oracle
+from ._iterative import MAX_ATTEMPTS, MAX_SECONDS, repair_iteratively
 from ._oracle_launcher import (
     MIN_EPUBVERI_VERSION_TEXT,
     OracleSetupError,
@@ -817,6 +819,9 @@ def run_library(args, *, phase1: bool = False, json_sink: dict | None = None) ->
             file=sys.stderr,
         )
         return 1
+    if args.no_validate and args.iterative:
+        print("error: --iterative requires validation", file=sys.stderr)
+        return 1
     if args.sweep and args.no_validate:
         print(
             "error: --sweep runs the repair oracle; drop --no-validate", file=sys.stderr
@@ -1057,6 +1062,10 @@ def run_library(args, *, phase1: bool = False, json_sink: dict | None = None) ->
                     epubveri_binary=epubveri_binary,
                     diagnostic=phase1,
                 )
+                if getattr(args, "iterative", False):
+                    o = _iterate_repair(
+                        o, work, _flags_from_args(args), epubveri_binary
+                    )
             except _ARCHIVE_READ_ERRORS as e:
                 # One corrupt (non-zip, truncated, encrypted) book must not abort a
                 # multi-hour sweep; report it under its sub-reason and keep going.
@@ -1470,6 +1479,22 @@ def _retry_rejected_repair(
     return outcome, None
 
 
+def _iterate_repair(
+    outcome: Outcome, work: Path, flags: RepairFlags, epubveri_binary: str | None
+) -> Outcome:
+    return repair_iteratively(
+        outcome,
+        work,
+        flags,
+        partial(
+            process_book,
+            validate=True,
+            epubveri_binary=epubveri_binary,
+            evidence=True,
+        ),
+    )
+
+
 def run_repair(args) -> int:
     src = Path(args.path).expanduser()
     if not src.is_file():
@@ -1517,6 +1542,9 @@ def run_repair(args) -> int:
     if args.no_validate and getattr(args, "bisect_on_reject", False):
         print("error: --bisect-on-reject requires validation", file=sys.stderr)
         return 1
+    if args.no_validate and getattr(args, "iterative", False):
+        print("error: --iterative requires validation", file=sys.stderr)
+        return 1
     if args.no_validate and getattr(args, "evidence", False):
         print("error: --evidence requires validation", file=sys.stderr)
         return 1
@@ -1550,6 +1578,8 @@ def run_repair(args) -> int:
             reverted = None
             if getattr(args, "bisect_on_reject", False):
                 o, reverted = _retry_rejected_repair(o, work, flags, epubveri_binary)
+            elif getattr(args, "iterative", False):
+                o = _iterate_repair(o, work, flags, epubveri_binary)
         except _ARCHIVE_READ_ERRORS as e:
             print(f"error: cannot read {src}: {e}", file=sys.stderr)
             record = repair_record(Outcome(src, "error", None, None, ""), dst)
@@ -2560,6 +2590,15 @@ def _add_oracle_option(parser: argparse.ArgumentParser) -> None:
     )
 
 
+_ITERATIVE_HELP = (
+    "when the combined repair is rejected, still has fatals, or gains nothing "
+    "while errors remain, try each enabled flag by itself and keep every one that "
+    "passes the gate. Slow: up to "
+    f"{MAX_ATTEMPTS} validations and {MAX_SECONDS // 60} minutes per book. "
+    "Requires validation"
+)
+
+
 def build_parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(
         prog="bindery",
@@ -2633,7 +2672,9 @@ def build_parser() -> argparse.ArgumentParser:
         "mode, path, output, status, before, after, and the per-fix "
         "summary. A successful --bisect-on-reject retry also lists reverted_flags.",
     )
-    rc.add_argument(
+    retry = rc.add_mutually_exclusive_group()
+    retry.add_argument("--iterative", action="store_true", help=_ITERATIVE_HELP)
+    retry.add_argument(
         "--bisect-on-reject",
         action="store_true",
         help="on validation rejection, retry up to six times while omitting one "
@@ -2774,6 +2815,7 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="atomically replace accepted books in place (default: dry run)",
     )
+    rc.add_argument("--iterative", action="store_true", help=_ITERATIVE_HELP)
     rc.add_argument(
         "--only",
         choices=("fatals", "ncx", "all"),
