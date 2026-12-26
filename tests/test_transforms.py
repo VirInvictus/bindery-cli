@@ -9,6 +9,7 @@ from bindery.transforms import (
     HTML_TRANSFORMS,
     add_img_alt,
     apply_transforms,
+    body_visible_text,
     css_protected_tags,
     drop_duplicate_xmlns,
     encode_url_spaces,
@@ -1644,6 +1645,67 @@ class TestCssProtectedTags(unittest.TestCase):
         doc = "<style>w { }</style><p>hi</p>"
         self.assertIn("w", style_block_tags(doc))
         self.assertEqual(style_block_tags("<p>.w { }</p>"), frozenset())
+
+
+class TestUnwrapBlockInInlineBalance(unittest.TestCase):
+    """Issue #286: each span is paired with its own end tag."""
+
+    CASES = (
+        (  # the filed specimen
+            "<div><span><div><span><div>T</div></span></div></span></div>",
+            "<div><div><div>T</div></div></div>",
+            2,
+        ),
+        ("<span><span><p>a</p></span></span>", "<p>a</p>", 2),
+        ("<span><p>a<span>b</span></p></span>", "<p>a<span>b</span></p>", 1),
+        ("<span> <p>a</p>mid<p>b</p> </span>", " <p>a</p>mid<p>b</p> ", 1),
+        ("<SPAN><DIV>a</DIV></SPAN>", "<DIV>a</DIV>", 1),
+        ("<span><!-- </span> --><p>a</p></span>", "<!-- </span> --><p>a</p>", 1),
+        ("<span id='x' class='c'><p k='v'>a</p></span>", "<p id='x' k='v'>a</p>", 1),
+        ("<span><p><br>a</p></span>", "<p><br>a</p>", 1),
+    )
+    UNTOUCHED = (
+        "<span>text<p>a</p></span>",
+        "<span><p>a</p>text</span>",
+        "<span><b>a</b><p>b</p></span>",
+        "<span><p>a</p><div>b</div></span>",
+        "<span id='x'><p id='y'>a</p></span>",
+        "<span id='x'/><p>a</p>",
+        "<span><p>a</span></p>",
+        "<span><p>a</p>",
+        "<script>'<span><p>a</p></span>'</script>",
+        "<!-- <span><p>a</p></span> -->",
+    )
+
+    def test_pairs_unwrap_and_converge(self):
+        for doc, expected, count in self.CASES:
+            with self.subTest(doc=doc):
+                out, n = unwrap_block_in_inline(doc)
+                self.assertEqual((out.strip(), n), (expected.strip(), count))
+                self.assertEqual(unwrap_block_in_inline(out), (out, 0))
+                self.assertEqual(body_visible_text(out), body_visible_text(doc))
+
+    def test_other_shapes_are_left_alone(self):
+        for doc in self.UNTOUCHED:
+            with self.subTest(doc=doc):
+                self.assertEqual(unwrap_block_in_inline(doc), (doc, 0))
+
+    def test_nested_ids_never_share_one_block(self):
+        doc = "<span id='a'><span id='b'><p>t</p></span></span>"
+        out, n = unwrap_block_in_inline(doc)
+        self.assertEqual((out, n), ("<span id='a'><p id='b'>t</p></span>", 1))
+        self.assertEqual(unwrap_block_in_inline(out), (out, 0))
+
+    def test_deep_and_stray_nesting_stays_linear(self):
+        import time
+
+        start = time.perf_counter()
+        for doc in (
+            "<span>" * 40000 + "</b>" * 40000,
+            "<span>" * 40000 + "<p>x</p>" + "</span>" * 40000,
+        ):
+            unwrap_block_in_inline(doc)
+        self.assertLess(time.perf_counter() - start, 5.0)
 
 
 class TestUnwrapIllegalTagsProtection(unittest.TestCase):

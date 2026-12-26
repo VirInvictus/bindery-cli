@@ -83,6 +83,7 @@ Exit codes:
 import html
 import os
 import re
+import sys
 import zipfile
 from collections import Counter
 from collections.abc import Callable, Iterator
@@ -3096,7 +3097,8 @@ def run_library(
     if library_root is None:
         print(
             "ERROR: no metadata.db next to this script or in the current "
-            "directory. Run from the library directory."
+            "directory. Run from the library directory.",
+            file=sys.stderr,
         )
         return 2
     db_path = library_root / "metadata.db"
@@ -3106,7 +3108,7 @@ def run_library(
     try:
         db = CalibreDB(str(db_path))
     except Exception as e:
-        print(f"ERROR: cannot open {db_path}: {e}")
+        print(f"ERROR: cannot open {db_path}: {e}", file=sys.stderr)
         return 2
     try:
         try:
@@ -3121,7 +3123,7 @@ def run_library(
             # fails here with one clean line, like the open above.
             books = sorted(db.get_all_books(), key=lambda r: int(r["id"]))
         except Exception as e:
-            print(f"ERROR: cannot read {db_path}: {e}")
+            print(f"ERROR: cannot read {db_path}: {e}", file=sys.stderr)
             return 2
         booktags: dict[int, list[str]] = {}
         declared: dict[int, set[str]] = {}
@@ -3160,7 +3162,8 @@ def run_library(
             )
             print(
                 f"ERROR: refusing the --json report {json_path}: "
-                f"it would overwrite {kind}"
+                f"it would overwrite {kind}",
+                file=sys.stderr,
             )
             return 2
 
@@ -3332,8 +3335,11 @@ def _apply_audit_tag(
                 if wdb.add_tag(bid, tag):
                     applied += 1
     except Exception as e:
-        print(f"ERROR: tagging failed ({type(e).__name__}: {e}).")
-        print("Is Calibre closed? The write path refuses to fight its lock.")
+        print(f"ERROR: tagging failed ({type(e).__name__}: {e}).", file=sys.stderr)
+        print(
+            "Is Calibre closed? The write path refuses to fight its lock.",
+            file=sys.stderr,
+        )
         return 2
     print(
         f"Tagged {applied} of {len(ids)} flagged books with [{tag}]"
@@ -3570,7 +3576,7 @@ def run_directory(
     json_sink: dict | None = None,
 ) -> int:
     if not directory.is_dir():
-        print(f"ERROR: {directory} is not a directory.")
+        print(f"ERROR: {directory} is not a directory.", file=sys.stderr)
         return 2
     epubs = list(iter_epubs(directory))
     if not epubs:
@@ -3583,7 +3589,8 @@ def run_directory(
         if hit is not None:
             print(
                 f"ERROR: refusing the --json report {json_path}: "
-                f"it would overwrite the audited EPUB {hit}"
+                f"it would overwrite the audited EPUB {hit}",
+                file=sys.stderr,
             )
             return 2
 
@@ -3700,7 +3707,8 @@ def run_single(
     if library_root is None:
         print(
             "ERROR: no metadata.db next to this script or in the current "
-            "directory. Run from the library directory."
+            "directory. Run from the library directory.",
+            file=sys.stderr,
         )
         return 2
 
@@ -3709,12 +3717,14 @@ def run_single(
     try:
         db = CalibreDB(str(library_root / "metadata.db"))
     except Exception as e:
-        print(f"ERROR: cannot open {library_root / 'metadata.db'}: {e}")
+        print(
+            f"ERROR: cannot open {library_root / 'metadata.db'}: {e}", file=sys.stderr
+        )
         return 2
     try:
         rec = db.get_book(book_id)
         if rec is None:
-            print(f"ERROR: no book #{book_id} in {library_root}")
+            print(f"ERROR: no book #{book_id} in {library_root}", file=sys.stderr)
             return 2
         title = rec["title"]
         tags = rec["tags"]
@@ -3722,7 +3732,7 @@ def run_single(
         try:
             path = Path(db.get_format_path(book_id, "EPUB", verify=True))
         except (ValueError, FileNotFoundError) as e:
-            print(f"ERROR: book #{book_id} ({title}): {e}")
+            print(f"ERROR: book #{book_id} ({title}): {e}", file=sys.stderr)
             return 2
     finally:
         db.close()
@@ -3741,7 +3751,8 @@ def run_single(
             )
             print(
                 f"ERROR: refusing the --json report {json_path}: "
-                f"it would overwrite {kind}"
+                f"it would overwrite {kind}",
+                file=sys.stderr,
             )
             return 2
 

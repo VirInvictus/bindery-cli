@@ -1,5 +1,30 @@
 # bindery-cli Patch Notes
 
+## v1.26.3 (2026-12-26): Balance nested span unwrapping and check sweep options up front
+
+Three failures that a run could only discover at the end, or by damaging the
+document it was repairing.
+
+- `--unwrap-block-in-inline` pairs tags with a stack walk. The old pattern
+  could take an inner `</span>` for the outer one, which left nested
+  documents unparseable and the repair rejected. Nested spans now unwrap in
+  one pass and the result does not change on a second run. The span's `id`
+  moves to its block instead of disappearing. A span whose tags cross, or
+  whose block already has an id, is left alone (issue #286).
+- `library`, `observe`, `fast-sweep`, `run phase1` and `run phase3` refuse a
+  report destination that is a directory, has no parent, or is not writable
+  before they measure any book. `observe` also checks for the `epubcheck`
+  command its preview needs. `library` still writes `--json` when
+  `--manual-list` fails, and both text reports now replace their file whole.
+  `fast-sweep` refuses a directory combined with `--from-file`, and its
+  epubveri budget grows with the book as the repair gate's does (issue #250).
+- `audit` reports usage errors before it checks whether Calibre is running,
+  and audits a repeated `--id` once. Its `ERROR:` lines move from stdout to
+  stderr, like every other command's (issue #251). A script that read them
+  from stdout needs to read stderr.
+
+Suite: 1562 tests.
+
 ## v1.26.2 (2026-12-26): Refuse repairs on signed or contradictorily encrypted books
 
 A repair could rewrite a signed book, or one whose `encryption.xml` covered

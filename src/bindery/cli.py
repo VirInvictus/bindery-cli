@@ -49,11 +49,13 @@ from ._repair_options import render_repairs_doc as render_repairs_doc
 from ._reports import (
     Outcome,
     RepairRecord,
+    destination_problem,
     library_record,
     measured_residual,
     repair_record,
     report_collision,
     write_json,
+    write_text,
 )
 from ._ui import available_themes as _ui_available_themes
 from ._ui import configure_theme as _ui_configure_theme
@@ -916,9 +918,14 @@ def run_library(args, *, phase1: bool = False, json_sink: dict | None = None) ->
         destination = getattr(args, report_flag, None)
         if not destination:
             continue
+        flag = "--manual-list" if report_flag == "manual_list" else "--json"
+        if problem := destination_problem(destination):
+            print(
+                f"error: cannot write {flag} {destination}: {problem}", file=sys.stderr
+            )
+            return 1
         hit = report_collision(destination, protected)
         if hit is not None:
-            flag = "--manual-list" if report_flag == "manual_list" else "--json"
             if audit_path is not None and hit == audit_path:
                 kind = "the audit CSV"
             elif hit == catalog_path:
@@ -1237,21 +1244,23 @@ def run_library(args, *, phase1: bool = False, json_sink: dict | None = None) ->
             "\n(dry run -- no files written. re-run with --apply to replace in place.)"
         )
 
+    reports_written = True
     if args.manual_list:
         manual = [o for o in records if o.status in _MANUAL_STATUSES]
         path = Path(args.manual_list).expanduser()
         try:
-            path.write_text("".join(f"{o.epub}\n" for o in manual), encoding="utf-8")
+            write_text(path, "".join(f"{o.epub}\n" for o in manual))
         except OSError as exc:
             print(
                 f"error: cannot write --manual-list {path}: {exc.strerror or exc}",
                 file=sys.stderr,
             )
-            return 1
-        print(
-            f"manual list: {len(manual)} book(s) -> {args.manual_list}",
-            file=sys.stderr,
-        )
+            reports_written = False
+        else:
+            print(
+                f"manual list: {len(manual)} book(s) -> {args.manual_list}",
+                file=sys.stderr,
+            )
     if args.json or json_sink is not None:
         payload = {
             "mode": "apply" if args.apply else "dry-run",
@@ -1281,7 +1290,9 @@ def run_library(args, *, phase1: bool = False, json_sink: dict | None = None) ->
             # of a temp report file; the public --json writer is unchanged.
             json_sink["payload"] = payload
         if args.json and not _write_json_report(args.json, payload):
-            return 1
+            reports_written = False
+    if not reports_written:
+        return 1
 
     # 2 lets scripts and cron distinguish "ran fine but some books are in trouble"
     # from a clean sweep (0) and a usage error (1).
@@ -2035,6 +2046,9 @@ def run_phase1(args) -> int:
     # Issue #193: same refusal as the library runner, before either stage
     # runs; the wrapper's own report would replace a scanned book at the end.
     if args.json:
+        if problem := destination_problem(args.json):
+            print(f"error: cannot write --json {args.json}: {problem}", file=sys.stderr)
+            return 1
         hit = report_collision(args.json, epubs)
         if hit is not None:
             print(
@@ -2188,6 +2202,9 @@ def run_phase3(args) -> int:
     # books; a report resolving onto metadata.db would replace it.
     catalog_path = root / "metadata.db"
     if args.json:
+        if problem := destination_problem(args.json):
+            print(f"error: cannot write --json {args.json}: {problem}", file=sys.stderr)
+            return 1
         hit = report_collision(args.json, (*scoped, catalog_path))
         if hit is not None:
             kind = (
@@ -2328,10 +2345,6 @@ def run_audit_cmd(args: argparse.Namespace) -> int:
             file=sys.stderr,
         )
         return 2
-    if getattr(args, "tag", None):
-        rc = _require_closed_calibre("audit --tag")
-        if rc:
-            return rc
     selected = list(ALL) if args.mode == "all" else [args.mode]
     max_doc = args.max_doc_chars
     if args.min_chars > args.thin_chars:
@@ -2343,6 +2356,8 @@ def run_audit_cmd(args: argparse.Namespace) -> int:
             file=sys.stderr,
         )
         return 2
+    book_ids: list[int] = []
+    rc = 0
     if args.id is not None:
         if args.path:
             print(
@@ -2354,7 +2369,20 @@ def run_audit_cmd(args: argparse.Namespace) -> int:
         if not id_list:
             print("ERROR: --id requires at least one book id.", file=sys.stderr)
             return 2
-        if args.json and len(id_list) != 1:
+        for raw in id_list:
+            try:
+                bid = int(raw)
+            except ValueError:
+                print(f"ERROR: --id {raw!r} is not a book id.", file=sys.stderr)
+                rc = 2
+                continue
+            if not -(2**63) <= bid < 2**63:
+                print(f"ERROR: --id {raw!r} is out of range.", file=sys.stderr)
+                rc = 2
+                continue
+            if bid not in book_ids:
+                book_ids.append(bid)
+        if args.json and len(book_ids) > 1:
             # Each run_single writes the file wholesale; two ids would leave
             # only the second book's report behind with no warning.
             print(
@@ -2362,18 +2390,15 @@ def run_audit_cmd(args: argparse.Namespace) -> int:
                 file=sys.stderr,
             )
             return 2
-        rc = 0
-        for raw in id_list:
-            try:
-                bid = int(raw)
-            except ValueError:
-                print(f"ERROR: --id {raw!r} is not a book id.", file=sys.stderr)
-                rc |= 2
-                continue
-            if not -(2**63) <= bid < 2**63:
-                print(f"ERROR: --id {raw!r} is out of range.", file=sys.stderr)
-                rc |= 2
-                continue
+        if not book_ids:
+            return rc
+    # Usage errors come first: closing Calibre would not fix any of them.
+    if getattr(args, "tag", None):
+        locked = _require_closed_calibre("audit --tag")
+        if locked:
+            return locked
+    if args.id is not None:
+        for bid in book_ids:
             rc |= run_single(
                 bid,
                 selected,
@@ -2436,8 +2461,12 @@ def run_fast_sweep(args) -> int:
             ):
                 if destination is None:
                     continue
+                if problem := destination_problem(destination):
+                    raise fastsweep.FastSweepError(
+                        f"cannot write {flag} {destination}: {problem}"
+                    )
                 target = destination.resolve()
-                # Reports write in place, so hard links can also reach the catalogue.
+                # A hard link to the catalogue is still the catalogue's name.
                 if catalogue is not None and (
                     target == catalogue
                     or (
@@ -2490,11 +2519,9 @@ def run_fast_sweep(args) -> int:
                 )
             if oracle_out is not None:
                 rows = fastsweep.epubveri_output(veri)
-                oracle_out.write_text(
-                    "\n".join(rows) + ("\n" if rows else ""), encoding="utf-8"
-                )
+                write_text(oracle_out, "\n".join(rows) + ("\n" if rows else ""))
         if out is not None:
-            out.write_text("\n".join(lines) + ("\n" if lines else ""), encoding="utf-8")
+            write_text(out, "\n".join(lines) + ("\n" if lines else ""))
     except (
         subprocess.CalledProcessError,
         OSError,

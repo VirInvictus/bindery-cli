@@ -47,9 +47,9 @@ from ._oracle_launcher import (
     find_epubcheck_jar,
     probe_epubveri,
 )
-from ._reports import report_collision, write_json
+from ._reports import destination_problem, report_collision, write_json
 from .library import iter_epubs
-from .validate import OracleTimeout, run_epubveri_report
+from .validate import OracleTimeout, epubcheck_available, run_epubveri_report
 
 SCHEMA = "bindery-observe-v2"
 SCHEMA_V1 = "bindery-observe-v1"
@@ -670,11 +670,22 @@ def run_observe(args) -> int:
     elif shutil.which("java") is None:
         print("error: java not found (the census harness needs a JVM)", file=sys.stderr)
         return 1
+    elif not getattr(args, "no_preview", False) and not epubcheck_available():
+        # EPUBCHECK_JAR alone runs the census, but the preview needs the command.
+        print(
+            "error: epubcheck not found; the repair preview needs it. "
+            "Install it or pass --no-preview.",
+            file=sys.stderr,
+        )
+        return 1
 
     try:
         output = _resolve_output_path(root, args.output)
     except (ValueError, OSError, RuntimeError) as e:
         print(f"error: {e}", file=sys.stderr)
+        return 1
+    if problem := destination_problem(output):
+        print(f"error: cannot write --output {output}: {problem}", file=sys.stderr)
         return 1
 
     previous = None

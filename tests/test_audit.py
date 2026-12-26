@@ -1013,7 +1013,7 @@ class TestRunSingle(unittest.TestCase):
             root = self._library(pathlib.Path(td))
             with self._cwd(root):
                 out = io.StringIO()
-                with contextlib.redirect_stdout(out):
+                with contextlib.redirect_stderr(out):
                     rc = audit.run_single(999, ["content"], 2000, 20000)
         self.assertEqual(rc, 2)
         self.assertIn("no book #999", out.getvalue())
@@ -3138,7 +3138,7 @@ class TestReportCatalogCollision(unittest.TestCase):
             db = root / "metadata.db"
             db_bytes = db.read_bytes()
             out = io.StringIO()
-            with self._cwd(root), contextlib.redirect_stdout(out):
+            with self._cwd(root), contextlib.redirect_stderr(out):
                 rc = audit.run_library(["content"], 2000, 20000, json_path=str(db))
                 self.assertEqual(rc, 2)
                 self.assertIn("library catalogue", out.getvalue())
@@ -3150,7 +3150,7 @@ class TestReportCatalogCollision(unittest.TestCase):
             db = root / "metadata.db"
             db_bytes = db.read_bytes()
             out = io.StringIO()
-            with self._cwd(root), contextlib.redirect_stdout(out):
+            with self._cwd(root), contextlib.redirect_stderr(out):
                 rc = audit.run_single(1, ["content"], 2000, 20000, json_path=str(db))
                 self.assertEqual(rc, 2)
                 self.assertIn("library catalogue", out.getvalue())
