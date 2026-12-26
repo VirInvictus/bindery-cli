@@ -1,9 +1,10 @@
-"""Byte-preserving edits for narrow XHTML 1.1 content-model violations."""
+"""Byte-preserving edits for narrow XHTML content-model violations."""
 
 from __future__ import annotations
 
 import re
 from collections import Counter
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from xml.parsers import expat
 
@@ -14,11 +15,100 @@ _INLINE = frozenset(
     "map object q rb rbc rp rt rtc ruby samp select small span strong sub sup "
     "textarea tt var".split()
 )
+# Legacy and SVG elements that lay out in a line, so they belong to a text run
+# although the content model has no place for them.
+_LINE_ONLY = frozenset("applet basefont font nobr s strike u".split())
+_BODY_BLOCKS = frozenset(
+    "address blockquote center del dir div dl fieldset form h1 h2 h3 h4 h5 h6 hr "
+    "ins menu noscript ol p pre table ul".split()
+)
 _TABLE_SECTIONS = frozenset({"table", "tbody", "thead", "tfoot"})
 _FILEPOS = re.compile(
     rb"""<(?:[\w.-]+:)?a\s+id\s*=\s*(?:"filepos[0-9]+"|'filepos[0-9]+')"""
     rb"""\s*>\s*</(?:[\w.-]+:)?a\s*>"""
 )
+
+
+_EMPTY_ANCHOR = re.compile(
+    rb"""<(?:[\w.-]+:)?a(?=[\s/>])(?:"[^"]*"|'[^']*'|[^>"'])*+"""
+    rb"""(?:(?<=/)>|(?<!/)>\s*</(?:[\w.-]+:)?a\s*>)"""
+)
+_START_TAG = re.compile(rb"""<[\w.:-]+(?:"[^"]*"|'[^']*'|[^>"'])*+>""")
+_ID_VALUE = re.compile(rb"""\sid\s*=\s*("[^"]*"|'[^']*')""")
+_CSS_NOISE = re.compile(
+    r"""/\*.*?\*/|"(?:\\.|[^"\\])*+"|'(?:\\.|[^'\\])*+'""", re.DOTALL
+)
+_CSS_RULE = re.compile(r"([^{};]+)\{([^{}]*)\}")
+_CSS_BRACKETS = re.compile(r"\[[^\]]*\]")
+_CSS_COMPOUND = re.compile(r"[^\s>+~]+")
+# Selectors whose match depends on an element's place among its siblings.
+_CSS_POSITION = re.compile(
+    r"[+~]|:(?:nth-|only-|has\(|not\(|is\(|where\(|empty|(?:first|last)-(?:child|of-type))"
+)
+# Declarations that repeat a new element's own defaults, as `property:value`.
+_CSS_NEUTRAL = re.compile(
+    r"(?:margin|padding|border|outline)[\w-]*:(?:(?:-?0*\.?0+(?:[a-z]+|%)?|none|auto)\s*)+"
+    r"|(?:float|clear|text-decoration|background|background-image|content):none"
+    r"|position:static|vertical-align:baseline|overflow:visible"
+    r"|background(?:-color)?:transparent"
+    r"|(?:color|font|line-height|letter|word|text-(?:align|indent|transform)|cursor)"
+    r"[\w-]*:inherit|font-size:(?:100%|1em)"
+)
+_CSS_TEXT_ONLY = re.compile(
+    r"(?:color|cursor|font|text|letter|word|line-height|hyphens|-webkit-text|orphans"
+    r"|widows|quotes|speak|voice)[\w-]*"
+)
+
+
+def style_hazards(*sheets: str) -> frozenset[str]:
+    """What the given CSS makes unsafe for the anchor and body-run repairs.
+
+    - ``position``: a selector depends on sibling order, or on a child of body;
+    - ``a``: a bare anchor is styled at all; ``a-box``: beyond its text;
+    - ``span`` / ``div``: a new bare element of that name would be styled.
+    """
+    found: set[str] = set()
+    for sheet in sheets:
+        css = _CSS_NOISE.sub(lambda m: "" if m[0][0] == "/" else "''", sheet)
+        for selectors, body in _CSS_RULE.findall(css):
+            selectors = selectors.strip().lower()
+            if selectors.startswith("@"):
+                continue
+            styled = [
+                (name.strip().lower(), value.partition("!")[0].strip().lower())
+                for name, colon, value in (d.partition(":") for d in body.split(";"))
+                if colon
+            ]
+            styled = [
+                (n, v) for n, v in styled if not _CSS_NEUTRAL.fullmatch(f"{n}:{v}")
+            ]
+            boxed = any(not _CSS_TEXT_ONLY.fullmatch(name) for name, _ in styled)
+            selectors = _CSS_BRACKETS.sub("[]", selectors)
+            if _CSS_POSITION.search(selectors) or re.search(
+                r"(?:^|[\s,])body[^\s,>]*\s*>", selectors
+            ):
+                found.add("position")
+            for selector in selectors.split(","):
+                parts = _CSS_COMPOUND.findall(selector)
+                for i, part in enumerate(parts):
+                    name = re.match(r"[\w-]*", part)[0]
+                    if "." in part or ":link" in part or ":visited" in part:
+                        continue
+                    subject = i == len(parts) - 1
+                    default = ("display", "block" if name == "div" else "inline")
+                    if subject and not set(styled) - {default}:
+                        continue
+                    if name == "a":
+                        found.add("a")
+                        if boxed or not subject:
+                            found.add("a-box")
+                    elif name in ("span", "div"):
+                        found.add(name)
+                    elif not name and "#" not in part:  # `*`, `[...]`, `:hover`
+                        found.add("div")
+                        if boxed:
+                            found.add("a-box")
+    return frozenset(found)
 
 
 @dataclass
@@ -27,6 +117,8 @@ class _Element:
     prefix: str
     start: int
     anchor_id: str | None
+    attrs: dict[str, str] = field(default_factory=dict)
+    parent: _Element | None = None
     children: list[_Element | int] = field(default_factory=list)
     close: int = -1
 
@@ -65,7 +157,14 @@ def _read_elements(text: str) -> tuple[list[_Element], Counter[str]]:
             }
             if v
         )
-        node = _Element(local, prefix, parser.CurrentByteIndex, anchor_id)
+        node = _Element(
+            local,
+            prefix,
+            parser.CurrentByteIndex,
+            anchor_id,
+            attrs,
+            stack[-1] if stack else None,
+        )
         if stack:
             stack[-1].children.append(node)
         stack.append(node)
@@ -80,6 +179,10 @@ def _read_elements(text: str) -> tuple[list[_Element], Counter[str]]:
             children = stack[-1].children
             if not children or not isinstance(children[-1], int):
                 children.append(offset)
+
+    def skipped_entity(_name: str, is_parameter: bool) -> None:
+        if not is_parameter:
+            data("&")  # an undeclared reference is still visible text
 
     def start_cdata() -> None:
         nonlocal cdata_start
@@ -96,6 +199,7 @@ def _read_elements(text: str) -> tuple[list[_Element], Counter[str]]:
     parser.StartElementHandler = start
     parser.EndElementHandler = end
     parser.CharacterDataHandler = data
+    parser.SkippedEntityHandler = skipped_entity
     parser.StartCdataSectionHandler = start_cdata
     parser.EndCdataSectionHandler = end_cdata
     parser.StartDoctypeDeclHandler = doctype
@@ -103,12 +207,115 @@ def _read_elements(text: str) -> tuple[list[_Element], Counter[str]]:
     return elements, ids
 
 
-def repair_epub2_markup(
-    text: str, *, wrap_quotes: bool, move_anchors: bool
+def _wrap_runs(
+    node: _Element, children: list[_Element | int], line: frozenset[str]
+) -> list[tuple[int, int, bytes]]:
+    """A `div` around each run of text and `line` elements among the children."""
+    edits = []
+    run_start = None
+    tag = f"{node.prefix}div".encode()
+    for child in [*children, _Element("", "", node.close, None)]:
+        if isinstance(child, int) or child.name in line:
+            if run_start is None:
+                run_start = child if isinstance(child, int) else child.start
+        elif run_start is not None:
+            edits.append((run_start, run_start, b"<" + tag + b">"))
+            edits.append((child.start, child.start, b"</" + tag + b">"))
+            run_start = None
+    return edits
+
+
+def _empty_anchor_end(raw: bytes, node: _Element) -> int | None:
+    """Where an anchor with nothing at all inside it ends, else None."""
+    match = _EMPTY_ANCHOR.match(raw, node.start)
+    return match.end() if match and node.name == "a" else None
+
+
+def _target_id(node: _Element, ids: Counter[str]) -> str | None:
+    """The unique id of an anchor that carries nothing else (a `name` that
+    repeats the id aside)."""
+    value = node.attrs.get("id")
+    if not value or ids[value] != 1 or set(node.attrs) - {"id", "name"}:
+        return None
+    return value if node.attrs.get("name", value) == value else None
+
+
+def _as_span(raw: bytes, node: _Element) -> list[tuple[int, int, bytes]] | None:
+    """The edits that turn a target-only anchor into a span with the same id."""
+    tag = _START_TAG.match(raw, node.start)
+    ident = _ID_VALUE.search(tag[0]) if tag else None
+    if tag is None or ident is None:
+        return None
+    closed = tag[0].endswith(b"/>")
+    span = f"{node.prefix}span".encode()
+    edits = [
+        (
+            node.start,
+            tag.end(),
+            b"<%s id=%s%s" % (span, ident[1], b"/>" if closed else b">"),
+        )
+    ]
+    if not closed:
+        name = f"</{node.prefix}a".encode()
+        if not raw.startswith(name, node.close):
+            return None
+        edits.append((node.close, node.close + len(name), b"</" + span))
+    return edits
+
+
+def _nested_anchor_edits(
+    raw: bytes, elements: list[_Element], ids: Counter[str], hazards: frozenset[str]
+) -> list[list[tuple[int, int, bytes]]]:
+    """One edit list per anchor pair where one anchor is only a target.
+
+    An empty target inside a link, or a target wrapped around nothing but a
+    link, becomes a span. Two competing links are never touched.
+    """
+    if hazards & {"a-box", "span"}:
+        return []
+    repairs = []
+    for node in elements:
+        if node.name != "a" or _target_id(node, ids) is None:
+            continue
+        outer = node.parent
+        while outer is not None and outer.name != "a":
+            outer = outer.parent
+        inside_link = (
+            outer is not None
+            and "href" in outer.attrs
+            and _empty_anchor_end(raw, node) is not None
+        )
+        only = node.children[0] if len(node.children) == 1 else None
+        around_link = (
+            outer is None
+            and "a" not in hazards
+            and isinstance(only, _Element)
+            and only.name == "a"
+            and "href" in only.attrs
+        )
+        if (inside_link or around_link) and (edits := _as_span(raw, node)):
+            repairs.append(edits)
+    return repairs
+
+
+def repair_markup(
+    text: str,
+    *,
+    wrap_quotes: bool = False,
+    move_anchors: bool = False,
+    wrap_body: bool = False,
+    drop_anchors: bool = False,
+    nested_anchors: bool = False,
+    hazards: Callable[[], frozenset[str]] = frozenset,
 ) -> tuple[str, dict[str, int]]:
+    """Run the selected content-model repairs over one document.
+
+    `hazards` answers `style_hazards` for the book and this document. It is
+    called only when a repair that depends on the stylesheet has work to do.
+    """
     wrap_quotes = wrap_quotes and "blockquote" in text
     move_anchors = move_anchors and "filepos" in text
-    if not (wrap_quotes or move_anchors):
+    if not (wrap_quotes or move_anchors or wrap_body or drop_anchors or nested_anchors):
         return text, {}
     try:
         elements, ids = _read_elements(text)
@@ -118,24 +325,46 @@ def repair_epub2_markup(
     raw = text.encode("utf-8")
     edits: list[tuple[int, int, bytes]] = []
     counts: Counter[str] = Counter()
+    scripted = any(node.name == "script" for node in elements)
+    dropped: set[int] = set()
+    if nested_anchors and not scripted and sum(n.name == "a" for n in elements) > 1:
+        for repair in _nested_anchor_edits(raw, elements, ids, hazards()):
+            edits.extend(repair)
+            counts["nested_anchors_rewritten"] += 1
+    body = next((node for node in elements if node.name == "body"), None)
+    if drop_anchors and body is not None and not scripted:
+        around = [None, *body.children, None]
+        for before, child, after in zip(around, around[1:], around[2:], strict=False):
+            if (
+                isinstance(child, _Element)
+                and not child.attrs
+                and not isinstance(before, int)
+                and not isinstance(after, int)
+                and (end := _empty_anchor_end(raw, child)) is not None
+            ):
+                if hazards() & {"position", "a-box"}:
+                    break
+                edits.append((child.start, end, b""))
+                dropped.add(child.start)
+                counts["empty_body_anchors_removed"] += 1
+    if wrap_body and body is not None and not scripted:
+        kept = [
+            child
+            for child in body.children
+            if isinstance(child, int) or child.start not in dropped
+        ]
+        line = _INLINE | _LINE_ONLY
+        known = all(isinstance(c, int) or c.name in line | _BODY_BLOCKS for c in kept)
+        wraps = _wrap_runs(body, kept, line) if known else []
+        if wraps and not hazards() & {"position", "div"}:
+            edits.extend(wraps)
+            counts["body_inline_runs_wrapped"] += len(wraps) // 2
     for node in elements:
         if wrap_quotes and node.name == "blockquote":
-            boundary = _Element("", "", node.close, None)
-            run_start = None
-            tag = f"{node.prefix}div".encode()
-            for child in [*node.children, boundary]:
-                if isinstance(child, int) or child.name in _INLINE:
-                    if run_start is None:
-                        run_start = child if isinstance(child, int) else child.start
-                elif run_start is not None:
-                    edits.extend(
-                        [
-                            (run_start, run_start, b"<" + tag + b">"),
-                            (child.start, child.start, b"</" + tag + b">"),
-                        ]
-                    )
-                    counts["blockquote_inline_runs_wrapped"] += 1
-                    run_start = None
+            wraps = _wrap_runs(node, node.children, _INLINE)
+            if wraps:
+                edits.extend(wraps)
+                counts["blockquote_inline_runs_wrapped"] += len(wraps) // 2
 
         if move_anchors and node.name in _TABLE_SECTIONS:
             cell = None

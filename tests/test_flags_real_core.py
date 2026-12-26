@@ -635,6 +635,29 @@ def _fixtures() -> dict:
             },
             "fix_unterminated_attr",
         ),
+        "--wrap-body-inline": (
+            {
+                "OEBPS/content.opf": _opf([c1], [r1]),
+                "OEBPS/c1.xhtml": _doc("<p>a</p><i>b</i> c<p>d</p>"),
+            },
+            "body_inline_runs_wrapped",
+        ),
+        "--strip-empty-body-anchors": (
+            {
+                "OEBPS/content.opf": _opf([c1], [r1]),
+                "OEBPS/c1.xhtml": _doc("<p>a</p><a/><p>d</p>"),
+            },
+            "empty_body_anchors_removed",
+        ),
+        "--fix-nested-anchors": (
+            {
+                "OEBPS/content.opf": _opf([c1], [r1]),
+                "OEBPS/c1.xhtml": _doc(
+                    '<p><a href="#t"><a id="p3"/>x</a></p><p id="t">y</p>'
+                ),
+            },
+            "nested_anchors_rewritten",
+        ),
         "--fix-unclosed-inline": (
             {
                 "OEBPS/content.opf": _opf([c1], [r1]),
@@ -1173,6 +1196,15 @@ class FlagEndToEndTests(unittest.TestCase):
         self.assertGreaterEqual(
             self._fixes_for("--fix-unterminated-attr")["fix_unterminated_attr"], 1
         )
+
+    def test_epub2_body_and_anchor_repairs(self):
+        for flag, counter in (
+            ("--wrap-body-inline", "body_inline_runs_wrapped"),
+            ("--strip-empty-body-anchors", "empty_body_anchors_removed"),
+            ("--fix-nested-anchors", "nested_anchors_rewritten"),
+        ):
+            with self.subTest(flag=flag):
+                self.assertEqual(self._fixes_for(flag)[counter], 1)
 
     def test_fix_unclosed_inline(self):
         self.assertEqual(

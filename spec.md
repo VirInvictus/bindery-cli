@@ -19,7 +19,7 @@ it does not attempt to fix arbitrary schema (RSC-005) violations, which are usua
 harmless to readers and not safely mechanizable.
 
 The deliberate exceptions to "semantics-preserving" come in opt-in groups. The
-fifty-eight **structural repairs** (`--fix-opf-scheme`, `--fix-empty-body`, `--fix-missing-title`,
+sixty-one **structural repairs** (`--fix-opf-scheme`, `--fix-empty-body`, `--fix-missing-title`,
 `--fix-id-colons`, `--fix-page-map`, `--strip-epub3-attrs`, `--downgrade-epub3-tags`, `--wrap-blockquote-inline`,
 `--relocate-table-filepos`,
 `--unwrap-block-in-inline`, `--strip-invalid-value`, `--unwrap-illegal-tags`,
@@ -28,7 +28,7 @@ fifty-eight **structural repairs** (`--fix-opf-scheme`, `--fix-empty-body`, `--f
 `--fix-media-types`, `--fix-cover`, `--fix-comment-double-hyphen`, `--fix-svg-dup-ids`,
 `--fix-duplicate-ids`, `--fix-cdata-terminator`, `--fix-misnested-inline`,
 `--fix-stray-close`, `--fix-unterminated-attr`, `--fix-unclosed-inline`, `--wrap-bare-xhtml`,
-`--fix-unbound-prefix`,
+`--wrap-body-inline`, `--strip-empty-body-anchors`, `--fix-nested-anchors`, `--fix-unbound-prefix`,
 `--fix-unique-identifier`, `--fix-package-version`, `--fix-doctype`,
 `--fix-ncx-ref`, `--dedupe-opf-entries`, `--strip-empty-identifiers`,
 `--fix-spine-mimes`,
@@ -339,6 +339,24 @@ well-formed documents of a declared EPUB 2 package.
   `filepos` ID from a table or row group to the end of its preceding row's
   final cell. The ID and the links that name it stay intact. Anchors with
   content, extra attributes, duplicate IDs, or no eligible cell stay in place.
+
+- **`--wrap-body-inline`** (EPUB 2) wraps each run of text and inline elements placed
+  directly in `body` in a `div`. Only XML whitespace is ignorable, so a nonbreaking space
+  or an entity reference is text. The run keeps its comments, CDATA, and spacing. A `body`
+  child that is neither a known inline nor a known block element refuses the document.
+- **`--strip-empty-body-anchors`** (EPUB 2) removes an `a` with no attributes and nothing
+  inside, not even a comment, that sits directly in `body` with no text on either side.
+- **`--fix-nested-anchors`** (any version) turns an anchor that is only a target into a
+  `span` with the same id when it is nested with a link: an empty target inside a link,
+  or a target whose only content is a link. The target must have a unique `id` and no other
+  attribute, except a `name` equal to it. Two links are never merged.
+
+These three need well-formed XHTML and refuse a document with a `script`. They also read
+every stylesheet in the book and the document's `<style>` blocks, and refuse where the
+change could show: a selector that depends on sibling order or on children of `body`; a
+rule for the bare `div` or `span` they would add; or a rule giving a bare `a` more than
+text styling. A target around a link is refused by any rule for a bare `a`. Zero and
+default values do not count.
 
 The attribute scrub and tag downgrade are gated on the package version carried in the OPF: they
 fire on EPUB 2 packages (major version 2 or 1) and are inert on EPUB 3 packages and

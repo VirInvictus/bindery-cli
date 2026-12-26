@@ -37,7 +37,7 @@ runs `python -m oceanstrip` is dead.
   core is exactly five well-formedness fixes (prolog junk, duplicate `xmlns`, bare
   `&`, named entities, void self-closing), the NCX pipeline, and the mimetype fix.
   Every core fix must render identically to the author's intent: never add, remove,
-  or reorder visible content. Everything else is opt-in (58 structural repairs, four
+  or reorder visible content. Everything else is opt-in (61 structural repairs, four
   lossy strips, six safe opt-ins; the inventory is `_REPAIR_FLAG_TABLE`
   and spec.md). A new fix never touches content without its own flag. If a candidate
   repair cannot be made deterministically safe, it does not belong here: report it
@@ -189,7 +189,7 @@ implement.
 | `src/bindery/reserialize.py` | The html5lib rebuild |
 | `src/bindery/upgrade.py` | The 2.0-C readiness ports (the guide-to-landmark map, the root `xml:lang` to `lang` sync); pure functions, no flag consumes them yet |
 | `src/bindery/validate.py` | Validator wrappers, `gate`, `no_worse`, `oracle_timeout_for`, the epubcheck daemon |
-| `src/bindery/_epub2_markup.py` | The EPUB 2 table, blockquote and caption markup repairs (vendored) |
+| `src/bindery/_epub2_markup.py` | The table, blockquote, body-run and anchor markup repairs, and the stylesheet check they rely on (vendored) |
 | `src/bindery/__main__.py` | `python -m bindery` |
 | `src/bindery/_config.py` | The saved per-user repair oracle |
 | `src/bindery/_archive.py` | Archive access and bounded source text caching |

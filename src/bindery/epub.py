@@ -34,7 +34,7 @@ from xml.sax.saxutils import unescape as _xml_unescape
 
 from ._archive import TEXT_CACHE_BYTES, EpubArchive, read_archive_text
 from ._archive import norm_path as _norm_path
-from ._epub2_markup import repair_epub2_markup
+from ._epub2_markup import repair_markup, style_hazards
 from ._protection import require_repairable
 from .pagination import (
     collect_internal_numbering,
@@ -402,6 +402,9 @@ class RepairFlags:
     strip_epub3_attrs: bool = False
     wrap_blockquote_inline: bool = False
     relocate_table_filepos: bool = False
+    wrap_body_inline: bool = False
+    strip_empty_anchors: bool = False
+    nested_anchors: bool = False
     downgrade_epub3: bool = False
     prune_missing: bool = False
     declare_missing: bool = False
@@ -4522,6 +4525,7 @@ class _ContentFixCtx:
     pkg_major: int
     book_css_tags: frozenset[str]
     downgrade_css_tags: frozenset[str]
+    style_hazards: frozenset[str]
     runheads: set[str]
     delete_layer: bool
     internal_numbering: list[bool]
@@ -4652,15 +4656,20 @@ def _content_fix_pipeline(
         text, n = downgrade_epub3_tags(text, protected_tags=protected)
         if n:
             counts["epub3_tags_downgraded"] = n
-    if ctx.pkg_major == 2 and (
-        flags.wrap_blockquote_inline or flags.relocate_table_filepos
-    ):
-        text, markup_counts = repair_epub2_markup(
-            text,
-            wrap_quotes=flags.wrap_blockquote_inline,
-            move_anchors=flags.relocate_table_filepos,
-        )
-        counts.update(markup_counts)
+    epub2 = ctx.pkg_major == 2
+    before_markup = text
+    text, markup_counts = repair_markup(
+        text,
+        wrap_quotes=epub2 and flags.wrap_blockquote_inline,
+        move_anchors=epub2 and flags.relocate_table_filepos,
+        wrap_body=epub2 and flags.wrap_body_inline,
+        drop_anchors=epub2 and flags.strip_empty_anchors,
+        nested_anchors=flags.nested_anchors,
+        hazards=lambda: (
+            ctx.style_hazards | style_hazards(*_STYLE_BLOCK_RE.findall(before_markup))
+        ),
+    )
+    counts.update(markup_counts)
     if flags.empty_body:
         text, n = fix_empty_body(text)
         if n:
@@ -6068,6 +6077,9 @@ def repair_epub(
         or flags.strip_stub_docs
         or flags.illegal_tags
         or flags.downgrade_epub3
+        or flags.wrap_body_inline
+        or flags.strip_empty_anchors
+        or flags.nested_anchors
         or flags.fix_media_types
         or flags.url_spaces
     )
@@ -6117,7 +6129,11 @@ def repair_epub(
         # are added per document below).
         book_css_tags: frozenset[str] = frozenset()
         downgrade_css_tags: frozenset[str] = frozenset()
-        if flags.illegal_tags or flags.downgrade_epub3:
+        book_hazards: frozenset[str] = frozenset()
+        reads_hazards = (
+            flags.wrap_body_inline or flags.strip_empty_anchors or flags.nested_anchors
+        )
+        if flags.illegal_tags or flags.downgrade_epub3 or reads_hazards:
             css_texts = [
                 zin.read_text(i, errors="replace")
                 for i in zin.infolist()
@@ -6125,6 +6141,8 @@ def repair_epub(
             ]
             if flags.illegal_tags:
                 book_css_tags = css_protected_tags(*css_texts)
+            if reads_hazards:
+                book_hazards = style_hazards(*css_texts)
             if flags.downgrade_epub3:
                 downgrade_css_tags = css_protected_tags(
                     *css_texts, tags=tuple(EPUB3_DOWNGRADE_TAGS)
@@ -6181,6 +6199,7 @@ def repair_epub(
             pkg_major=profile.major,
             book_css_tags=book_css_tags,
             downgrade_css_tags=downgrade_css_tags,
+            style_hazards=book_hazards,
             runheads=runheads,
             delete_layer=delete_layer,
             internal_numbering=internal_numbering,

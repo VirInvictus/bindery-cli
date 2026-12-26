@@ -257,6 +257,45 @@ _REPAIR_SPECS: dict[str, list[RepairSpec]] = {
             counters=("table_filepos_anchors_relocated",),
         ),
         RepairSpec(
+            "wrap_body_inline",
+            "wrap text and inline runs placed directly in an EPUB 2 body",
+            "Wrap each run of text and inline elements that sits directly in an EPUB 2 "
+            "`body` in a `div`. Text, spacing, attributes, and reading order do not "
+            "change, and existing blocks stay where they are."
+            "\n\n"
+            "Requires well-formed XHTML. A document with a script is left alone, and so "
+            "is one whose stylesheet would style the new `div`, selects children of "
+            "`body`, or selects elements by their position among siblings.",
+            counters=("body_inline_runs_wrapped",),
+        ),
+        RepairSpec(
+            "strip_empty_body_anchors",
+            "remove empty anchors without attributes from an EPUB 2 body",
+            "Remove an `<a/>` or `<a></a>` that has no attributes, no content, and no "
+            "text beside it, and sits directly in an EPUB 2 `body`. Anchors with an "
+            "id, a link, or content are kept."
+            "\n\n"
+            "Requires well-formed XHTML. A document with a script is left alone, and so "
+            "is one whose stylesheet gives a bare anchor a visible box or selects "
+            "elements by their position among siblings.",
+            flag_field="strip_empty_anchors",
+            counters=("empty_body_anchors_removed",),
+        ),
+        RepairSpec(
+            "fix_nested_anchors",
+            "turn a target-only anchor nested with a link into a span",
+            "When one anchor sits inside another and one of the two is only a link "
+            "target, turn that one into a `span` with the same id. This covers an empty "
+            '`<a id="page3"/>` inside a link, and an `<a id="start">` wrapped around '
+            "nothing but a link. The link and every reference to the id keep working."
+            "\n\n"
+            "Two real links are never merged. An anchor with a duplicate id, any other "
+            "attribute, or content of its own is left alone, as is a document with a "
+            "script or a stylesheet that would render the change.",
+            flag_field="nested_anchors",
+            counters=("nested_anchors_rewritten",),
+        ),
+        RepairSpec(
             "downgrade_epub3_tags",
             "convert EPUB 3 elements to divs and keep their names as classes",
             "Downgrade EPUB 3 and HTML5 semantic elements to their EPUB 2 "
