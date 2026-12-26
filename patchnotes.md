@@ -1,5 +1,23 @@
 # bindery-cli Patch Notes
 
+## v1.28.0 (2026-12-26): Repair EPUB 2 body-level inline content and nested anchors
+
+Three opt-in repairs for inline content and anchors that EPUB 2 and XHTML do
+not allow where converters leave them. Text and reading order never change.
+
+- `--wrap-body-inline` puts a `div` around text and inline elements placed
+  directly in an EPUB 2 body (issue #273).
+- `--strip-empty-body-anchors` removes anchors there that have no
+  attributes, no content and no text beside them (issue #270).
+- `--fix-nested-anchors` separates a link from a target nested with it: the
+  target becomes a `span` with the same id. Two links are never merged
+  (issue #274).
+
+All three read the book's stylesheets first and leave a document alone when
+the change could show, or when it contains a script.
+
+Suite: 1579 tests.
+
 ## v1.27.0 (2026-12-26): Repair unclosed inline elements and bare XHTML fragments
 
 Two more fatal parse errors that can be repaired without guessing, each

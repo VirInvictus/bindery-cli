@@ -897,10 +897,10 @@ class TestVersionGateKeepsFlagsIntact(unittest.TestCase):
 
 class TestEpub2ContentModel(unittest.TestCase):
     def _repair(self, body):
-        from bindery._epub2_markup import repair_epub2_markup
+        from bindery._epub2_markup import repair_markup
 
         text = f'<html xmlns="http://www.w3.org/1999/xhtml"><body>{body}</body></html>'
-        return repair_epub2_markup(text, wrap_quotes=True, move_anchors=True)
+        return repair_markup(text, wrap_quotes=True, move_anchors=True)
 
     def test_wraps_separate_inline_runs_without_reserializing(self):
         out, counts = self._repair(
@@ -953,12 +953,199 @@ class TestEpub2ContentModel(unittest.TestCase):
             '<!DOCTYPE html [<!ENTITY word "text">]><html><blockquote>&word;</blockquote></html>',
         ):
             with self.subTest(text=text):
-                from bindery._epub2_markup import repair_epub2_markup
+                from bindery._epub2_markup import repair_markup
 
                 self.assertEqual(
-                    repair_epub2_markup(text, wrap_quotes=True, move_anchors=True),
+                    repair_markup(text, wrap_quotes=True, move_anchors=True),
                     (text, {}),
                 )
+
+
+class TestBodyRunsAndAnchors(unittest.TestCase):
+    """Issues #270, #273 and #274: direct-body inline content and nested anchors."""
+
+    def _run(self, body, css="", **repairs):
+        from bindery._epub2_markup import repair_markup, style_hazards
+
+        text = f'<html xmlns="http://www.w3.org/1999/xhtml"><body>{body}</body></html>'
+        out, counts = repair_markup(text, hazards=lambda: style_hazards(css), **repairs)
+        again, more = repair_markup(out, hazards=lambda: style_hazards(css), **repairs)
+        self.assertEqual((again, more), (out, {}), "not idempotent")
+        return out[len(text) - len(body) - 14 : -14], sum(counts.values())
+
+    def _check(self, cases, **repairs):
+        for body, expected, count in cases:
+            with self.subTest(body=body):
+                self.assertEqual(self._run(body, **repairs), (expected or body, count))
+
+    def test_body_runs_are_wrapped_whole(self):
+        self._check(
+            (
+                (
+                    "<p>A</p><br/><i>E</i> Plain <p>O</p>",
+                    "<p>A</p><div><br/><i>E</i> Plain </div><p>O</p>",
+                    1,
+                ),
+                ("x<p>A</p>y", "<div>x</div><p>A</p><div>y</div>", 2),
+                ("<p>A</p>\u00a0<p>B</p>", "<p>A</p><div>\u00a0</div><p>B</p>", 1),
+                ("<p>A</p>&#160;<hr/>", "<p>A</p><div>&#160;</div><hr/>", 1),
+                (
+                    "a<!-- c --><![CDATA[<b>]]><u>d</u><p>B</p>",
+                    "<div>a<!-- c --><![CDATA[<b>]]><u>d</u></div><p>B</p>",
+                    1,
+                ),
+                ('<a id="k"/><p>B</p>', '<div><a id="k"/></div><p>B</p>', 1),
+                ("<p>A</p>\n <!-- c -->\n<p>B</p>", None, 0),
+                ("t<script>x</script>", None, 0),
+                ("t<video/>u", None, 0),
+            ),
+            wrap_body=True,
+        )
+
+    def test_body_and_blockquote_runs_compose(self):
+        out, n = self._run(
+            "a<blockquote>b</blockquote>c", wrap_body=True, wrap_quotes=True
+        )
+        self.assertEqual(
+            out,
+            "<div>a</div><blockquote><div>b</div></blockquote><div>c</div>",
+        )
+        self.assertEqual(n, 3)
+
+    def test_an_undeclared_entity_counts_as_text(self):
+        from bindery._epub2_markup import repair_markup
+
+        text = (
+            '<!DOCTYPE html PUBLIC "x" "x.dtd"><html><body><p>A</p>&thing;'
+            "<p>B</p></body></html>"
+        )
+        out, counts = repair_markup(text, wrap_body=True)
+        self.assertIn("<div>&thing;</div>", out)
+        self.assertEqual(counts, {"body_inline_runs_wrapped": 1})
+
+    def test_only_bare_empty_direct_anchors_are_removed(self):
+        self._check(
+            (
+                ("<p>A</p><a/>\n<a></a><p>B</p>", "<p>A</p>\n<p>B</p>", 2),
+                ("<p>A</p><a > </a >", "<p>A</p>", 1),
+                ('<p>A</p><a id="k"/>', None, 0),
+                ('<p>A</p><a href="#t"/>', None, 0),
+                ("<p>A</p><a>t</a>", None, 0),
+                ("<p>A</p><a><!-- c --></a>", None, 0),
+                ("<p>A</p><a/> tail<p>B</p>", None, 0),
+                ("<p><a/>A</p>", None, 0),
+                ("<p>A</p><a/><script>x</script>", None, 0),
+            ),
+            drop_anchors=True,
+        )
+
+    def test_a_target_only_anchor_becomes_a_span(self):
+        link = '<a href="#d">Read</a>'
+        self._check(
+            (
+                (
+                    '<p><a href="#t"><a id="p3"/>A</a></p>',
+                    '<p><a href="#t"><span id="p3"/>A</a></p>',
+                    1,
+                ),
+                (
+                    '<p><a href=\'#t\'><b><a name="p" id="p"></a>A</b></a></p>',
+                    "<p><a href='#t'><b><span id=\"p\"></span>A</b></a></p>",
+                    1,
+                ),
+                (
+                    f'<p><a id="s">{link}</a></p>',
+                    f'<p><span id="s">{link}</span></p>',
+                    1,
+                ),
+                (f'<p><a id="s">text {link}</a></p>', None, 0),
+                (f'<p><a href="#x">{link}</a></p>', None, 0),
+                ('<p><a href="#t"><a id="p">B</a></a></p>', None, 0),
+                ('<p id="p"><a href="#t"><a id="p"/>A</a></p>', None, 0),
+                ('<p><a href="#t"><a id="p" class="c"/>A</a></p>', None, 0),
+                ('<p><a href="#t"><a id="p" name="q"/>A</a></p>', None, 0),
+                ('<p><a href="#t">x</a><a id="p"/></p>', None, 0),
+            ),
+            nested_anchors=True,
+        )
+
+    def test_stylesheets_that_would_show_the_change_refuse_it(self):
+        safe = (
+            "a { color: blue; text-decoration: none } p { margin: 1em }",
+            "* { margin: 0; padding: 0 } div { margin: 0 auto; display: block }",
+            "div, span, a { border: 0; font-size: 100%; font: inherit; float: none }",
+            "span, a { display: inline; vertical-align: baseline }",
+            "a.note { padding: 1em } a:link { border: 1px solid } div.c { margin: 2em }",
+            "/* a + b { display: block } */ @media print { p { color: red } }",
+        )
+        drop = ("<p>A</p><a/><p>B</p>", {"drop_anchors": True})
+        wrap = ("<p>A</p>t<p>B</p>", {"wrap_body": True})
+        nest = ('<p><a href="#t"><a id="p"/>A</a></p>', {"nested_anchors": True})
+        wrapped = ('<p><a id="p"><a href="#t">A</a></a></p>', {"nested_anchors": True})
+        for css in safe:
+            for body, flags in (drop, wrap, nest):
+                with self.subTest(css=css, flags=flags):
+                    self.assertEqual(self._run(body, css, **flags)[1], 1)
+        for css, blocked in (
+            ('a:empty:before { content: "}" }', (drop, nest)),
+            ("a { padding-left: 2px }", (drop, nest, wrapped)),
+            ("@media screen { a { display: list-item } }", (drop, nest)),
+            ("p + p { text-indent: 1em }", (drop, wrap)),
+            ("p:first-child { margin: 0 }", (drop, wrap)),
+            ("body > p { color: red }", (drop, wrap)),
+            ("div { margin: 1em }", (wrap,)),
+            ("DIV b { color: red }", (wrap,)),
+            ("* { padding: 1px }", (drop, wrap, nest)),
+            ("span { color: red }", (nest, wrapped)),
+            ("span { display: none }", (nest, wrapped)),
+            ("span { display: block }", (nest, wrapped)),
+            ("a { display: block }", (drop, nest, wrapped)),
+            ("span, div { font-size: 0 }", (nest, wrapped, wrap)),
+            ("div { font-weight: normal }", (wrap,)),
+            ("div { text-indent: 0 }", (wrap,)),
+            ("div { margin: inherit }", (wrap,)),
+            ("a { font-size: 80% }", (wrapped,)),
+        ):
+            for body, flags in blocked:
+                with self.subTest(css=css, body=body):
+                    self.assertEqual(self._run(body, css, **flags), (body, 0))
+
+    def test_book_stylesheets_and_the_package_version_are_honoured(self):
+        from tests.helpers import build_epub
+
+        page = (
+            '<html xmlns="http://www.w3.org/1999/xhtml"><head><title>t</title>{}'
+            '</head><body><p><a href="#p"><a id="p"/>A</a></p><a/><p>B</p>t</body></html>'
+        )
+        flags = RepairFlags(
+            wrap_body_inline=True, strip_empty_anchors=True, nested_anchors=True
+        )
+        counters = (
+            "nested_anchors_rewritten",
+            "empty_body_anchors_removed",
+            "body_inline_runs_wrapped",
+        )
+        blocker = "a, span, div { border: 1px solid }"
+        for version, css, style, expected in (
+            ("2.0", "", "", [1, 1, 1]),
+            ("3.0", "", "", [1, 0, 0]),
+            ("2.0", blocker, "", [0, 0, 0]),
+            ("2.0", "", f"<style>{blocker}</style>", [0, 0, 0]),
+        ):
+            opf = (
+                f'<package xmlns="http://www.idpf.org/2007/opf" version="{version}">'
+                '<manifest><item id="c" href="c.xhtml" '
+                'media-type="application/xhtml+xml"/></manifest>'
+                '<spine><itemref idref="c"/></spine></package>'
+            )
+            with (
+                self.subTest(version=version, css=css, style=style),
+                tempfile.TemporaryDirectory() as td,
+            ):
+                src, dst = Path(td) / "a.epub", Path(td) / "b.epub"
+                build_epub(src, opf, {"c.xhtml": page.format(style), "s.css": css})
+                fixes = repair_epub(src, dst, flags=flags).fixes
+                self.assertEqual([fixes.get(c, 0) for c in counters], expected)
 
 
 class TestDowngradeEpub3Tags(unittest.TestCase):

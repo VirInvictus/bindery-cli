@@ -121,19 +121,21 @@ conversions) trip over. Nothing else changes without an explicit flag:
 
 ### Opt-in repairs
 
-The remaining 68 fixes are opt-in: off until their flag is passed, or all at once via
+The remaining 71 fixes are opt-in: off until their flag is passed, or all at once via
 `--all`. They go further than well-formedness (altering structure or adding minimal
 content), so they never run by default. They group the way the CLI help groups them:
 
 - **Safe opt-ins** (6): `--fix-ids`, `--add-img-alt`, `--reserialize`,
   `--strip-bad-attrs`, `--escape-unknown-entities`, `--fix-double-colon-tags`.
-- **Structural repairs: markup and nesting** (17): from `--fix-empty-body`,
+- **Structural repairs: markup and nesting** (20): from `--fix-empty-body`,
   `--fix-missing-title` (which prefers the book's own titles), and `--fix-id-colons`
   to the mis-nest, unclosed-tag, stray-close, and
   unterminated-attribute family, `--wrap-bare-xhtml` for a page that is only a fragment, the EPUB 2 downgrades that preserve caption paragraphs and remove
   unsupported EPUB 3 attributes, and `--strip-presentational-attrs`. Two
   EPUB 2 repairs wrap inline blockquote content and move empty Calibre
-  anchors from tables into the preceding row's final cell.
+  anchors from tables into the preceding row's final cell. Two more wrap text placed
+  directly in the body and remove empty anchors there, and `--fix-nested-anchors`
+  separates a link from a target nested with it.
 - **Structural repairs: references and resources** (15): the prune, declare, and
   encode family, from `--prune-missing-resources` and `--encode-url-spaces` to
   `--prune-missing-css-imports`, `--rename-case-collisions`,
@@ -546,6 +548,8 @@ is applied unless the gate accepts it.
 | RSC-005: invalid or duplicate id | `--fix-ids`, `--fix-id-colons`, `--fix-duplicate-ids` |
 | RSC-005: element or attribute not allowed | `--add-img-alt`, `--unwrap-block-in-inline`, `--strip-invalid-value`, `--unwrap-illegal-tags` |
 | RSC-005: inline content in an EPUB 2 blockquote | `--wrap-blockquote-inline` |
+| RSC-005: text, inline content, or an empty anchor directly in an EPUB 2 body | `--wrap-body-inline`, `--strip-empty-body-anchors` |
+| RSC-005: an `a` element inside another | `--fix-nested-anchors` |
 | RSC-005: empty Calibre anchor between EPUB 2 table rows | `--relocate-table-filepos` |
 | RSC-005: EPUB 3 markup in an EPUB 2 book | `--strip-epub3-attrs`, `--downgrade-epub3-tags` |
 | RSC-007: referenced resource not found | `--repoint-missing-paths`, `--prune-missing-resources`, `--prune-dangling-ncx-targets`, `--strip-dead-font-faces` |
