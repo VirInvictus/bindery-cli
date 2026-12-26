@@ -103,6 +103,26 @@ def _archive_owns_body(r: dict) -> bool:
 
 
 def _corrupt_verdict(r: dict) -> tuple[bool, str, list[str]]:
+    """The archive verdict: damage first, then what the descriptors claim."""
+    problem, status, lines = _damage_verdict(r)
+    conflicts = r.get("conflicts") or []
+    protected = r.get("protected") or []
+    if conflicts:
+        lines.append(
+            f"contradictory encryption: {len(conflicts)} non-font entr(ies) declared "
+            f"as obfuscated fonts (first: {conflicts[0]}); repair refuses this book"
+        )
+        if not problem:
+            problem, status = True, "CONFLICT"
+    if protected:
+        more = f" (+{len(protected) - 1} more)" if len(protected) > 1 else ""
+        lines.append(f"protected: {protected[0]}{more}; repair refuses this book")
+        if status == "OK":
+            status = "ADVISORY"
+    return problem, status, lines
+
+
+def _damage_verdict(r: dict) -> tuple[bool, str, list[str]]:
     dup_line = (
         f"duplicate entries: {r['dup_entries']} (zip resolves last-wins; "
         "which copy wins is undefined)"

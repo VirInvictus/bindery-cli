@@ -269,6 +269,16 @@ The rules that bite. Each states the rule and the one reason behind it.
   compare finding ID sets by relative book path and label each engine's totals.
   Error-mass deltas require the same validator because the counting scales differ.
 
+### Protected books (_protection.py)
+
+- **The preflight is the only permission to write a candidate.** It runs inside
+  `repair_epub` before the output is opened, so no caller or flag can skip it. Audit
+  reads the same declarations through the same module; do not grow a second classifier.
+- An obfuscation algorithm is a claim, not proof. `is_font_target` decides, and an
+  unclear target is not a font.
+- Nothing decodes a payload or edits a descriptor. A repair that would rename an
+  obfuscated font or change which identifier the package UID names must stand down.
+
 ### Library replacement (library.py)
 
 - **An install is pinned to two digests.** `process_book` works from a private
@@ -297,7 +307,8 @@ The rules that bite. Each states the rule and the one reason behind it.
 ### Plugin compatibility (plugin/, scripts/build_plugin.py)
 
 - The vendored modules (`transforms.py`, `epub.py`, `pagination.py`,
-  `watermark.py`, `reserialize.py`, `_checks.py`, `_archive.py`, `_epub2_markup.py`) are byte-identical to `src/bindery/`, and a
+  `watermark.py`, `reserialize.py`, `_checks.py`, `_archive.py`, `_epub2_markup.py`,
+  `_protection.py`) are byte-identical to `src/bindery/`, and a
   drift test pins the equality. The zip root is a package, so their relative imports
   resolve unchanged.
 - **Grammar floor: everything Calibre embeds must parse these modules.** Calibre 7.x

@@ -31,6 +31,7 @@ VENDOR_MODULES = (
     "reserialize.py",
     "_checks.py",
     "_archive.py",
+    "_protection.py",
 )
 
 
@@ -323,6 +324,14 @@ class TestPluginRun(unittest.TestCase):
         self.assertEqual(out, str(p))
         self.assertIn("refused:", self._log())
         self.assertIn("cap", self._log())
+
+    def test_signed_book_is_refused_and_imports_unchanged(self):
+        p = self._epub(doc="\ufeff<html><body><p>junk</p></body></html>")
+        with zipfile.ZipFile(p, "a") as z:
+            z.writestr("META-INF/signatures.xml", "<s><Signature/></s>")
+        self.assertEqual(self.plugin.run(str(p)), str(p))
+        self.assertIn("refused:", self._log())
+        self.assertIn("protected: the book is signed", self._log())
 
     def test_broken_json_config_falls_back_to_defaults(self):
         self.plugin.site_customization = "{not json"

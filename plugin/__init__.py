@@ -52,6 +52,7 @@ from calibre.customize import FileTypePlugin
 
 from . import epub as _bindery_epub
 from ._checks import CheckResult, counts_from_json, no_worse
+from ._protection import ProtectedBook
 
 DEFAULT_MAX_SIZE_MB = 150
 DEFAULT_MAX_LOG_MB = 2
@@ -125,6 +126,9 @@ class BinderyRepair(FileTypePlugin):
             try:
                 try:
                     report = _bindery_epub.repair_epub(src, dst)
+                except ProtectedBook as e:
+                    self._log(f"refused: {src.name}: protected: {e}", log_path)
+                    return path_to_ebook
                 except Exception as e:
                     self._log(
                         f"errored: {src.name}: repair failed: {type(e).__name__}: {e}",

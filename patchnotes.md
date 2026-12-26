@@ -1,5 +1,29 @@
 # bindery-cli Patch Notes
 
+## v1.26.2 (2026-12-26): Refuse repairs on signed or contradictorily encrypted books
+
+A repair could rewrite a signed book, or one whose `encryption.xml` covered
+its chapters. Only `--rewire-package-uid` looked at the descriptor, and the
+audit called any entry benign once it was declared under a font-obfuscation
+algorithm, even when the entry was a chapter (issue #320).
+
+- Repair now reads both descriptors before it creates a candidate. A signed
+  book, a malformed descriptor, a non-font algorithm, or a font algorithm on
+  something that is not a font is refused with a `protected:` summary. This
+  holds for `repair`, `library`, the run verbs, and the Calibre plugin, and
+  no flag overrides it.
+- Books that only obfuscate their fonts are still repaired. Those fonts now
+  keep their archive names under `--encode-url-spaces` and the other
+  renames, because `encryption.xml` names them by path. The package
+  identifier is their key, so `--fix-unique-identifier` joins
+  `--rewire-package-uid` in standing down.
+- `bindery audit` reports the contradiction as CONFLICT, which fails the run.
+  A signed book, or a readable entry declared encrypted, is an advisory.
+
+Nothing is decrypted, and no descriptor is edited or removed.
+
+Suite: 1550 tests.
+
 ## v1.26.1 (2026-12-26): Bind library installs to the bytes that were validated
 
 An apply could replace a book with a repair of bytes that were no longer
