@@ -299,6 +299,7 @@ runs, the report says what would change, and nothing is written.
 bindery repair broken.epub                              # probe: nothing written
 bindery repair broken.epub --all --json report.json     # probe with a machine-readable record
 bindery repair broken.epub --all --bisect-on-reject     # try a smaller repair if the gate rejects
+bindery repair broken.epub fixed.epub --all --iterative # keep every repair that passes by itself
 bindery repair broken.epub fixed.epub                   # write the repaired file
 bindery repair scanned.epub --strip-pagination          # also remove baked-in page numbers
 bindery repair stubs.epub --strip-stub-docs             # drop repeated placeholder chapters
@@ -319,6 +320,15 @@ tries up to six alternatives, each omitting one of those flags. It keeps the
 first alternative the same gate accepts. The report identifies the omitted
 flag in `reverted_flags`. Repairs that pass on the first attempt use the
 usual two validator calls.
+
+`--iterative` is a slower way to rescue a stubborn book, for `repair` and `library`.
+It starts only when the combined repair is rejected, still has fatals, or gains nothing
+while errors remain. Bindery then tries each flag you enabled by itself, starting from the
+best version so far, and keeps every one that passes the gate. A flag that failed is tried
+again after another one has changed the book. It stops when nothing more helps, after 24
+validations, or after 15 minutes. The `--json` record lists each attempt under
+`iterative`. It never turns on a flag you did not choose, and it cannot be combined with
+`--bisect-on-reject` or `--no-validate`.
 
 `--evidence` adds the validator's first fatal or error finding to the `--json`
 record when a repair is rejected, so you can see what the candidate broke. The
@@ -630,7 +640,8 @@ needs a person, or a re-source.
 
 **A book comes back `reject`.** The gate refused the candidate: it did not improve the
 book, or it damaged the spine. The summary names the reason, for example
-`(spine collapse)` or `(spine halved)`. Try the single flag for its error class
+`(spine collapse)` or `(spine halved)`. Add `--iterative` to keep the repairs that pass by
+themselves, or try the single flag for its error class
 ([above](#which-flag-for-which-epubcheck-error)) instead of `--all`.
 
 **A book comes back `reject` with `protected:`.** It is digitally signed, or its

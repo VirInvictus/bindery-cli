@@ -1,5 +1,23 @@
 # bindery-cli Patch Notes
 
+## v1.32.0 (2026-12-26): Add bounded iterative repair
+
+A stubborn book no longer loses all its good repairs to one bad one.
+
+- `repair` and `library` accept `--iterative`. When the combined repair is
+  rejected, still has fatals, or gains nothing while errors remain, Bindery
+  tries each enabled flag by itself on the best version so far and keeps every
+  one that passes the gate. A flag that failed is tried again after another one
+  has changed the book (issue #275).
+- The result must also pass the gate and the spine checks against the original
+  book. The run is limited to 24 validations and 15 minutes per book, never
+  tries a flag that was not enabled, and costs nothing when the combined repair
+  is accepted.
+- The JSON record lists each attempt with its counts, its fixes, the reason for
+  a refusal and the validator finding, and says why the run stopped.
+
+Suite: 1614 tests.
+
 ## v1.31.0 (2026-12-26): Expose validator codes, epubveri evidence and accessibility metadata states
 
 Reports now say more about what a validator found and which repair to try.
