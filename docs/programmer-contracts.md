@@ -27,7 +27,7 @@ The rules that bite. Each states the rule and the one reason behind it.
   same-document by definition, so the rename map is the whole graph (issue
   #70's item 1).
 - **Anchor id sets include `xml:id`.** `ids_by_doc` collects through
-  `_ANCHOR_ID_RE`, and the id matchers (`_ITEM_ID_RE`, `_XML_ID_RE`) carry the
+  `_START_TAG_RE` and `walk_attrs`, and the id matchers (`_ITEM_ID_RE`, `_XML_ID_RE`) carry the
   `(?<![\w:.-])` lookbehind. In-tag attribute reads go through `walk_attrs`
   (the sequential attribute walker, issue #47): a name spelled inside another
   attribute's quoted value is never an attribute, and a whole-document
@@ -44,7 +44,7 @@ The rules that bite. Each states the rule and the one reason behind it.
 - **Rewrite only inside real start tags and processing instructions.** Comments,
   CDATA, and display text are never touched. A book that teaches HTML carries
   `href="..."` in its prose, and a bare attribute regex pairs the phantom quote with
-  the next real tag. `transforms._outside_protected_map` is the wrapper and
+  the next real tag. `transforms.outside_protected_map` is the wrapper and
   `_START_TAG_OR_PI_RE` the matcher.
 - **The content dispatch is gated, and one predicate owns it.** `.xml` is
   in `CONTENT_SUFFIXES` for the XHTML-with-an-xml-extension shape, but a

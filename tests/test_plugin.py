@@ -25,6 +25,7 @@ _Counts = namedtuple("_Counts", "fatals errors warnings")
 
 VENDOR_MODULES = (
     "transforms.py",
+    "_epub2_markup.py",
     "epub.py",
     "pagination.py",
     "watermark.py",

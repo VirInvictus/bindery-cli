@@ -1,9 +1,8 @@
 #!/usr/bin/env python3
 """Build the Bindery Repair Calibre plugin zip from the repo tree.
 
-The plugin vendors bindery-cli's gate-safe repair core: transforms.py,
-epub.py, pagination.py, watermark.py, reserialize.py, _checks.py, and _archive.py
-(byte-identical copies;
+The plugin vendors bindery-cli's gate-safe repair core: the modules named in
+VENDOR_MODULES (byte-identical copies;
 the zip root is a package, so their relative imports resolve unchanged) plus
 plugin/__init__.py with the version tuple substituted from
 src/bindery/__init__.py. A `plugin-import-name-bindery_repair.txt` marker

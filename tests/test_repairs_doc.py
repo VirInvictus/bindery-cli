@@ -7,12 +7,43 @@ and they drifted: six flags' long help went stale against the code while the
 page stayed right. One text is canonical now, and this pin fails the suite
 the moment the committed page differs from the table."""
 
+import re
+import tomllib
 import unittest
 from pathlib import Path
 
 from bindery import cli
 
-DOC = Path(__file__).resolve().parents[1] / "docs" / "repairs.md"
+REPO = Path(__file__).resolve().parents[1]
+DOC = REPO / "docs" / "repairs.md"
+
+
+class PublishedLinkTests(unittest.TestCase):
+    """PyPI renders README.md away from the repo, so a relative target there
+    is a dead link (issue #276). Every repo link must name a real file."""
+
+    def test_readme_targets_resolve_from_pypi(self) -> None:
+        readme = (REPO / "README.md").read_text(encoding="utf-8")
+        targets = re.findall(r'\]\(([^)\s]+)\)|(?:src|href)="([^"]+)"', readme)
+        self.assertTrue(targets)
+        for target in (a or b for a, b in targets):
+            with self.subTest(target=target):
+                self.assertRegex(target, r"^(https?://|mailto:|#)")
+                own = re.match(
+                    r"https://(?:github\.com/VirInvictus/bindery-cli/blob"
+                    r"|raw\.githubusercontent\.com/VirInvictus/bindery-cli)"
+                    r"/main/([^#]+)",
+                    target,
+                )
+                if own:
+                    self.assertTrue((REPO / own[1]).is_file())
+
+    def test_package_urls_name_the_support_routes(self) -> None:
+        project = tomllib.loads((REPO / "pyproject.toml").read_text())["project"]
+        self.assertLessEqual(
+            {"Homepage", "Documentation", "Issues", "Repository", "Changelog"},
+            set(project["urls"]),
+        )
 
 
 class RepairsDocSyncTests(unittest.TestCase):
