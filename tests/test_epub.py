@@ -94,6 +94,56 @@ def build(path: Path) -> None:
     )
 
 
+class TestWrapBareXhtml(unittest.TestCase):
+    """Issue #267: a manifest XHTML file with no document around its markup."""
+
+    def _wrap(self, page, *, version="2.0", media="application/xhtml+xml", **flags):
+        from tests.helpers import build_epub
+
+        opf = (
+            f'<package xmlns="http://www.idpf.org/2007/opf" version="{version}">'
+            '<metadata xmlns:dc="http://purl.org/dc/elements/1.1/">'
+            "<dc:title>Bread &amp; Salt</dc:title></metadata><manifest>"
+            f'<item id="c" href="c.xhtml" media-type="{media}"/></manifest>'
+            '<spine><itemref idref="c"/></spine></package>'
+        )
+        with tempfile.TemporaryDirectory() as td:
+            src, dst = Path(td) / "a.epub", Path(td) / "b.epub"
+            build_epub(src, opf, {"c.xhtml": page})
+            report = repair_epub(src, dst, flags=RepairFlags(bare_xhtml=True, **flags))
+            with zipfile.ZipFile(dst) as z:
+                return z.read("c.xhtml").decode("utf-8"), report.fixes
+
+    def test_shell_follows_the_package_version(self):
+        import xml.etree.ElementTree as ET
+
+        page = "\ufeff\n<p>A &nbsp;<br>b</p><!-- kept -->\n<p>caf\u00e9</p>"
+        for version, doctype in (("2.0", "XHTML 1.1//EN"), ("3.0", "<!DOCTYPE html>")):
+            with self.subTest(version=version):
+                out, fixes = self._wrap(page, version=version)
+                self.assertEqual(fixes["bare_xhtml_wrapped"], 1)
+                self.assertIn(doctype, out)
+                self.assertIn("<!-- kept -->\n<p>caf\u00e9</p>", out)
+                root = ET.fromstring(out)
+                ns = "{http://www.w3.org/1999/xhtml}"
+                self.assertEqual(root.findtext(f"{ns}head/{ns}title"), "Bread & Salt")
+                self.assertEqual(len(root.find(f"{ns}body")), 2)
+
+    def test_documents_text_and_other_media_are_left_alone(self):
+        for page in (
+            "Plain text <b>first</b>",
+            "<html><body><p>x</p></body></html>",
+            "<p>x</p></body></html>",
+            "<!-- lead --><p>x</p>",
+            "<svg></svg>",
+        ):
+            with self.subTest(page=page):
+                self.assertNotIn("bare_xhtml_wrapped", self._wrap(page)[1])
+        self.assertNotIn(
+            "bare_xhtml_wrapped", self._wrap("<p>x</p>", media="text/html")[1]
+        )
+
+
 class TestArchiveReuse(unittest.TestCase):
     def test_anchor_census_and_writer_share_the_same_transform_result(self):
         with tempfile.TemporaryDirectory() as temp:

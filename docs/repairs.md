@@ -333,6 +333,29 @@ Guards keep it off legal `>`-bearing values: only double-quoted values are
 judged, the value must be one bare word, and no quote may close before the next
 `<`.
 
+### `--fix-unclosed-inline`
+
+close formatting tags left open at a block's end (&lt;p&gt;&lt;b&gt;Text&lt;/p&gt;).
+
+Close a formatting element left open when its block ends: `<p><b>Text</p>`
+becomes `<p><b>Text</b></p>`. When the element crosses its only block
+(`<i><p>Text</i></p>`), its start tag moves inside the block instead.
+
+Links are never closed this way. The document is left alone when a matching end
+tag appears later, when the element holds a block of its own, or when any other
+element is crossed or left open.
+
+### `--wrap-bare-xhtml`
+
+add the missing document around an XHTML file that is only a fragment.
+
+Put an XML declaration, DOCTYPE, head and body around a manifest XHTML file
+that starts straight at its body markup. The DOCTYPE follows the package
+version. The title comes from the table of contents, then the package title.
+
+A file that starts with text, or that carries any `<html>`, `<head>`, `<body>`,
+DOCTYPE or XML declaration, is left alone.
+
 ### `--fix-cdata-terminator`
 
 complete truncated /*]]&gt; closers in inline &lt;style&gt; blocks (CSS-008).

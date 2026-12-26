@@ -635,6 +635,20 @@ def _fixtures() -> dict:
             },
             "fix_unterminated_attr",
         ),
+        "--fix-unclosed-inline": (
+            {
+                "OEBPS/content.opf": _opf([c1], [r1]),
+                "OEBPS/c1.xhtml": _doc("<p><b>TITLE</p><i><p>note</i></p>"),
+            },
+            "fix_unclosed_inline",
+        ),
+        "--wrap-bare-xhtml": (
+            {
+                "OEBPS/content.opf": _opf([c1], [r1]),
+                "OEBPS/c1.xhtml": "<p>Summary &amp; <b>notes</b></p>",
+            },
+            "bare_xhtml_wrapped",
+        ),
         "--fix-unique-identifier": (
             {
                 "OEBPS/content.opf": (
@@ -1159,6 +1173,14 @@ class FlagEndToEndTests(unittest.TestCase):
         self.assertGreaterEqual(
             self._fixes_for("--fix-unterminated-attr")["fix_unterminated_attr"], 1
         )
+
+    def test_fix_unclosed_inline(self):
+        self.assertEqual(
+            self._fixes_for("--fix-unclosed-inline")["fix_unclosed_inline"], 2
+        )
+
+    def test_wrap_bare_xhtml(self):
+        self.assertEqual(self._fixes_for("--wrap-bare-xhtml")["bare_xhtml_wrapped"], 1)
 
     def test_fix_unbound_prefix(self):
         self.assertGreaterEqual(

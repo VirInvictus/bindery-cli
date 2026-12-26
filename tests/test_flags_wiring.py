@@ -59,6 +59,8 @@ DEST_TO_FIELD = {
     "fix_misnested_inline": "misnested_inline",
     "fix_stray_close": "stray_close",
     "fix_unterminated_attr": "unterminated_attr",
+    "fix_unclosed_inline": "unclosed_inline",
+    "wrap_bare_xhtml": "bare_xhtml",
     "fix_unbound_prefix": "unbound_prefix",
     "rewire_package_uid": "rewire_package_uid",
     "prune_package_self_refs": "prune_package_self_refs",
