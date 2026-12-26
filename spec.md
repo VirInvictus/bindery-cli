@@ -19,7 +19,7 @@ it does not attempt to fix arbitrary schema (RSC-005) violations, which are usua
 harmless to readers and not safely mechanizable.
 
 The deliberate exceptions to "semantics-preserving" come in opt-in groups. The
-sixty-one **structural repairs** (`--fix-opf-scheme`, `--fix-empty-body`, `--fix-missing-title`,
+sixty-three **structural repairs** (`--fix-opf-scheme`, `--fix-empty-body`, `--fix-missing-title`,
 `--fix-id-colons`, `--fix-page-map`, `--strip-epub3-attrs`, `--downgrade-epub3-tags`, `--wrap-blockquote-inline`,
 `--relocate-table-filepos`,
 `--unwrap-block-in-inline`, `--strip-invalid-value`, `--unwrap-illegal-tags`,
@@ -28,7 +28,8 @@ sixty-one **structural repairs** (`--fix-opf-scheme`, `--fix-empty-body`, `--fix
 `--fix-media-types`, `--fix-cover`, `--fix-comment-double-hyphen`, `--fix-svg-dup-ids`,
 `--fix-duplicate-ids`, `--fix-cdata-terminator`, `--fix-misnested-inline`,
 `--fix-stray-close`, `--fix-unterminated-attr`, `--fix-unclosed-inline`, `--wrap-bare-xhtml`,
-`--wrap-body-inline`, `--strip-empty-body-anchors`, `--fix-nested-anchors`, `--fix-unbound-prefix`,
+`--wrap-body-inline`, `--strip-empty-body-anchors`, `--fix-nested-anchors`, `--convert-legacy-markup`, `--fix-opf-dates`,
+`--fix-unbound-prefix`,
 `--fix-unique-identifier`, `--fix-package-version`, `--fix-doctype`,
 `--fix-ncx-ref`, `--dedupe-opf-entries`, `--strip-empty-identifiers`,
 `--fix-spine-mimes`,
@@ -138,7 +139,8 @@ when their repair conditions are met:
   `--prune-invalid-guide-refs`, `--strip-broken-anchors`, `--encode-url-spaces`,
   `--encode-ref-brackets`, and `--encode-ref-delims`.
 
-These repairs preserve the human-readable Dublin Core values.
+These repairs preserve the human-readable Dublin Core values, `--fix-opf-dates`'s
+separator aside.
 
 ### Opt-in: escape unknown entities (`--escape-unknown-entities`)
 
@@ -312,7 +314,9 @@ part of the default pipeline:
 - **`--strip-epub3-attrs`**: scrub the EPUB3-only attributes epubcheck rejects on an
   EPUB 2 package. The fixed set is `page-progression-direction`, `epub:type`,
   `aria-label`, `role`, `aria-hidden`, `aria-labelledby`, and `aria-describedby`.
-  Extend it only with a named epubcheck finding. Keep `type`, other ARIA
+  Extend it only with a named epubcheck finding. After the scrub, an `epub:prefix` is
+  removed when no attribute still uses a vocabulary it declares; it stays when a
+  stylesheet tests it or the document has a script. Keep `type`, other ARIA
   attributes, and `hidden`, which preserves the author's hidden content. The
   edit is anchored to real start tags and never touches CDATA sections or
   comments, so prose that merely mentions `epub:type="chapter"` is preserved.
@@ -357,6 +361,22 @@ change could show: a selector that depends on sibling order or on children of `b
 rule for the bare `div` or `span` they would add; or a rule giving a bare `a` more than
 text styling. A target around a link is refused by any rule for a bare `a`. Zero and
 default values do not count.
+
+- **`--convert-legacy-markup`** (EPUB 2) replaces HTML 4 markup XHTML 1.1 dropped:
+  `strike`, `s`, and `u` become a `span` with the matching `text-decoration`; `hidden`
+  becomes `display: none`; `<br clear>` becomes the CSS `clear`; an `a` element's unique
+  `name` becomes its `id`, or is removed when the same `id` is already there; `type` is
+  removed from elements that have no such attribute; and `start="1"` is removed from an
+  `ol`. A new declaration goes ahead of the element's own inline style. Any other `start`
+  stays, with its finding: CSS list counters are not reliable in EPUB 2 readers, and a
+  wrong number is worse than an invalid attribute. Inline style outranks a stylesheet
+  where the old markup did not, so a conversion is skipped when a rule names the element
+  or attribute, or sets the same property on the element's class, id, or name. It needs
+  well-formed XHTML without a `script`.
+- **`--fix-opf-dates`** replaces the spaces between the date and the time of a `dc:date`
+  with `T` when the value is otherwise a complete W3CDTF timestamp. The date, time, and
+  offset never change. A value without an offset is left alone. This is the one
+  exception to the rule that bindery does not correct Dublin Core values.
 
 The attribute scrub and tag downgrade are gated on the package version carried in the OPF: they
 fire on EPUB 2 packages (major version 2 or 1) and are inert on EPUB 3 packages and
@@ -1853,7 +1873,7 @@ Behavior contract:
 - Wholesale structural rewrites without a root to anchor on stay out of
   scope, and anything the opt-ins cannot make deterministically safe is detected
   as `partial`/`nochange` and reported.
-- Editing human-facing dc: metadata or creating content.
+- Editing human-facing dc: metadata (the `--fix-opf-dates` separator aside) or creating content.
 - Conversion between formats (the Calibre conversion engine and ebook-polish's
   content-improving actions are other tools' territory). The planned EPUB 2 to
   EPUB 3 upgrade lane (roadmap.md, the 2.0 program) is a charter amendment that

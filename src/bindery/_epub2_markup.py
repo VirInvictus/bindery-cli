@@ -8,6 +8,8 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from xml.parsers import expat
 
+from .transforms import walk_attrs
+
 _XHTML = "http://www.w3.org/1999/xhtml"
 _XML_ID = "http://www.w3.org/XML/1998/namespace\x1fid"
 _INLINE = frozenset(
@@ -29,6 +31,22 @@ _FILEPOS = re.compile(
 )
 
 
+# Legacy elements whose whole effect is one CSS declaration.
+_DECORATED = {
+    "strike": "text-decoration: line-through",
+    "s": "text-decoration: line-through",
+    "u": "text-decoration: underline",
+}
+_CLEAR = {"all": "both", "left": "left", "right": "right"}
+# XHTML 1.1 elements with a `type` of their own; elsewhere it is not allowed. The
+# list elements belong to --strip-presentational-attrs, where it sets the marker.
+_TYPED = frozenset(
+    "a button input li link object ol param script source style ul".split()
+)
+_LEGACY_HINT = re.compile(
+    r"<(?:[\w.-]+:)?(?:strike|s|u)[\s/>]|\s(?:type|hidden|clear|start|name)\s*="
+)
+_NCNAME = re.compile(r"[A-Za-z_][\w.-]*")
 _EMPTY_ANCHOR = re.compile(
     rb"""<(?:[\w.-]+:)?a(?=[\s/>])(?:"[^"]*"|'[^']*'|[^>"'])*+"""
     rb"""(?:(?<=/)>|(?<!/)>\s*</(?:[\w.-]+:)?a\s*>)"""
@@ -45,6 +63,14 @@ _CSS_COMPOUND = re.compile(r"[^\s>+~]+")
 _CSS_POSITION = re.compile(
     r"[+~]|:(?:nth-|only-|has\(|not\(|is\(|where\(|empty|(?:first|last)-(?:child|of-type))"
 )
+# `[type=x]`, `[epub|type]`, and `[epub\:type]` all test the name `type`.
+_CSS_ATTRIBUTE = re.compile(r"\[\s*(?:[\w*-]*(?:\||\\:))?([\w-]+)")
+_CSS_LAYOUT = {
+    "display": "display",
+    "clear": "clear",
+    "text-decoration": "decoration",
+    "text-decoration-line": "decoration",
+}
 # Declarations that repeat a new element's own defaults, as `property:value`.
 _CSS_NEUTRAL = re.compile(
     r"(?:margin|padding|border|outline)[\w-]*:(?:(?:-?0*\.?0+(?:[a-z]+|%)?|none|auto)\s*)+"
@@ -65,7 +91,11 @@ def style_hazards(*sheets: str) -> frozenset[str]:
 
     - ``position``: a selector depends on sibling order, or on a child of body;
     - ``a``: a bare anchor is styled at all; ``a-box``: beyond its text;
-    - ``span`` / ``div``: a new bare element of that name would be styled.
+    - ``span`` / ``div``: a new bare element of that name would be styled;
+    - ``tag:x``: a selector names the legacy element ``x``;
+    - ``attr:x``: a selector tests the attribute ``x``;
+    - ``display:t``, ``clear:t``, ``decoration:t``: a rule sets that property on
+      the class ``.t``, the id ``#t``, the element ``t``, or ``*``.
     """
     found: set[str] = set()
     for sheet in sheets:
@@ -79,10 +109,12 @@ def style_hazards(*sheets: str) -> frozenset[str]:
                 for name, colon, value in (d.partition(":") for d in body.split(";"))
                 if colon
             ]
+            layout = {_CSS_LAYOUT[n] for n, _ in styled if n in _CSS_LAYOUT}
             styled = [
                 (n, v) for n, v in styled if not _CSS_NEUTRAL.fullmatch(f"{n}:{v}")
             ]
             boxed = any(not _CSS_TEXT_ONLY.fullmatch(name) for name, _ in styled)
+            found.update(f"attr:{name}" for name in _CSS_ATTRIBUTE.findall(selectors))
             selectors = _CSS_BRACKETS.sub("[]", selectors)
             if _CSS_POSITION.search(selectors) or re.search(
                 r"(?:^|[\s,])body[^\s,>]*\s*>", selectors
@@ -92,6 +124,11 @@ def style_hazards(*sheets: str) -> frozenset[str]:
                 parts = _CSS_COMPOUND.findall(selector)
                 for i, part in enumerate(parts):
                     name = re.match(r"[\w-]*", part)[0]
+                    if name in _DECORATED:
+                        found.add(f"tag:{name}")
+                    if layout and i == len(parts) - 1:
+                        for token in re.findall(r"[.#][\w-]+", part) or [name or "*"]:
+                            found.update(f"{prop}:{token}" for prop in layout)
                     if "." in part or ":link" in part or ":visited" in part:
                         continue
                     subject = i == len(parts) - 1
@@ -392,10 +429,148 @@ def repair_markup(
 
     if not edits:
         return text, {}
+    return _join(raw, edits), dict(counts)
+
+
+def _join(raw: bytes, edits: list[tuple[int, int, bytes]]) -> str:
     parts: list[bytes] = []
     position = 0
     for start, end, replacement in sorted(edits, key=lambda edit: edit[0]):
         parts.extend((raw[position:start], replacement))
         position = end
     parts.append(raw[position:])
-    return b"".join(parts).decode("utf-8"), dict(counts)
+    return b"".join(parts).decode("utf-8")
+
+
+def convert_legacy_markup(
+    text: str, hazards: Callable[[], frozenset[str]] = frozenset
+) -> tuple[str, dict[str, int]]:
+    """Replace the HTML 4 markup XHTML 1.1 dropped with what it means in CSS.
+
+    Every conversion keeps the page looking the same. One is skipped when a
+    stylesheet could tell the old form from the new, because an inline style
+    outranks a rule that the old attribute gave way to.
+    """
+    if not _LEGACY_HINT.search(text):
+        return text, {}
+    try:
+        elements, ids = _read_elements(text)
+    except (expat.ExpatError, _UnsupportedMarkup):
+        return text, {}
+    if any(node.name == "script" for node in elements):
+        return text, {}
+    raw = text.encode("utf-8")
+    edits: list[tuple[int, int, bytes]] = []
+    counts: Counter[str] = Counter()
+    css: frozenset[str] | None = None
+
+    def ruled(node: _Element, prop: str) -> bool:
+        """Whether some rule may already set `prop` on this element."""
+        names = [f".{name}" for name in node.attrs.get("class", "").lower().split()]
+        names += [f"#{node.attrs.get('id', '').lower()}", node.name, "*"]
+        return any(f"{prop}:{name}" in css for name in names)
+
+    for node in elements:
+        attrs = node.attrs
+        inline = attrs.get("style", "").lower()
+        drop: set[str] = set()
+        style = rename = None
+        fired: list[str] = []
+        if not node.name or not (node.name in _DECORATED or attrs):
+            continue
+        if css is None:
+            css = hazards()
+        if (
+            node.name in _DECORATED
+            and not css & {"span", f"tag:{node.name}"}
+            and not ruled(node, "decoration")
+        ):
+            style, rename = _DECORATED[node.name], "span"
+            fired.append("legacy_elements_styled")
+        if "type" in attrs and node.name not in _TYPED and "attr:type" not in css:
+            drop.add("type")
+            fired.append("unqualified_types_removed")
+        if (
+            "hidden" in attrs
+            and rename is None
+            and attrs["hidden"].strip().lower() != "until-found"
+            and "display" not in inline
+            and "attr:hidden" not in css
+            and not ruled(node, "display")
+        ):
+            drop.add("hidden")
+            style = "display: none"
+            fired.append("hidden_attrs_styled")
+        if node.name == "br" and "clear" in attrs and "attr:clear" not in css:
+            value = attrs["clear"].strip().lower()
+            if value in ("", "none"):
+                drop.add("clear")
+                fired.append("br_clears_styled")
+            elif value in _CLEAR and "clear" not in inline and not ruled(node, "clear"):
+                drop.add("clear")
+                style = f"clear: {_CLEAR[value]}"
+                fired.append("br_clears_styled")
+        if node.name == "ol" and attrs.get("start", "").strip() == "1":
+            if "attr:start" not in css:  # numbering from one is the default
+                drop.add("start")
+                fired.append("default_list_starts_removed")
+        new_id = None
+        if node.name == "a" and "name" in attrs and "attr:name" not in css:
+            name = attrs["name"]
+            if ids[name] == 1 and _NCNAME.fullmatch(name):
+                if attrs.get("id", name) == name and _XML_ID not in attrs:
+                    drop.add("name")
+                    new_id = None if "id" in attrs else name
+                    fired.append("anchor_names_replaced")
+        if not fired:
+            continue
+        rewritten = _retag(raw, node, rename, drop, style, new_id)
+        if rewritten is not None:
+            edits.extend(rewritten)
+            counts.update(fired)
+    return (_join(raw, edits), dict(counts)) if edits else (text, {})
+
+
+def _retag(
+    raw: bytes,
+    node: _Element,
+    rename: str | None,
+    drop: set[str],
+    style: str | None,
+    new_id: str | None,
+) -> list[tuple[int, int, bytes]] | None:
+    """The edits that rename an element and change its attributes in place."""
+    match = _START_TAG.match(raw, node.start)
+    if match is None:
+        return None
+    tag = match[0].decode("utf-8")
+    old_name = f"{node.prefix}{node.name}"
+    cuts: list[tuple[int, int, str]] = []
+    if rename:
+        cuts.append((1, 1 + len(old_name), f"{node.prefix}{rename}"))
+    for name, quote, value, start, end, value_start, _ in walk_attrs(tag, 1):
+        if name in drop:
+            if name == "name" and new_id is not None:
+                cuts.append((start, end, f"id={quote}{value}{quote}"))
+            else:
+                while tag[start - 1].isspace():
+                    start -= 1
+                cuts.append((start, end, ""))
+        elif name == "style" and style:
+            joint = "; " if value.strip() else ""
+            cuts.append((value_start, value_start, style + joint))
+            style = None
+    if style:
+        at = 1 + len(old_name)
+        cuts.append((at, at, f' style="{style}"'))
+    for start, end, new in sorted(cuts, reverse=True):
+        tag = tag[:start] + new + tag[end:]
+    edits = [(node.start, match.end(), tag.encode("utf-8"))]
+    if rename and not match[0].endswith(b"/>"):
+        close = f"</{old_name}".encode()
+        if not raw.startswith(close, node.close):
+            return None
+        edits.append(
+            (node.close, node.close + len(close), f"</{node.prefix}{rename}".encode())
+        )
+    return edits

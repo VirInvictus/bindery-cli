@@ -121,13 +121,13 @@ conversions) trip over. Nothing else changes without an explicit flag:
 
 ### Opt-in repairs
 
-The remaining 71 fixes are opt-in: off until their flag is passed, or all at once via
+The remaining 73 fixes are opt-in: off until their flag is passed, or all at once via
 `--all`. They go further than well-formedness (altering structure or adding minimal
 content), so they never run by default. They group the way the CLI help groups them:
 
 - **Safe opt-ins** (6): `--fix-ids`, `--add-img-alt`, `--reserialize`,
   `--strip-bad-attrs`, `--escape-unknown-entities`, `--fix-double-colon-tags`.
-- **Structural repairs: markup and nesting** (20): from `--fix-empty-body`,
+- **Structural repairs: markup and nesting** (21): from `--fix-empty-body`,
   `--fix-missing-title` (which prefers the book's own titles), and `--fix-id-colons`
   to the mis-nest, unclosed-tag, stray-close, and
   unterminated-attribute family, `--wrap-bare-xhtml` for a page that is only a fragment, the EPUB 2 downgrades that preserve caption paragraphs and remove
@@ -135,20 +135,22 @@ content), so they never run by default. They group the way the CLI help groups t
   EPUB 2 repairs wrap inline blockquote content and move empty Calibre
   anchors from tables into the preceding row's final cell. Two more wrap text placed
   directly in the body and remove empty anchors there, and `--fix-nested-anchors`
-  separates a link from a target nested with it.
+  separates a link from a target nested with it. `--convert-legacy-markup` replaces
+  HTML 4 leftovers such as `strike` and `<br clear>` with the same look in CSS.
 - **Structural repairs: references and resources** (15): the prune, declare, and
   encode family, from `--prune-missing-resources` and `--encode-url-spaces` to
   `--prune-missing-css-imports`, `--rename-case-collisions`,
   `--strip-dead-font-faces` and the `--prune-dead-spine` shell repair.
   Use `--repoint-missing-paths` and `--repoint-moved-fragments` to recover
   links with a unique target before pruning.
-- **Structural repairs: package wiring** (26): `--fix-container` (the gateway
+- **Structural repairs: package wiring** (27): `--fix-container` (the gateway
   defect), `--fix-media-types`, `--declare-missing-items`, `--fix-cover`,
   `--fix-unique-identifier`, the OPF version, doctype, and guide family, and
   `--fix-opf-scheme` (the EPUB 2 identifier attribute on an EPUB 3 package).
   The OPF-hygiene four finish the group: `--fix-ncx-ref` (wire the spine's
   `toc=` onto the single NCX), `--dedupe-opf-entries`,
-  `--strip-empty-identifiers`, and `--fix-spine-mimes`.
+  `--strip-empty-identifiers`, and `--fix-spine-mimes`. `--fix-opf-dates` corrects the
+  separator in a package date.
 - **Lossy strips** (4), which stand apart because they delete converter-injected
   content rather than correct XML:
 
@@ -551,12 +553,14 @@ is applied unless the gate accepts it.
 | RSC-005: text, inline content, or an empty anchor directly in an EPUB 2 body | `--wrap-body-inline`, `--strip-empty-body-anchors` |
 | RSC-005: an `a` element inside another | `--fix-nested-anchors` |
 | RSC-005: empty Calibre anchor between EPUB 2 table rows | `--relocate-table-filepos` |
+| RSC-005: HTML 4 markup in an EPUB 2 book (`strike`, `clear`, `name`, `hidden`, stray `type`) | `--convert-legacy-markup` |
 | RSC-005: EPUB 3 markup in an EPUB 2 book | `--strip-epub3-attrs`, `--downgrade-epub3-tags` |
 | RSC-007: referenced resource not found | `--repoint-missing-paths`, `--prune-missing-resources`, `--prune-dangling-ncx-targets`, `--strip-dead-font-faces` |
 | RSC-008: resource not declared in the manifest | `--declare-missing-items` |
 | RSC-001: file not found (a `#` or `?` inside the file name) | `--encode-ref-delims` |
 | RSC-020 / PKG-010: invalid URL (spaces, brackets) | `--encode-url-spaces`, `--encode-ref-brackets` |
 | RSC-020 / RSC-012: broken fragment link | `--repoint-moved-fragments`, `--strip-broken-anchors` |
+| OPF-054: a space between a date and its time | `--fix-opf-dates` |
 | OPF-001: unparsable EPUB version | `--fix-package-version` |
 | OPF-049: extra spine reference without a possible target | `--prune-orphaned-spine` |
 | RSC-011: linked XHTML missing from the spine | `--recover-auxiliary-spine` |

@@ -1,5 +1,26 @@
 # bindery-cli Patch Notes
 
+## v1.29.0 (2026-12-26): Repair legacy EPUB 2 attributes without losing presentation
+
+EPUB 2 books converted from old HTML carry markup that XHTML 1.1 dropped.
+These repairs replace it with the same look instead of deleting it.
+
+- `--convert-legacy-markup` turns `strike`, `s` and `u` into a styled
+  `span`, `hidden` into `display: none`, `<br clear>` into the CSS `clear`,
+  and an anchor's `name` into its `id`. It removes a `type` from elements
+  that have no such attribute, and `start` from a list that starts at 1. A
+  conversion is skipped when a stylesheet could show the difference (issues
+  #280, #285, #287).
+- A list that starts at any other number keeps its `start` and its
+  validator error. EPUB 2 readers do not count reliably in CSS, and a wrong
+  number is worse than an invalid attribute.
+- `--strip-epub3-attrs` also removes an `epub:prefix` that no attribute
+  uses any more (issue #271).
+- `--fix-opf-dates` corrects the separator between a `dc:date`'s date and
+  time. The date, the time and the offset never change (issue #287).
+
+Suite: 1586 tests.
+
 ## v1.28.0 (2026-12-26): Repair EPUB 2 body-level inline content and nested anchors
 
 Three opt-in repairs for inline content and anchors that EPUB 2 and XHTML do
