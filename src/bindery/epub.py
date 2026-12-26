@@ -1426,10 +1426,12 @@ def fix_cover_meta(
     declared file without settling on one image leaves the meta alone. When
     nothing names a declared file, the dead meta is removed: a dangling
     declaration is worse than none, and fabricating an item would be content
-    creation. A meta whose
-    id IS in the manifest is never touched here - even when the item's
-    file is absent, where the prune + edge-completion pair owns the
-    verdict. Returns (text, counts) with cover_meta_repointed and
+    creation.
+
+    A meta whose id names a page in the manifest moves to the single image that
+    page shows, and otherwise stays. Any other id in the manifest is never
+    touched here - even when the item's file is absent, where the prune +
+    edge-completion pair owns the verdict. Returns (text, counts) with cover_meta_repointed and
     cover_meta_removed.
     """
     counts: Counter[str] = Counter()
@@ -1440,7 +1442,8 @@ def fix_cover_meta(
         if attrs.get("type", "").lower() == "cover" and attrs.get("href"):
             guide_target = _resolve_href(opf_dir, attrs["href"])
             break
-    manifest_ids: set[str] = set()
+    # The page each id names, or None for an image, another type, or a shared id.
+    pages: dict[str, str | None] = {}
     images: dict[str, list[str]] = {}
     declared: set[str] = set()
     for item in _ITEM_TAG_RE.finditer(markup):
@@ -1448,11 +1451,22 @@ def fix_cover_meta(
         if item_id := _decode_numeric_refs(
             _xml_unescape(attrs.get("id", ""), _XML_ATTR_ENTITIES)
         ):
-            manifest_ids.add(item_id)
-            if target := _resolve_href(opf_dir, attrs.get("href", "")):
+            media_type = attrs.get("media-type", "").strip().lower()
+            target = _resolve_href(opf_dir, attrs.get("href", ""))
+            is_page = media_type in {"application/xhtml+xml", "text/html"}
+            pages[item_id] = target if is_page and item_id not in pages else None
+            if target:
                 declared.add(target)
-                if attrs.get("media-type", "").strip().lower().startswith("image/"):
+                if media_type.startswith("image/"):
                     images.setdefault(target, []).append(item_id)
+
+    def image_at(target: str) -> str | None:
+        """The one image item that a file is, or that a page shows."""
+        shown = {target}
+        if target not in images:
+            shown = _page_images(read_page(target) or "", target)
+        ids = images.get(shown.pop(), []) if len(shown) == 1 else []
+        return ids[0] if len(ids) == 1 else None
 
     def cover_item(content: str) -> tuple[str | None, bool]:
         """The image item id, and whether any statement names a declared file."""
@@ -1461,13 +1475,8 @@ def fix_cover_meta(
             for target in (_resolve_href(opf_dir, content), guide_target)
             if target in declared
         ]
-        for target in targets:
-            shown = {target}
-            if target not in images:
-                shown = _page_images(read_page(target) or "", target)
-            if len(shown) == 1 and len(ids := images.get(shown.pop(), [])) == 1:
-                return ids[0], True
-        return None, bool(targets)
+        found = next(filter(None, map(image_at, targets)), None)
+        return found, bool(targets)
 
     def repl(m: re.Match) -> str:
         tag = m[0]
@@ -1486,20 +1495,21 @@ def fix_cover_meta(
         if not name_quote or not quote or name.lower() != "cover":
             return tag
         content_attr = tag[start:end]
-        if (
-            _decode_numeric_refs(_xml_unescape(content, _XML_ATTR_ENTITIES))
-            not in manifest_ids
-        ):
+        declared_id = _decode_numeric_refs(_xml_unescape(content, _XML_ATTR_ENTITIES))
+        if declared_id in pages:
+            page = pages[declared_id]
+            item_id, named = image_at(page) if page else None, True
+        else:
             item_id, named = cover_item(content)
-            if item_id is not None:
-                counts["cover_meta_repointed"] += 1
-                escaped_id = _xml_escape(
-                    item_id, {quote: "&quot;" if quote == '"' else "&apos;"}
-                )
-                content_attr = tag[start:value_start] + escaped_id + tag[value_end:end]
-            elif not named:
-                counts["cover_meta_removed"] += 1
-                return ""
+        if item_id is not None:
+            counts["cover_meta_repointed"] += 1
+            escaped_id = _xml_escape(
+                item_id, {quote: "&quot;" if quote == '"' else "&apos;"}
+            )
+            content_attr = tag[start:value_start] + escaped_id + tag[value_end:end]
+        elif not named:
+            counts["cover_meta_removed"] += 1
+            return ""
         if name_start < start:
             return tag[:start] + content_attr + tag[end:]
 

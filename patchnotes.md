@@ -1,5 +1,16 @@
 # bindery-cli Patch Notes
 
+## v1.32.3 (2026-12-26): Move page cover declarations to their image
+
+`--fix-cover` now corrects a cover declaration that names the cover page.
+
+Before v1.32.2 the repair itself could write such a declaration, and some
+publishers do too. It names a real manifest item, so the repair left it alone.
+It now moves to the image when the page shows exactly one, and stays as it was
+otherwise.
+
+Suite: 1623 tests.
+
 ## v1.32.2 (2026-12-26): Keep cover declarations on the image
 
 `--fix-cover` no longer points a cover declaration at the cover page.
