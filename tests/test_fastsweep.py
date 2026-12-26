@@ -131,6 +131,21 @@ class TestCollectPaths(unittest.TestCase):
                 [f"{tmp}/a.epub", f"{tmp}/b.epub"],
             )
 
+    def test_directory_and_list_are_mutually_exclusive(self):
+        with self.assertRaisesRegex(fastsweep.FastSweepError, "not both"):
+            fastsweep.collect_paths(Path("/nonexistent"), "list.txt")
+
+    def test_epubveri_budget_scales_with_the_book(self):
+        with (
+            patch("bindery.fastsweep.oracle_timeout_for", return_value=720),
+            patch(
+                "bindery.fastsweep.subprocess.run",
+                return_value=subprocess.CompletedProcess([], 0, "", ""),
+            ) as run,
+        ):
+            fastsweep._epubveri_book("epubveri", "big.epub")
+        self.assertEqual(run.call_args.kwargs["timeout"], 720)
+
     def test_missing_root_is_a_clean_error(self):
         with self.assertRaises(fastsweep.FastSweepError):
             fastsweep.collect_paths(Path("/nonexistent/root"), None)

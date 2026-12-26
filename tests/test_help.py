@@ -77,8 +77,8 @@ class TestCalibreGuard(unittest.TestCase):
         self.assertEqual(rc, 1)
         self.assertIn("not a directory", err.getvalue())
 
-    def test_audit_tag_guard_fires_first(self):
-        args = SimpleNamespace(tag="Flagged")
+    def test_audit_tag_guard_fires_before_the_scan(self):
+        args = cli.build_parser().parse_args(["audit", "all", "--tag", "Flagged"])
         err = io.StringIO()
         with (
             mock.patch.object(cli, "_calibre_running", return_value=True),

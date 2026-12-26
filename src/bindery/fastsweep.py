@@ -54,6 +54,7 @@ from bindery._oracle_launcher import (
 from bindery._oracle_launcher import classpath as classpath
 from bindery._oracle_launcher import probe_epubveri as _probe_epubveri
 from bindery.library import iter_epubs
+from bindery.validate import oracle_timeout_for
 
 
 class FastSweepError(RuntimeError):
@@ -222,6 +223,8 @@ def find_jar(explicit: str | None = None) -> Path:
 def collect_paths(root: Path | None, from_file: str | None) -> list[str]:
     """The EPUB paths to sweep: --from-file (a file or '-', stdin) or
     iter_epubs over the root, so .caltrash stays excluded (#67)."""
+    if from_file and root is not None:
+        raise FastSweepError("pass a directory or --from-file, not both")
     if from_file:
         if from_file == "-":
             return [p.strip() for p in sys.stdin if p.strip()]
@@ -311,7 +314,7 @@ def _epubveri_book(binary: str, path: str) -> EpubveriBook:
             capture_output=True,
             encoding="utf-8",
             errors="replace",
-            timeout=300,
+            timeout=oracle_timeout_for(Path(path)),
             check=False,
         )
     except (OSError, subprocess.TimeoutExpired, UnicodeError):

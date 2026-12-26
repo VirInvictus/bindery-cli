@@ -15,6 +15,7 @@ epubcheck acceptance bars. See spec.md.
 from __future__ import annotations
 
 import re
+from collections import Counter
 from collections.abc import Callable, Iterable, Iterator
 from functools import wraps
 from html import unescape
@@ -566,41 +567,137 @@ def fix_ncx_playorder(s: str, *, force: bool = False) -> tuple[str, int]:
     return "".join(out), count
 
 
-@_outside_protected
+_ANY_TAG_RE = re.compile(r"""<(/?)([a-zA-Z][\w:.-]*)(?:"[^"]*"|'[^']*'|[^>"'])*+>""")
+_UNWRAPPED_BLOCKS = frozenset({"div", "p", "blockquote"})
+
+
+class _OpenElement:
+    """One element on the unwrap walk's stack, and what bounds its content."""
+
+    __slots__ = ("name", "tag", "first", "last", "leading_text", "end", "balanced")
+
+    def __init__(self, name: str, tag: re.Match[str]):
+        self.name = name
+        self.tag = tag
+        # The first and last child as (name, start tag), seen through any span
+        # that is itself unwrapped.
+        self.first: tuple[str, re.Match[str]] | None = None
+        self.last: tuple[str, re.Match[str]] | None = None
+        self.leading_text = False
+        self.end = tag.end()  # where the content seen so far stops
+        self.balanced = True
+
+    def add(self, first, last) -> None:
+        self.first = self.first or first
+        self.last = last
+
+
 def unwrap_block_in_inline(s: str) -> tuple[str, int]:
-    """Unwrap a <span> that illegally wraps a block element (`<span><div>...</div>
-    </span>` -> the div alone).
+    """Unwrap a <span> whose content starts and ends with the same kind of block
+    (`<span><div>...</div></span>` -> the div alone).
 
     Opt-in (--unwrap-block-in-inline): it restructures nesting, not just
-    well-formedness tokens, so it is never part of the core pass. Inner text is
-    always preserved.
+    well-formedness tokens, so it is never part of the core pass. Text, comments
+    and every inner tag are preserved. The span's id moves to its first block,
+    and a span whose id has nowhere to go is left alone.
+
+    The tags are paired by a stack walk, so each start tag goes with its own end
+    tag at any nesting depth (issue #286: a lazy match took an inner `</span>`
+    and left the document unparseable). An element with a crossed or missing
+    end tag is never unwrapped.
     """
+    view = _mask_protected(s)
+    stack: list[_OpenElement] = []
+    open_names: Counter[str] = Counter()  # keeps a stray end tag O(1)
+    cuts: list[tuple[int, int, str]] = []
+    taken: set[int] = set()  # start tags that already received an id
     count = 0
+    raw_until = 0
 
-    def repl(m: re.Match) -> str:
-        nonlocal count
-        count += 1
-        return m.group(1)
+    def content_seen(tag: re.Match[str]) -> None:
+        """Note direct text between the last child and this tag."""
+        if stack:
+            top = stack[-1]
+            if top.first is None and view[top.end : tag.start()].strip():
+                top.leading_text = True
 
-    s, n = re.subn(
-        # The quote-aware branches OVERLAP ([^>] also matches quote
-        # characters), so a plain `*` lets the engine re-partition the start
-        # tag exponentially across them on every failing candidate: on a
-        # 843k-char doc full of <span>s whose closer never comes, 0.41.0
-        # spun CPU indefinitely (the Physics-fixture regression,
-        # roadmap 2026-09-15). The possessive `*+` commits to the
-        # first-alternative consumption (ending at the first unquoted `>`,
-        # which is the correct tag end) and never re-partitions: linear on
-        # failure, same matches on success. `re` has had possessive
-        # quantifiers since 3.11, the same floor as the plugin's minimum
-        # Calibre.
-        r"""<span(?=[\s/>])(?:"[^"]*"|'[^']*'|[^>"'])*+(?<!/)>\s*"""
-        r"""(<(div|p|blockquote)(?:(?:"[^"]*"|'[^']*'|[^>])*+)>.*?</\2>)\s*</span>""",
-        repl,
-        s,
-        flags=re.IGNORECASE | re.DOTALL,
-    )
-    return s, n
+    for tag in _ANY_TAG_RE.finditer(view):
+        if tag.start() < raw_until:
+            continue  # markup spelled inside a script or style block
+        closing, name = tag[1], tag[2].lower()
+        if not closing:
+            content_seen(tag)
+            if name in _VOID_NAMES or tag[0].endswith("/>"):
+                if stack:
+                    stack[-1].add((name, tag), (name, tag))
+                    stack[-1].end = tag.end()
+                continue
+            if name in ("script", "style"):
+                end = re.compile(rf"</{name}(?=[\s>])", re.IGNORECASE).search(
+                    view, tag.end()
+                )
+                raw_until = end.start() if end else len(view)
+            stack.append(_OpenElement(name, tag))
+            open_names[name] += 1
+            continue
+        if not open_names[name]:
+            if stack:
+                stack[-1].balanced = False
+            continue
+        while stack[-1].name != name:
+            open_names[stack.pop().name] -= 1
+            stack[-1].balanced = False
+        element = stack.pop()
+        open_names[name] -= 1
+        first = last = (name, element.tag)
+        if (
+            name == "span"
+            and element.balanced
+            and not element.leading_text
+            and element.first is not None
+            and element.last is not None
+            and element.first[0] == element.last[0]
+            and element.first[0] in _UNWRAPPED_BLOCKS
+            and not view[element.end : tag.start()].strip()
+        ):
+            edit = _moved_id(element.tag[0], element.first[1], taken)
+            if edit is not None:
+                cuts += [(*element.tag.span(), ""), (*tag.span(), ""), *edit]
+                first, last = element.first, element.last
+                count += 1
+        if stack:
+            stack[-1].add(first, last)
+            stack[-1].end = tag.end()
+
+    out, at = [], 0
+    for start, end, new in sorted(cuts):
+        out += [s[at:start], new]
+        at = end
+    out.append(s[at:])
+    return "".join(out), count
+
+
+def _moved_id(
+    span: str, block: re.Match[str], taken: set[int]
+) -> list[tuple[int, int, str]] | None:
+    """The insert that keeps a dropped span's id on its block, or None when the
+    block cannot take it."""
+    ids = [
+        span[start:end]
+        for name, _, _, start, end, *_ in walk_attrs(span, 1)
+        if name.lower() in ("id", "xml:id")
+    ]
+    if not ids:
+        return []
+    if (
+        len(ids) > 1
+        or block.start() in taken
+        or any(name.lower() in ("id", "xml:id") for name, *_ in walk_attrs(block[0], 1))
+    ):
+        return None
+    taken.add(block.start())
+    at = block.end(2)
+    return [(at, at, f" {ids[0]}")]
 
 
 def strip_attrs_in_start_tags(s: str, attr_re: re.Pattern[str]) -> tuple[str, int]:

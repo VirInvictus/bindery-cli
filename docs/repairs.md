@@ -221,7 +221,9 @@ manufacture a target that exists nowhere.
 unwrap a &lt;span&gt; illegally wrapping a block element.
 
 Unwrap a `<span>` that illegally wraps a block element (`<div>`, `<p>`,
-`<blockquote>`), keeping the block element and its text.
+`<blockquote>`), keeping the block element and its text. Nested spans are
+unwrapped together, and a span's `id` moves to the block. A span with crossed
+tags, or an `id` its block cannot take, is left alone.
 
 ### `--strip-invalid-value`
 

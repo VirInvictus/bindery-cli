@@ -142,11 +142,36 @@ def repair_record(outcome: Outcome, output: Path | None) -> RepairRecord:
     }
 
 
+def destination_problem(path: str | Path) -> str | None:
+    """Why a report could not be written there, checked before a long run."""
+    try:
+        target = Path(path).expanduser().resolve()
+        if target.is_dir():
+            return "it is a directory"
+        if not target.parent.is_dir():
+            return f"no such directory: {target.parent}"
+        writable = target if target.exists() else target.parent
+        if not os.access(writable, os.W_OK):
+            return f"not writable: {writable}"
+    except (OSError, RuntimeError) as exc:
+        return str(exc)
+    return None
+
+
 def write_json(path: Path, payload: object) -> None:
+    write_text(path, json.dumps(payload, indent=2) + "\n")
+
+
+def write_text(path: Path, text: str) -> None:
+    """Replace a report whole, so a failed write keeps the previous one."""
     try:
         target = path.resolve()
     except RuntimeError as exc:
         raise OSError(str(exc)) from exc
+    if target.exists() and not (target.is_file() and os.access(target.parent, os.W_OK)):
+        # A device, a pipe, or a file in a directory that takes no new names.
+        target.write_text(text, encoding="utf-8")
+        return
     try:
         mode = stat.S_IMODE(target.stat().st_mode)
     except FileNotFoundError:
@@ -157,8 +182,7 @@ def write_json(path: Path, payload: object) -> None:
             mode="w", encoding="utf-8", dir=target.parent, delete=False
         ) as file:
             temporary = Path(file.name)
-            json.dump(payload, file, indent=2)
-            file.write("\n")
+            file.write(text)
             if mode is not None:
                 temporary.chmod(mode)
         os.replace(temporary, target)

@@ -561,6 +561,122 @@ class TestRepairRefusesOverwrite(unittest.TestCase):
             self.assertIn("output EPUB", err.getvalue())
 
 
+class TestReportPreflight(unittest.TestCase):
+    """Issue #250: a report that cannot be written stops the run before the
+    sweep, and one failed report never costs the other."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.base = Path(self.tmp.name)
+        self.root = self.base / "lib"
+        self.root.mkdir()
+        build(self.root / "book.epub")
+
+    def _main(self, *argv):
+        err = io.StringIO()
+        with redirect_stdout(io.StringIO()), redirect_stderr(err):
+            return main([str(a) for a in argv]), err.getvalue()
+
+    def test_bad_destinations_stop_before_any_book(self):
+        lib = ("library", self.root, "--no-validate", "--only", "all")
+        sweep = ("fast-sweep", self.root)
+        for flag, argv in (
+            ("--json", lib),
+            ("--manual-list", lib),
+            ("--out", sweep),
+            ("--oracle-out", (*sweep, "--epubveri")),
+            ("--output", ("observe", self.root, "--no-preview")),
+            ("--json", ("run", "phase1", self.root)),
+        ):
+            for bad in (self.base / "missing" / "r", self.base):
+                with (
+                    self.subTest(argv=argv[0], flag=flag, bad=bad.name),
+                    mock.patch("bindery.cli.process_book") as repair,
+                    mock.patch("bindery.fastsweep.run") as jvm,
+                    mock.patch("bindery.observe.run_census") as census,
+                    mock.patch("bindery.observe.shutil.which", return_value="java"),
+                    mock.patch("bindery.cli._run_phase1_audit") as audit,
+                    mock.patch("bindery.cli.epubcheck_available", return_value=True),
+                ):
+                    rc, err = self._main(*argv, flag, bad)
+                    self.assertEqual(rc, 1)
+                    self.assertIn(f"cannot write {flag}", err)
+                    for work in (repair, jvm, census, audit):
+                        work.assert_not_called()
+
+    def test_failed_manual_list_still_writes_the_json(self):
+        report, listing = self.base / "r.json", self.base / "manual.txt"
+
+        def deny(path, text):
+            raise PermissionError(13, "denied", str(path))
+
+        with mock.patch("bindery.cli.write_text", side_effect=deny):
+            rc, err = self._main(
+                "library", self.root, "--no-validate", "--only", "all",
+                "--json", report, "--manual-list", listing,
+            )  # fmt: skip
+        self.assertEqual(rc, 1)
+        self.assertIn("cannot write --manual-list", err)
+        self.assertEqual(len(json.loads(report.read_text())["books"]), 1)
+
+    def test_text_reports_replace_whole_and_reach_devices(self):
+        from bindery._reports import write_text
+
+        target = self.base / "out.csv"
+        target.write_text("previous")
+        with (
+            mock.patch("bindery._reports.os.replace", side_effect=OSError("disk")),
+            self.assertRaises(OSError),
+        ):
+            write_text(target, "next")
+        self.assertEqual(target.read_text(), "previous")
+        self.assertEqual(
+            sorted(p.name for p in self.base.iterdir()), ["lib", "out.csv"]
+        )
+        write_text(target, "next")
+        self.assertEqual(target.read_text(), "next")
+        write_text(Path(os.devnull), "ignored")
+        self.assertFalse(Path(os.devnull).is_file())
+
+
+class TestAuditOptionOrder(unittest.TestCase):
+    """Issue #251: usage errors outrank the Calibre lock, ids run once."""
+
+    def _audit(self, *argv, running=False):
+        err = io.StringIO()
+        with (
+            mock.patch("bindery.cli._calibre_running", return_value=running) as lock,
+            mock.patch("bindery.cli.run_single", return_value=0) as single,
+            redirect_stdout(io.StringIO()),
+            redirect_stderr(err),
+        ):
+            rc = main(["audit", "all", *argv])
+        return rc, [c.args[0] for c in single.call_args_list], lock, err.getvalue()
+
+    def test_usage_errors_come_before_the_lock(self):
+        for argv in (
+            ("--min-chars", "50000", "--thin-chars", "1000"),
+            (".", "--id", "1"),
+            ("--id", ","),
+            ("--id", "x"),
+            ("--id", "1,2", "--json", "r.json"),
+        ):
+            with self.subTest(argv=argv):
+                rc, audited, lock, _ = self._audit(*argv, "--tag", "F", running=True)
+                self.assertEqual((rc, audited), (2, []))
+                lock.assert_not_called()
+        rc, audited, _, err = self._audit("--id", "1", "--tag", "F", running=True)
+        self.assertEqual((rc, audited), (1, []))
+        self.assertIn("audit --tag", err)
+
+    def test_repeated_ids_audit_once_in_order(self):
+        self.assertEqual(self._audit("--id", "3,1,3,01")[:2], (0, [3, 1]))
+        self.assertEqual(self._audit("--id", "1,1", "--json", "r.json")[:2], (0, [1]))
+        # A bad id is reported and the good ones still run, as before.
+        self.assertEqual(self._audit("--id", "x,1")[:2], (2, [1]))
+
+
 class TestValidatedBytesReachTheInstall(unittest.TestCase):
     """Issue #319: the run installs only the candidate the gate accepted, and
     only over the source bytes it measured. Swaps keep the file size, so only
@@ -946,8 +1062,8 @@ class TestReportDestinationCollisions(unittest.TestCase):
                 rc = main(["audit", "emptytext", td, "--json", str(book)])
             self.assertEqual(rc, 2)
             self.assertEqual(book.read_bytes(), original)
-            # The audit's ERROR lines print to stdout, like its other refusals.
-            self.assertIn("audited EPUB", out.getvalue())
+            self.assertIn("audited EPUB", err.getvalue())
+            self.assertNotIn("ERROR", out.getvalue())
 
     def test_report_collision_compares_resolved_paths(self):
         from bindery._reports import report_collision
@@ -968,8 +1084,8 @@ class TestReportDestinationCollisions(unittest.TestCase):
             with (
                 mock.patch("bindery.audit.resolve_library_root", return_value=Path(td)),
                 mock.patch("cquarry.db.CalibreDB") as db_cls,
-                redirect_stdout(io.StringIO()) as out,
-                redirect_stderr(io.StringIO()),
+                redirect_stdout(io.StringIO()),
+                redirect_stderr(io.StringIO()) as err,
             ):
                 db = db_cls.return_value
                 db.get_all_books.return_value = [
@@ -985,7 +1101,7 @@ class TestReportDestinationCollisions(unittest.TestCase):
                 rc = main(["audit", "all", "--json", str(book)])
             self.assertEqual(rc, 2)
             self.assertEqual(book.read_bytes(), original)
-            self.assertIn("audited EPUB", out.getvalue())
+            self.assertIn("audited EPUB", err.getvalue())
 
     def test_audit_single_refuses_json_on_audited_book(self):
         with tempfile.TemporaryDirectory() as td:
@@ -995,8 +1111,8 @@ class TestReportDestinationCollisions(unittest.TestCase):
             with (
                 mock.patch("bindery.audit.resolve_library_root", return_value=Path(td)),
                 mock.patch("cquarry.db.CalibreDB") as db_cls,
-                redirect_stdout(io.StringIO()) as out,
-                redirect_stderr(io.StringIO()),
+                redirect_stdout(io.StringIO()),
+                redirect_stderr(io.StringIO()) as err,
             ):
                 db = db_cls.return_value
                 db.get_book.return_value = {
@@ -1010,7 +1126,7 @@ class TestReportDestinationCollisions(unittest.TestCase):
                 rc = main(["audit", "all", "--id", "5", "--json", str(book)])
             self.assertEqual(rc, 2)
             self.assertEqual(book.read_bytes(), original)
-            self.assertIn("audited EPUB", out.getvalue())
+            self.assertIn("audited EPUB", err.getvalue())
 
     def test_library_refuses_report_on_audit_csv(self):
         with tempfile.TemporaryDirectory() as td:

@@ -654,7 +654,8 @@ bindery fast-sweep ~/epubs --mode extract --summary
 bindery fast-sweep --from-file epub-paths.txt --mode extract --summary --epubveri --oracle-out epubveri.txt
 ```
 
-Use `--from-file PATH` for a UTF-8 list with one EPUB path per line.
+Use `--from-file PATH` for a UTF-8 list with one EPUB path per line. It replaces the
+directory argument, so pass one or the other.
 Use `--from-file -` to read the list from standard input.
 Both output flags refuse destinations that point to the scanned library's
 `metadata.db`.

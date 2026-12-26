@@ -279,8 +279,12 @@ part of the default pipeline:
   quoted value is never an attribute; only the bare `id` is in scope and the
   optional namespace prefix stays (`xlink:href` covered,
   `data-href`/`data-src` out of scope).
-- **`--unwrap-block-in-inline`**: drop a `<span>` that illegally wraps a
-  `<div>/<p>/<blockquote>`, keeping the block element and its text.
+- **`--unwrap-block-in-inline`**: drop a `<span>` whose content starts and ends with
+  the same kind of block (`<div>`, `<p>`, `<blockquote>`), keeping the block elements and
+  all text. Start and end tags are paired by a stack walk, so nested spans unwrap in one
+  pass and each loses its own end tag. The span's `id` moves to its first block. A span
+  is left alone when that block already has an id, when its tags cross or are missing,
+  or when it holds text beside the blocks.
 - **`--strip-invalid-value`**: remove misplaced `value="..."` attributes from non-form
   elements. The attribute is found by the sequential walker inside real start
   tags, so a `data-value` is arbitrary data that survives and a `value=`
@@ -1275,8 +1279,12 @@ its unmeasured null-count nochange, and `repair` never exits 2.
 
 `library --apply --all` carries the same lossy-strip backup warning as
 selecting a lossy strip explicitly. Either backup option silences the warning.
-JSON reports are written atomically. A report write failure returns exit 1
-with a stderr diagnostic on `repair`, `library`, `run phase1`, and `run phase3`.
+Reports are written atomically, `--manual-list` included. An existing destination
+that is not a regular file is written directly. A report write failure returns exit 1
+with a stderr diagnostic on `repair`, `library`, `run phase1`, and `run phase3`; on
+`library`, one failed report does not stop the other from being written.
+A `library`, `run phase1`, or `run phase3` report destination that is a directory, has no
+parent directory, or is not writable is refused with exit 1 before any book is measured.
 A `--json` or `--manual-list` destination that resolves onto a scanned EPUB,
 onto the `--audit` CSV the run is consuming, onto the library catalogue
 (`metadata.db`, issue #213), or onto the other report flag's destination when
@@ -1471,6 +1479,8 @@ a usage error (exit 2) before any book is read (issue #193).
 Audit exits 0 on a clean run, 1 for findings or scan errors, 2 for usage or setup
 errors or a failed `--json` or `--tag` write, and 3 when findings or scan errors
 coexist with a failed write. Argparse-level misuse exits 2 before validation.
+Usage errors are reported before the closed-Calibre check, repeated `--id` values are
+audited once, and every `ERROR:` line goes to stderr.
 
 ## Observe subcommand (read-only census)
 
@@ -1481,7 +1491,10 @@ both the census and the optional dry-run preview with the default repair flags.
 The preview uses the library runner and reports per-candidate counts, status,
 and fixes. It writes no EPUBs. The walks skip `.caltrash`. The sample limit and
 worker count must be positive. An unsuccessful preview setup prevents writing
-the census artifact. The resolved artifact path must be outside the scanned root.
+the census artifact. The epubcheck preview needs the `epubcheck` command, so its
+absence is refused before the census starts; `--no-preview` runs on Java and the jar
+alone. The resolved artifact path must be outside the scanned root and writable, also
+checked before the census.
 Both engines report the scanned path of a symlinked EPUB.
 
 The epubcheck census uses a parallel warm JVM (JEP 330, no javac). It measures
@@ -1527,7 +1540,7 @@ validator, output inside the scanned root, output resolving onto the
 under ROOT, paying JVM startup once instead of per book. Paths ride
 `library.iter_epubs`, so `.caltrash` (deletions pending Calibre's own cleanup) is
 never swept; `--from-file` names the paths directly instead (a file, or `-` for
-stdin). The harness embeds its Java like the census and the FastDaemon do (JEP 330,
+stdin), and passing both ROOT and `--from-file` is a usage error. The harness embeds its Java like the census and the FastDaemon do (JEP 330,
 no javac, in-memory compile from a tempdir cleaned in a finally), needs only `java`
 on PATH plus the epubcheck jar (the `epubcheck` launcher, `EPUBCHECK_JAR`, or
 `--jar`). Audit counts come from the aggregated checker JSON used by the repair
@@ -1545,7 +1558,9 @@ read produces no row, stays a candidate on the bindery
 side, and the stderr warning names the missing-row count. `--mode extract`
 prints `path ||| CODE,CODE` for every book with findings; `--summary`
 aggregates it per code (occurrences and distinct books). `--out PATH` writes
-the raw lines as UTF-8 alongside stdout. Both `--out` and `--oracle-out`
+the raw lines as UTF-8 alongside stdout. Both `--out` and `--oracle-out` replace their
+file atomically. Before the sweep starts they refuse a directory, a missing parent, or an
+unwritable destination. They also
 refuse destinations that resolve to a swept EPUB or the `--from-file` list,
 or that name the scanned root's `metadata.db`, including symlink and hard
 link aliases to the catalogue. The two output destinations must resolve

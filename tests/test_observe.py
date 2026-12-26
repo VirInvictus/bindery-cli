@@ -10,6 +10,7 @@ import tempfile
 import unittest
 import zipfile
 from argparse import Namespace
+from contextlib import redirect_stderr
 from pathlib import Path
 from unittest import mock
 
@@ -290,6 +291,7 @@ class TestRunObserve(unittest.TestCase):
                 "bindery.observe._preview_payload", side_effect=_preview_payload_stub
             ),
             mock.patch("bindery.observe._epubcheck_version", return_value="5.3.0-test"),
+            mock.patch("bindery.observe.epubcheck_available", return_value=True),
         ):
             rc = run_observe(args)
         return rc
@@ -548,6 +550,7 @@ class TestRunObserve(unittest.TestCase):
         with (
             mock.patch("bindery.observe.run_census", return_value=list(self.records)),
             mock.patch("bindery.cli._repair_sweep", side_effect=_fake_sweep),
+            mock.patch("bindery.observe.epubcheck_available", return_value=True),
             mock.patch("bindery.observe._epubcheck_version", return_value="5.3.0-test"),
         ):
             rc = run_observe(args)
@@ -558,6 +561,39 @@ class TestRunObserve(unittest.TestCase):
         rc = self._run(output=str(self.root / "x.observe"))
         self.assertEqual(rc, 1)
         self.assertFalse((self.root / "x.observe").exists())
+
+
+class TestPreviewPreflight(unittest.TestCase):
+    """Issue #250: a preview that cannot run is refused before the census."""
+
+    def test_missing_epubcheck_refuses_unless_the_preview_is_off(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td) / "lib"
+            root.mkdir()
+            (root / "a.epub").write_bytes(b"x")
+            for no_preview in (False, True):
+                args = Namespace(
+                    path=str(root),
+                    output=str(Path(td) / "o.observe"),
+                    against=None,
+                    limit=None,
+                    oracle="epubcheck",
+                    no_preview=no_preview,
+                )
+                with (
+                    self.subTest(no_preview=no_preview),
+                    mock.patch("bindery.observe.shutil.which", return_value="java"),
+                    mock.patch(
+                        "bindery.observe.epubcheck_available", return_value=False
+                    ),
+                    mock.patch("bindery.observe.run_census", return_value=[]) as census,
+                    redirect_stderr(io.StringIO()) as err,
+                ):
+                    rc = run_observe(args)
+                self.assertEqual(census.called, no_preview)
+                if not no_preview:
+                    self.assertEqual(rc, 1)
+                    self.assertIn("--no-preview", err.getvalue())
 
 
 class TestCensusHarnessFailure(unittest.TestCase):
