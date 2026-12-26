@@ -1391,17 +1391,42 @@ _GUIDE_REF_RE = re.compile(
 )
 
 
-def fix_cover_meta(opf_text: str, opf_dir: str) -> tuple[str, dict[str, int]]:
+_COVER_IMAGE_TAG_RE = re.compile(
+    r"""<(?:[\w.-]+:)?(?:img|image)(?=[\s/>])(?:"[^"]*"|'[^']*'|[^>])*+>""",
+    re.IGNORECASE,
+)
+
+
+def _page_images(markup: str, page: str) -> set[str]:
+    """The archive members that one page shows as images."""
+    images = set()
+    for tag in _COVER_IMAGE_TAG_RE.finditer(_mask_protected(markup)):
+        for name, value in _quoted_attrs(tag[0]).items():
+            if name.lower() in {"src", "href", "xlink:href"} and (
+                target := _resolve_href(posixpath.dirname(page), value)
+            ):
+                images.add(target)
+    return images
+
+
+def fix_cover_meta(
+    opf_text: str,
+    opf_dir: str,
+    read_page: Callable[[str], str | None] = lambda _page: None,
+) -> tuple[str, dict[str, int]]:
     """Repair the EPUB2 cover-meta wiring (the cover-wiring ruling's
     deterministic half; hybrid scope, 2026-09-12).
 
     A ``<meta name="cover" content="X">`` whose ``X`` names no manifest id
-    is dangling. When the OPF guide carries ``<reference type="cover"
-    href="Y">`` and exactly one manifest item resolves to that same file,
-    the meta is re-pointed at that id (the guide is the producer's own
-    cover statement, so nothing is guessed). When nothing identifies the
-    item, the dead meta is removed: a dangling declaration is worse than
-    none, and fabricating an item would be content creation. A meta whose
+    is dangling. It is re-pointed at the one image item that the producer's
+    own statements name: ``X`` read as an href, then the guide's ``<reference
+    type="cover" href="Y">``. When either names a page instead, the single
+    image that page shows is used (``read_page`` returns its markup); the page
+    itself is never the cover image (issue #331). A statement that names a
+    declared file without settling on one image leaves the meta alone. When
+    nothing names a declared file, the dead meta is removed: a dangling
+    declaration is worse than none, and fabricating an item would be content
+    creation. A meta whose
     id IS in the manifest is never touched here - even when the item's
     file is absent, where the prune + edge-completion pair owns the
     verdict. Returns (text, counts) with cover_meta_repointed and
@@ -1416,18 +1441,33 @@ def fix_cover_meta(opf_text: str, opf_dir: str) -> tuple[str, dict[str, int]]:
             guide_target = _resolve_href(opf_dir, attrs["href"])
             break
     manifest_ids: set[str] = set()
-    guide_items: list[str] = []
+    images: dict[str, list[str]] = {}
+    declared: set[str] = set()
     for item in _ITEM_TAG_RE.finditer(markup):
         attrs = _quoted_attrs(item[0])
         if item_id := _decode_numeric_refs(
             _xml_unescape(attrs.get("id", ""), _XML_ATTR_ENTITIES)
         ):
             manifest_ids.add(item_id)
-            if (
-                guide_target is not None
-                and _resolve_href(opf_dir, attrs.get("href", "")) == guide_target
-            ):
-                guide_items.append(item_id)
+            if target := _resolve_href(opf_dir, attrs.get("href", "")):
+                declared.add(target)
+                if attrs.get("media-type", "").strip().lower().startswith("image/"):
+                    images.setdefault(target, []).append(item_id)
+
+    def cover_item(content: str) -> tuple[str | None, bool]:
+        """The image item id, and whether any statement names a declared file."""
+        targets = [
+            target
+            for target in (_resolve_href(opf_dir, content), guide_target)
+            if target in declared
+        ]
+        for target in targets:
+            shown = {target}
+            if target not in images:
+                shown = _page_images(read_page(target) or "", target)
+            if len(shown) == 1 and len(ids := images.get(shown.pop(), [])) == 1:
+                return ids[0], True
+        return None, bool(targets)
 
     def repl(m: re.Match) -> str:
         tag = m[0]
@@ -1450,14 +1490,16 @@ def fix_cover_meta(opf_text: str, opf_dir: str) -> tuple[str, dict[str, int]]:
             _decode_numeric_refs(_xml_unescape(content, _XML_ATTR_ENTITIES))
             not in manifest_ids
         ):
-            if len(guide_items) != 1:
+            item_id, named = cover_item(content)
+            if item_id is not None:
+                counts["cover_meta_repointed"] += 1
+                escaped_id = _xml_escape(
+                    item_id, {quote: "&quot;" if quote == '"' else "&apos;"}
+                )
+                content_attr = tag[start:value_start] + escaped_id + tag[value_end:end]
+            elif not named:
                 counts["cover_meta_removed"] += 1
                 return ""
-            counts["cover_meta_repointed"] += 1
-            escaped_id = _xml_escape(
-                guide_items[0], {quote: "&quot;" if quote == '"' else "&apos;"}
-            )
-            content_attr = tag[start:value_start] + escaped_id + tag[value_end:end]
         if name_start < start:
             return tag[:start] + content_attr + tag[end:]
 
@@ -5938,7 +5980,14 @@ def _rewrite_opf(
             report.add({"media_types_normalized": n})
             opf_changed = True
     if census.flags.fix_cover:
-        text, ccounts = fix_cover_meta(text, profile.directory)
+
+        def read_page(page: str) -> str | None:
+            try:
+                return zin.read_text(zin.raw_names.get(page, page), errors="replace")
+            except (KeyError, *_ARCHIVE_READ_ERRORS):
+                return None
+
+        text, ccounts = fix_cover_meta(text, profile.directory, read_page)
         if ccounts:
             report.add(ccounts)
             opf_changed = True

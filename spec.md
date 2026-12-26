@@ -572,9 +572,11 @@ EPUB 2 declaration).
   on the INFO axis the counts do not measure, so the flag rides `no_worse`.
 - **`--fix-cover`**: repair dangling EPUB2 cover wiring (the cover-wiring ruling's
   deterministic half). A `<meta name="cover" content="X">` whose `X` names no manifest id is
-  re-pointed when the OPF guide's `<reference type="cover">` resolves to exactly one manifest
-  item (the producer's own statement; nothing is guessed), and removed when nothing identifies
-  the item. A meta whose id exists in the manifest is never touched here, even when the item's
+  re-pointed at the one image item that the producer's own statements name: `X` read as an
+  href, then the OPF guide's `<reference type="cover">`. When one of them names a page, the
+  single image that page shows is used, and the page itself never is. A statement that names a
+  declared file without settling on one image leaves the meta unchanged. The meta is removed
+  only when no statement names a declared file. A meta whose id exists in the manifest is never touched here, even when the item's
   file is absent: that class belongs to `--prune-missing-resources` and its edge completion.
   The EPUB3 `properties="cover-image"` slice is audit-only by ruling. A cover meta whose
   `content` attribute is spelled before its `name` has the two moved to the attrs region's

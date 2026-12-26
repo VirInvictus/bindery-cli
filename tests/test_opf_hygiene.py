@@ -5,6 +5,7 @@ attribute-order half of --fix-cover. Each transform is direct-tested and
 each flag is end-to-end through repair_epub; the promotion pins live in
 test_spine_guard.py."""
 
+import re
 import tempfile
 import unittest
 import zipfile
@@ -239,6 +240,113 @@ class TestNookReorder(unittest.TestCase):
         out, counts = fix_cover_meta(opf, "")
         self.assertNotIn("cover_nook_reordered", counts)
         self.assertIn('<meta name="cover" content="cover-img"/>', out)
+
+
+class TestCoverMetaTarget(unittest.TestCase):
+    """Issue #331: a dangling cover meta lands on an image, never on its page."""
+
+    PAGE = '<item id="cover" href="cover.xhtml" media-type="application/xhtml+xml"/>'
+    IMAGE = '<item id="img123" href="Images/123.jpg" media-type="image/jpeg"/>'
+    OTHER = '<item id="img4" href="Images/4.jpg" media-type="image/jpeg"/>'
+    SHOWN = '<html><body><img src="Images/123.jpg" alt=""/></body></html>'
+    SVG = (
+        '<svg xmlns:xlink="http://www.w3.org/1999/xlink">'
+        '<image xlink:href="Images/123.jpg"/></svg>'
+    )
+
+    def _fix(self, content, items, guide="cover.xhtml", page=None):
+        reference = f'<guide><reference type="cover" href="{guide}"/></guide>'
+        opf = (
+            f'<package><metadata><meta name="cover" content="{content}"/></metadata>'
+            f"<manifest>{items}</manifest>{reference if guide else ''}</package>"
+        )
+        pages = {"OEBPS/cover.xhtml": page}
+        out, counts = fix_cover_meta(opf, "OEBPS", pages.get)
+        if not counts:
+            self.assertEqual(out, opf)
+            return content
+        self.assertEqual(sum(counts.values()), 1)
+        if "cover_meta_removed" in counts:
+            self.assertEqual(
+                out, opf.replace(f'<meta name="cover" content="{content}"/>', "")
+            )
+            return None
+        found = re.search(r'name="cover" content="([^"]*)"', out)[1]
+        self.assertEqual(out, opf.replace(f'content="{content}"', f'content="{found}"'))
+        return found
+
+    def test_the_declaration_s_own_image_wins_over_the_guide_page(self):
+        both = self.PAGE + self.IMAGE + self.OTHER
+        self.assertEqual(self._fix("Images/123.jpg", both), "img123")
+        self.assertEqual(self._fix("Images/123.jpg", both, guide=None), "img123")
+        self.assertEqual(self._fix("Images/4.jpg", both, page=self.SHOWN), "img4")
+
+    def test_a_page_resolves_to_the_one_image_it_shows(self):
+        both = self.PAGE + self.IMAGE + self.OTHER
+        for page in (self.SHOWN, self.SVG, self.SHOWN + self.SVG):
+            with self.subTest(page=page):
+                self.assertEqual(self._fix("ghost", both, page=page), "img123")
+                self.assertEqual(
+                    self._fix("cover.xhtml", both, guide=None, page=page), "img123"
+                )
+
+    def test_a_guide_that_names_the_image_is_used(self):
+        self.assertEqual(
+            self._fix("ghost", self.PAGE + self.IMAGE, guide="Images/123.jpg"), "img123"
+        )
+
+    def test_an_unsettled_target_is_left_alone(self):
+        both = self.PAGE + self.IMAGE + self.OTHER
+        two = self.SHOWN + '<img src="Images/4.jpg"/>'
+        hidden = f"<!-- {self.SHOWN} -->"
+        for page in (None, "", "<p>Cover</p>", two, hidden, '<img src="gone.jpg"/>'):
+            with self.subTest(page=page):
+                self.assertEqual(self._fix("ghost", both, page=page), "ghost")
+        twice = self.IMAGE + self.IMAGE.replace("img123", "again")
+        self.assertEqual(
+            self._fix("Images/123.jpg", twice, guide=None), "Images/123.jpg"
+        )
+
+    def test_a_valid_declaration_is_never_touched(self):
+        both = self.PAGE + self.IMAGE
+        self.assertEqual(self._fix("img123", both, page=self.SHOWN), "img123")
+
+    def test_a_meta_that_nothing_explains_is_still_removed(self):
+        self.assertIsNone(self._fix("ghost", self.IMAGE, guide=None))
+        self.assertIsNone(self._fix("ghost", self.IMAGE, guide="gone.xhtml"))
+
+    def test_the_repair_reads_the_cover_page_from_the_book(self):
+        opf = (
+            OPF_HEAD
+            + '<meta name="cover" content="ghost"/></metadata><manifest>'
+            + self.PAGE
+            + self.IMAGE
+            + '</manifest><spine><itemref idref="cover"/></spine>'
+            '<guide><reference type="cover" href="cover.xhtml"/></guide></package>'
+        )
+        files = {
+            "mimetype": "application/epub+zip",
+            "META-INF/container.xml": '<container xmlns="urn:oasis:names:tc:'
+            'opendocument:xmlns:container"><rootfiles><rootfile full-path='
+            '"OEBPS/content.opf"/></rootfiles></container>',
+            "OEBPS/content.opf": opf,
+            "OEBPS/cover.xhtml": self.SHOWN,
+            "OEBPS/Images/123.jpg": "image bytes",
+        }
+        with tempfile.TemporaryDirectory() as td:
+            src, dst = Path(td) / "in.epub", Path(td) / "out.epub"
+            with zipfile.ZipFile(src, "w") as z:
+                for name, text in files.items():
+                    z.writestr(name, text)
+            report = repair_epub(src, dst, flags=RepairFlags(fix_cover=True))
+            self.assertEqual(report.fixes, {"cover_meta_repointed": 1})
+            with zipfile.ZipFile(dst) as z:
+                self.assertEqual(
+                    z.read("OEBPS/content.opf").decode(),
+                    opf.replace('content="ghost"', 'content="img123"'),
+                )
+                for name in ("OEBPS/cover.xhtml", "OEBPS/Images/123.jpg"):
+                    self.assertEqual(z.read(name).decode(), files[name])
 
 
 class TestEndToEnd(unittest.TestCase):
