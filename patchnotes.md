@@ -1,5 +1,24 @@
 # bindery-cli Patch Notes
 
+## v1.32.1 (2026-12-26): Split the audit module and unify shared helpers
+
+The audit is easier to work on, and a few helpers that had drifted apart now
+agree.
+
+- `audit.py` keeps the runners and the analyzer registry. Book loading, the
+  analyzers and the report text moved to private `_audit_*` modules, and the
+  names that other code uses are still available from `bindery.audit`
+  (issue #257).
+- One resolver finds the file an href names, for the spine, contents, cover
+  and image checks. An image reference with an entity in it, such as
+  `a&amp;b.png`, now resolves in the image-page audit.
+- `audit content` decodes character references, so text written as numeric
+  entities is judged by its real script.
+- `library --id` and `audit --id` share one parser, and a catalogue problem
+  during `--install-to-calibre` has one fallback.
+
+Suite: 1614 tests.
+
 ## v1.32.0 (2026-12-26): Add bounded iterative repair
 
 A stubborn book no longer loses all its good repairs to one bad one.

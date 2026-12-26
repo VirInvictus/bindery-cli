@@ -15,7 +15,7 @@ import pathlib
 import tempfile
 import unittest
 
-from bindery import audit
+from bindery import _audit_book, audit
 from bindery.audit import (
     _shell_dir,
     analyze_contamination,
@@ -345,12 +345,12 @@ class ReviewPasteTests(unittest.TestCase):
         }
         with tempfile.TemporaryDirectory() as tmp:
             p = _epub(tmp, opf, files)
-            real = audit._MAX_EXTRA_HTML_BYTES
-            audit._MAX_EXTRA_HTML_BYTES = 10
+            real = _audit_book._MAX_EXTRA_HTML_BYTES
+            _audit_book._MAX_EXTRA_HTML_BYTES = 10
             try:
                 book = load_book(p)
             finally:
-                audit._MAX_EXTRA_HTML_BYTES = real
+                _audit_book._MAX_EXTRA_HTML_BYTES = real
         self.assertEqual(book.extra_docs, {})
 
 

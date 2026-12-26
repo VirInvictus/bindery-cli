@@ -193,7 +193,7 @@ implement.
 | `src/bindery/_epub2_markup.py` | The table, blockquote, body-run, anchor, legacy-markup, landmark and body-role repairs, and the stylesheet check they rely on (vendored) |
 | `src/bindery/__main__.py` | `python -m bindery` |
 | `src/bindery/_config.py` | The saved per-user repair oracle |
-| `src/bindery/_archive.py` | Archive access and bounded source text caching |
+| `src/bindery/_archive.py` | Archive access, bounded source text caching, and `resolve_href` |
 | `src/bindery/_protection.py` | The signature and encryption preflight shared by repair and audit |
 | `src/bindery/_checks.py` | Validator counts and the shared acceptance comparison |
 | `src/bindery/_oracle_launcher.py` | Discover validators and share the Java census runner and report parsing |
@@ -201,8 +201,11 @@ implement.
 | `src/bindery/_iterative.py` | The one-flag-at-a-time retry behind `--iterative` |
 | `src/bindery/_ui.py` | Terminal palette, theme selection, and progress import |
 | `src/bindery/library.py` | The Calibre walk, `atomic_replace`, `make_backup`, `CalibreIdResolver`, `install_format` |
-| `src/bindery/audit.py` | The read-only audit runners, book loading, and the `_LazyUI` console proxy |
-| `src/bindery/_audit_analyzers.py`, `src/bindery/_audit_report.py` | Accessibility and archive checks, verdict formatting, and structured audit reports |
+| `src/bindery/audit.py` | The read-only audit runners and the analyzer registry. Re-exports the names below that callers and tests use |
+| `src/bindery/_audit_book.py` | `Book`, `load_book`, and the bounded XML and image-header reads |
+| `src/bindery/_audit_language.py`, `_audit_prose.py`, `_audit_shape.py` | The content analyzer; page numbers and OCR; empty, monolithic, completeness, shell, and image-page checks |
+| `src/bindery/_audit_navigation.py`, `_audit_contamination.py`, `_audit_analyzers.py` | Cover and ToC drift; fan-bundle contamination; accessibility, archive, and spine checks |
+| `src/bindery/_audit_report.py`, `_audit_sections.py` | Verdict lines and the JSON report; the library console sections and the `_LazyUI` proxy |
 | `src/bindery/observe.py` | The whole-library census harness and the `.observe` artifact |
 | `src/bindery/cli.py` | The parser, exit contracts, `process_book`, and the run verbs |
 | `src/bindery/_repair_options.py`, `src/bindery/_phase_reports.py` | Flag registration, help, keyed acceptance metadata, and acquisition summaries |

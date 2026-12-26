@@ -1592,21 +1592,12 @@ def _rename_duplicate_ids(s: str) -> tuple[str, int]:
     it (issue #21, Seven Principles: an id present once in markup and once in
     a comment read as duplicate, the markup copy became ``_2``, and the
     index's ``#id`` link lost its target)."""
-    protected = (
-        [(m.start(), m.end()) for m in _PROTECTED_RE.finditer(s)] if "<!" in s else []
-    )
-
-    def hidden(pos: int) -> bool:
-        return any(a <= pos < b for a, b in protected)
-
     # The id attribute is found by the sequential walker (issue #47): the
     # old in-tag regex search read an id= spelled inside another attribute's
     # quoted value (`title="see id='c1' here"`) as the element's id, renamed
     # the phantom, and shifted the real duplicates' suffixes.
     id_tags = []
-    for tag in _SVG_TAG_RE.finditer(s):
-        if hidden(tag.start()):
-            continue
+    for tag in _SVG_TAG_RE.finditer(_mask_protected(s)):
         for name, q, val, _a, _b, vs, ve in walk_attrs(tag.group(0), 1):
             if not q:
                 continue

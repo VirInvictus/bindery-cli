@@ -413,6 +413,26 @@ def install_format(
     registering_new = False
     placed = False
     name = target.stem
+
+    def keep_repair(error: Exception) -> None:
+        """Save the repair where the file already lives, and say what happened. A
+        catalogue problem must never lose it."""
+        import sys
+
+        if not placed:
+            save_in_place()
+        if isinstance(error, _UnverifiedBookId):
+            message = (
+                f"{error}; saving the repaired file in place and leaving the "
+                "catalog row untouched."
+            )
+        else:
+            message = (
+                f"the repaired file for book {calibre_id} was saved in place, but "
+                f"the Calibre catalog was not updated ({error})."
+            )
+        print(f"WARNING: {message}", file=sys.stderr)
+
     try:
         # Hold the catalogue write lock from the identity check through
         # installation, so the verified book path and row cannot change.
@@ -556,62 +576,13 @@ def install_format(
                 )
                 placed = True
                 wdb.add_format(int(calibre_id), "EPUB", name, new_file.stat().st_size)
-        except _UnverifiedBookId as e:
-            import sys
-
-            if not placed:
-                # The repair is never lost to a catalog mismatch: save it in
-                # place (the path the file already lives at) and say what
-                # happened.
-                save_in_place()
-                placed = True
-            print(
-                f"WARNING: {e}; saving the repaired file in place and leaving the "
-                "catalog row untouched.",
-                file=sys.stderr,
-            )
-        except (ValueError, sqlite3.Error) as e:
-            import sys
-
-            if not placed:
-                # The repair must never be lost to a database problem: save
-                # it in place (same path the library already knows) and say
-                # what happened.
-                save_in_place()
-                placed = True
-            print(
-                f"WARNING: the repaired file for book {calibre_id} was saved in "
-                f"place, but the Calibre catalog was not updated ({e}).",
-                file=sys.stderr,
-            )
+        except (_UnverifiedBookId, ValueError, sqlite3.Error) as e:
+            keep_repair(e)
     except _UnverifiedBookId as e:
-        import sys
-
-        if not placed:
-            # The repair is never lost to a catalog mismatch: save it in place
-            # (the path the file already lives at) and say what happened.
-            save_in_place()
-            placed = True
-        print(
-            f"WARNING: {e}; saving the repaired file in place and leaving the "
-            "catalog row untouched.",
-            file=sys.stderr,
-        )
+        keep_repair(e)
     except (ValueError, sqlite3.Error, OSError) as e:
         if not registering_new:
             raise FormatInstallError(f"Calibre book {calibre_id}: {e}") from e
         if isinstance(e, OSError):
             raise
-
-        import sys
-
-        if not placed:
-            # The repair must never be lost to a database problem: save it in
-            # place (same path the library already knows) and say what happened.
-            save_in_place()
-            placed = True
-        print(
-            f"WARNING: the repaired file for book {calibre_id} was saved in "
-            f"place, but the Calibre catalog was not updated ({e}).",
-            file=sys.stderr,
-        )
+        keep_repair(e)
