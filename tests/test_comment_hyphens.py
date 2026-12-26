@@ -8,11 +8,11 @@ import tempfile
 import unittest
 import zipfile
 from pathlib import Path
-from unittest import mock
 
-from bindery.cli import CheckResult, process_book
+from bindery.cli import CheckResult
 from bindery.epub import RepairFlags, RepairReport, repair_epub
 from bindery.transforms import EN_DASH, fix_comment_double_hyphen
+from tests.helpers import gate_verdict
 
 
 class TransformTests(unittest.TestCase):
@@ -247,16 +247,9 @@ class GateTests(unittest.TestCase):
 
     def _verdict(self, before, after):
         report = RepairReport(fixes={"fix_comment_double_hyphen": 1})
-        with (
-            mock.patch("bindery.cli.repair_epub", return_value=report),
-            mock.patch("bindery.cli.run_epubcheck", side_effect=[before, after]),
-        ):
-            return process_book(
-                Path("x.epub"),
-                Path("."),
-                validate=True,
-                flags=RepairFlags(comment_double_hyphens=True),
-            )
+        return gate_verdict(
+            report, before, after, RepairFlags(comment_double_hyphens=True)
+        )
 
     def test_fatal_cleared_accepts(self):
         o = self._verdict(CheckResult(2, 0, 0), CheckResult(0, 0, 0))

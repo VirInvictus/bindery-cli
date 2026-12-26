@@ -1182,6 +1182,15 @@ The write contract, on `--apply`:
   target with `os.replace` (a same-filesystem rename), and the directory is fsynced
   so the rename itself survives a crash. The file's mode is preserved; on any failure
   the temp file is removed, so a half-written temp never lingers in the library.
+- Only the bytes the run reviewed are replaced, and only by the bytes the gate
+  accepted. Each book is copied to a private snapshot, and the repair, both
+  measurements and the recorded `source_sha256` all describe that snapshot. Before
+  the rename the staged copy must match `candidate_sha256` and the book on disk must
+  still match `source_sha256`; the backup copy is held to the same source digest. A
+  mismatch is an `error` record with `applied: false`: the book and its backups are
+  left alone, and the candidate is kept in a temporary directory named in the report.
+  The checks cannot lock out another writer, so a change landing between the last
+  check and the rename is not detected.
 - A corrupt or unreadable book is reported and skipped, never aborting the sweep. A
   per-book progress line goes to stderr; stdout stays the clean report.
 
@@ -1208,14 +1217,18 @@ Backups are opt-in and are taken before any replacement:
   place. Without `--backup-keep` the rotation grows unbounded.
 
 `library --audit CSV` matches books by resolved path. A relative or symlinked
-library root reuses the same CSV counts for selection and the before measurement
-as an absolute path to the same directory. Malformed rows (a wrong field count
+library root reuses the same CSV counts for selection as an absolute path to the
+same directory. The CSV does not say which bytes it measured, so its counts select
+books and describe a no-change book, while the gate measures the source of every
+candidate again. A `--sweep` measurement carries a digest and is reused unless the
+book changed after it was swept. Malformed rows (a wrong field count
 or non-integer counts) are rejected with one stderr warning naming the rejected
 count, never silently (issue #214); the producer's header line is not a
 rejection.
 
 `--json FILE` writes a machine-readable report of the run (per-book `status`,
-`applied`, before/after counts, the fix breakdown, summary totals), and
+`applied`, before/after counts, the fix breakdown, `source_sha256` and
+`candidate_sha256` where known, summary totals), and
 `--manual-list FILE` writes the paths of every book that was not auto-repaired
 (nochange, equal, partial, reject, error, unreadable), one per line. The
 before/after counts are epubcheck's aggregated unique-message counts, and each
@@ -1250,7 +1263,8 @@ With `--apply`, `--install-to-calibre` uses cquarry's
 `WritableCalibreDB.replace_format_file()` to replace a verified catalogue EPUB
 and update its format row in one transaction. Its filename and mode are
 preserved, Calibre sees the new size, and the existing metadata and format
-rescan queues follow the write. The swap checks the original file's digest.
+rescan queues follow the write. The swap checks the digests of both the reviewed
+original and the accepted candidate, and so do the registration routes below.
 A failed transaction leaves the original and its row in place. The CLI reports
 the apply error and retains the candidate in a temporary directory outside
 the library, with its path in the report. New-format registration refuses
@@ -1636,7 +1650,8 @@ network or write operations. The object has:
 `bindery repair SRC [DST] [--json FILE] [--diff] [--force] [--no-validate] [--oracle ORACLE] [--evidence]` writes its record in the
 `library --json` per-book vocabulary (`status`, `applied`, `before`/`after`,
 the fix `summary`, and the structured fix breakdown: the `fixes` dict plus
-`ncx_uid_synced` and `watermark_refusals`) on every processing outcome,
+`ncx_uid_synced` and `watermark_refusals`, and the `source_sha256` and
+`candidate_sha256` digests where known) on every processing outcome,
 including nochange and reject; usage refusals (missing input, existing
 output, a report destination that resolves onto a book) precede any
 record. The structured fields are the machine-readable

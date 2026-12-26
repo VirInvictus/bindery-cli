@@ -271,6 +271,12 @@ The rules that bite. Each states the rule and the one reason behind it.
 
 ### Library replacement (library.py)
 
+- **An install is pinned to two digests.** `process_book` works from a private
+  snapshot and records `source_sha256` and `candidate_sha256` on the `Outcome`.
+  `make_backup`, `atomic_replace` and `install_format` take them and raise
+  `DigestMismatch` before anything moves. A new install route passes both. A
+  measurement is reused as `before` only with the digest of the bytes it read; the
+  audit CSV has none, so it never feeds the gate.
 - The book id comes from `metadata.db` through one lazy path-to-id map per run
   (`CalibreDB.format_path_index()`, re-normalized with `resolve().lower()`). The
   `(id)` directory-name regex is only the no-catalog fallback. Never reintroduce

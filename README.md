@@ -345,7 +345,8 @@ bindery library ~/MyLibrary --id 5071,5072 --sweep --only all --apply --all --in
   error, never a silent fallback to the whole library.
 - `--sweep` selects candidates with a live check by the selected validator and reuses each result as
   that book's "before" measurement, so no book is checked twice. `--audit CSV` takes
-  the `fatals,errors,warnings,path` file a previous sweep produced instead (read as
+  the `fatals,errors,warnings,path` file a previous sweep produced instead to choose
+  the books; each chosen book is checked again before it is judged (the file is read as
   UTF-8; an undecodable or unreadable census is a clean usage error). A CSV that
   matches nothing triggers a loud warning instead of silently selecting zero books.
 - `--limit N` processes at most N candidates. `--workers N` runs that many validator
@@ -362,6 +363,9 @@ bindery library ~/MyLibrary --id 5071,5072 --sweep --only all --apply --all --in
   first backup of a book is never overwritten. `--backup-keep N` (minimum 2) bounds
   the rotation to N backup files per book, so repeated applies cannot pile up backup
   files. The first `.bak` is never deleted.
+- A book that changes while the sweep is running is never overwritten or backed up. The
+  sweep reports an error for it and gives the location of the repaired copy, and the next
+  run starts from the new file.
 - `--install-to-calibre` registers the repaired EPUB as the book's format in
   `metadata.db` instead of only replacing the file, so Calibre's stored size stays
   truthful. A verified catalogue file and its format row change together. If the

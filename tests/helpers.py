@@ -2,6 +2,7 @@
 
 from collections.abc import Iterable, Mapping
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from zipfile import ZIP_STORED, ZipFile, ZipInfo
 
 
@@ -50,3 +51,31 @@ def build_epub(
             *entries.items(),
         ),
     )
+
+
+def fake_repair(report):
+    """A repair_epub stand-in: writes a candidate and returns `report`."""
+
+    def repair(source: Path, destination: Path, **_kwargs):
+        destination.write_bytes(b"candidate for " + source.read_bytes())
+        return report
+
+    return repair
+
+
+def gate_verdict(report, before, after, flags=None):
+    """process_book with the repair and both oracle measurements mocked."""
+    from unittest import mock
+
+    from bindery.cli import process_book
+
+    with (
+        TemporaryDirectory() as directory,
+        mock.patch("bindery.cli.repair_epub", side_effect=fake_repair(report)),
+        mock.patch("bindery.cli.run_epubcheck", side_effect=[before, after]),
+    ):
+        book = Path(directory) / "x.epub"
+        book.write_bytes(b"not a zip")
+        work = Path(directory) / "work"
+        work.mkdir()
+        return process_book(book, work, validate=True, flags=flags)

@@ -1,5 +1,35 @@
 # bindery-cli Patch Notes
 
+## v1.26.1 (2026-12-26): Bind library installs to the bytes that were validated
+
+An apply could replace a book with a repair of bytes that were no longer
+there. The run measured the live file, built a candidate from it, and took
+the digest it handed to cquarry at install time, which only proved what was
+on disk at that moment. A file swapped during a long sweep was overwritten
+by a repair of its earlier contents, and its new bytes could be filed as the
+author original.
+
+- Each book is copied to a private snapshot first. The repair, both oracle
+  measurements, and the spine check read that snapshot, so they always
+  describe the same bytes (issue #319).
+- Backups, in-place replacement, and every `--install-to-calibre` route
+  check the reviewed source digest and the accepted candidate digest before
+  anything moves. A mismatch is an `error` record: the book and its backups
+  are untouched and the candidate is kept in a named temporary directory.
+- A `--sweep` measurement is reused only while the book still matches the
+  digest it was taken from. An `--audit` CSV carries no digest, so it still
+  selects books, but the gate measures each candidate's source again. That
+  costs one more validator run per repaired book on that route.
+- The JSON records gain `source_sha256` and `candidate_sha256`.
+- The Python 3.14 `cquarry` floor rises to 2.21.0 for its staged candidate
+  check, which `replace_format_file` and `add_format_file` now receive
+  (issue #324).
+
+The checks do not lock out other writers. A change that lands between the
+last check and the rename is not detected.
+
+Suite: 1538 tests.
+
 ## v1.26.0 (2026-12-24): Structured doctor diagnostics and automation quickstart
 
 `bindery doctor --json` emits a single versioned diagnostic object while
