@@ -19,7 +19,7 @@ it does not attempt to fix arbitrary schema (RSC-005) violations, which are usua
 harmless to readers and not safely mechanizable.
 
 The deliberate exceptions to "semantics-preserving" come in opt-in groups. The
-sixty-three **structural repairs** (`--fix-opf-scheme`, `--fix-empty-body`, `--fix-missing-title`,
+sixty-five **structural repairs** (`--fix-opf-scheme`, `--fix-empty-body`, `--fix-missing-title`,
 `--fix-id-colons`, `--fix-page-map`, `--strip-epub3-attrs`, `--downgrade-epub3-tags`, `--wrap-blockquote-inline`,
 `--relocate-table-filepos`,
 `--unwrap-block-in-inline`, `--strip-invalid-value`, `--unwrap-illegal-tags`,
@@ -28,7 +28,7 @@ sixty-three **structural repairs** (`--fix-opf-scheme`, `--fix-empty-body`, `--f
 `--fix-media-types`, `--fix-cover`, `--fix-comment-double-hyphen`, `--fix-svg-dup-ids`,
 `--fix-duplicate-ids`, `--fix-cdata-terminator`, `--fix-misnested-inline`,
 `--fix-stray-close`, `--fix-unterminated-attr`, `--fix-unclosed-inline`, `--wrap-bare-xhtml`,
-`--wrap-body-inline`, `--strip-empty-body-anchors`, `--fix-nested-anchors`, `--convert-legacy-markup`, `--fix-opf-dates`,
+`--wrap-body-inline`, `--strip-empty-body-anchors`, `--fix-nested-anchors`, `--convert-legacy-markup`, `--dedupe-landmarks`, `--fix-body-role`, `--fix-opf-dates`,
 `--fix-unbound-prefix`,
 `--fix-unique-identifier`, `--fix-package-version`, `--fix-doctype`,
 `--fix-ncx-ref`, `--dedupe-opf-entries`, `--strip-empty-identifiers`,
@@ -373,6 +373,17 @@ default values do not count.
   where the old markup did not, so a conversion is skipped when a rule names the element
   or attribute, or sets the same property on the element's class, id, or name. It needs
   well-formed XHTML without a `script`.
+- **`--dedupe-landmarks`** (EPUB 3) removes a landmarks entry when an earlier entry in the
+  same list has the same resolved target, `epub:type`, label, and other attributes. An
+  entry that differs in any of them stays, with its finding. An entry with a nested list,
+  a document with a `script`, and every other navigation list are left alone.
+- **`--fix-body-role`** (EPUB 3) replaces DPUB-ARIA section roles on `body` with the
+  `epub:type` of the same name, extending an existing `epub:type`. A role without an
+  equivalent stays, as does one that a stylesheet selects on or a script could read.
+- **`aria-label` and `aria-labelledby` on a navigation `nav` are kept.** EPUBCheck 5.4.0
+  rejects them on any `nav` in the navigation document and accepts them on a `nav`
+  elsewhere. HTML allows both, and removing one would take the list's accessible name, so
+  the RSC-005 stays as a known validator finding and no flag clears it.
 - **`--fix-opf-dates`** replaces the spaces between the date and the time of a `dc:date`
   with `T` when the value is otherwise a complete W3CDTF timestamp. The date, time, and
   offset never change. A value without an offset is left alone. This is the one
@@ -763,10 +774,13 @@ EPUB 2 declaration).
   target is declared in the manifest but is not an OPS content document
   (OPF-032; a guide block pointing cover/thumbimage references at JPEGs is
   the dominant fingerprint). The guide is furniture, so removal is
-  content-neutral. A reference to an UNDECLARED file is OPF-031
-  (declare-missing's lane) and is left alone, as are external schemes and
+  content-neutral. A reference to a file that neither the manifest nor the
+  archive holds (OPF-031 with RSC-007) is removed as well, unless a file of the
+  same name sits elsewhere in the book. A file that is present but undeclared is
+  declare-missing's lane and is left alone, as are external schemes and
   references with no href at all. Both element shapes are removed: self-closed
-  and the paired `<reference>...</reference>`.
+  and the paired `<reference>...</reference>`. Every guide prune also removes a
+  guide that lost its last reference, because an empty one is invalid.
 - **`--fix-item-properties`**: the OPF-014 inverse of the attribute scrub:
   declare what the document contains instead of stripping it. A whole-book
   census reads actual markup in each content document (`scripted` from a

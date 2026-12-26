@@ -1,5 +1,28 @@
 # bindery-cli Patch Notes
 
+## v1.30.0 (2026-12-26): Repair EPUB 3 landmarks, body roles and dead guide targets
+
+Three EPUB 3 and package repairs for elements that name something twice, in
+the wrong place, or not at all.
+
+- `--prune-invalid-guide-refs` also removes a guide reference to a file that
+  is in neither the manifest nor the book. It stays when a file of the same
+  name is elsewhere in the book. Any guide prune now removes a guide that it
+  empties (issue #269).
+- `--dedupe-landmarks` removes a landmark that repeats an earlier one in the
+  same list. Entries with a different target, type, label or attribute stay
+  (issue #281).
+- `--fix-body-role` moves a section role such as `doc-dedication` from an
+  EPUB 3 body, which cannot carry it, into the `epub:type` of the same name
+  (issue #282).
+
+An `aria-labelledby` on a navigation list is kept. EPUBCheck 5.4.0 rejects it
+in the navigation document and accepts it everywhere else, and HTML allows
+both. Removing it would take the list's name from screen readers, so the
+documentation now lists it as a validator finding to leave alone (issue #283).
+
+Suite: 1594 tests.
+
 ## v1.29.0 (2026-12-26): Repair legacy EPUB 2 attributes without losing presentation
 
 EPUB 2 books converted from old HTML carry markup that XHTML 1.1 dropped.

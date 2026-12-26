@@ -34,7 +34,13 @@ from xml.sax.saxutils import unescape as _xml_unescape
 
 from ._archive import TEXT_CACHE_BYTES, EpubArchive, read_archive_text
 from ._archive import norm_path as _norm_path
-from ._epub2_markup import convert_legacy_markup, repair_markup, style_hazards
+from ._epub2_markup import (
+    convert_legacy_markup,
+    dedupe_landmarks,
+    fix_body_role,
+    repair_markup,
+    style_hazards,
+)
 from ._protection import require_repairable
 from .pagination import (
     collect_internal_numbering,
@@ -407,6 +413,8 @@ class RepairFlags:
     nested_anchors: bool = False
     legacy_markup: bool = False
     opf_dates: bool = False
+    landmark_dupes: bool = False
+    body_role: bool = False
     downgrade_epub3: bool = False
     prune_missing: bool = False
     declare_missing: bool = False
@@ -940,7 +948,65 @@ def prune_invalid_guide_refs(opf_text: str, opf_dir: str) -> tuple[str, int]:
 
         return _GUIDE_REF_ELEMENT_RE.sub(repl, part), count
 
-    return outside_protected_map(opf_text, fix)
+    out, count = outside_protected_map(opf_text, fix)
+    return (_drop_empty_guide(out) if count else out), count
+
+
+_GUIDE_ELEMENT_RE = re.compile(
+    r"<((?:[\w.-]+:)?guide)(?:\s(?:\"[^\"]*\"|'[^']*'|[^>\"'/])*+)?>(\s*)</\1\s*>"
+)
+# One whole reference, self-closed or paired; a guide reference holds no markup.
+_GUIDE_REF_WHOLE_RE = re.compile(
+    r"\s*<((?:[\w.-]+:)?reference)(?=[\s/>])(?:\"[^\"]*\"|'[^']*'|[^>\"'])*+>"
+    r"(?:(?<=/>)|\s*</\1\s*>)"
+)
+
+
+def _drop_empty_guide(opf_text: str) -> str:
+    """Remove a guide that lost its last reference; an empty one is RSC-005.
+    A comment inside it is kept."""
+    view = _mask_protected(opf_text)
+    for m in reversed(list(_GUIDE_ELEMENT_RE.finditer(view))):
+        inner = opf_text[m.start(2) : m.end(2)].strip()
+        opf_text = opf_text[: m.start()] + inner + opf_text[m.end() :]
+    return opf_text
+
+
+def prune_missing_guide_refs(
+    opf_text: str, opf_dir: str, present: frozenset[str]
+) -> tuple[str, int]:
+    """Remove guide references to a file the book does not have (OPF-031 with
+    RSC-007, issue #269).
+
+    The target must be absent from both the manifest and the archive. A file
+    that is present but undeclared belongs to declare-missing. A reference
+    stays when a file with the same name sits elsewhere in the book, because
+    a person can point it there.
+    """
+    declared = _manifest_media_type_map(opf_text, opf_dir)
+    names = {posixpath.basename(path).casefold() for path in present}
+
+    def fix(part: str) -> tuple[str, int]:
+        count = 0
+
+        def repl(m: re.Match) -> str:
+            nonlocal count
+            hm = _HREF_ATTR_RE.search(m[0])
+            path = _resolve_href(opf_dir, hm[2]) if hm else None
+            if (
+                path is None
+                or path in declared
+                or path in present
+                or posixpath.basename(path).casefold() in names
+            ):
+                return m[0]
+            count += 1
+            return ""
+
+        return _GUIDE_REF_WHOLE_RE.sub(repl, part), count
+
+    out, count = outside_protected_map(opf_text, fix)
+    return (_drop_empty_guide(out) if count else out), count
 
 
 # --fix-item-properties: the OPF-014 lane (the 2026-11-03 triage, 74 books).
@@ -1704,9 +1770,10 @@ def prune_guide_refs_to(
             count += 1
             return ""
 
-        return _GUIDE_REF_RE.sub(repl, part), count - before
+        return _GUIDE_REF_WHOLE_RE.sub(repl, part), count - before
 
-    return outside_protected_map(opf_text, fix)
+    out, n = outside_protected_map(opf_text, fix)
+    return (_drop_empty_guide(out) if n else out), n
 
 
 # The media-type map: image types with an unambiguous magic at offset 0
@@ -4787,6 +4854,24 @@ def _content_fix_pipeline(
             lambda: ctx.style_hazards | style_hazards(*_STYLE_BLOCK_RE.findall(source)),
         )
         counts.update(legacy_counts)
+    if flags.landmark_dupes and ctx.pkg_major == 3:
+
+        def landmark(href: str) -> str | None:
+            href = _xml_escape(href.strip())
+            path = _resolve_href(posixpath.dirname(src_doc_name), href)
+            fragment = _norm_fragment(href.partition("#")[2])
+            return None if path is None else f"{path}#{fragment}"
+
+        text, n = dedupe_landmarks(text, landmark)
+        if n:
+            counts["duplicate_landmarks_removed"] = n
+    if flags.body_role and ctx.pkg_major == 3:
+        styles = _STYLE_BLOCK_RE.findall(text)
+        text, n = fix_body_role(
+            text, lambda: ctx.style_hazards | style_hazards(*styles)
+        )
+        if n:
+            counts["body_roles_moved"] = n
     if flags.block_in_inline:
         text, n = unwrap_block_in_inline(text)
         if n:
@@ -5796,6 +5881,10 @@ def _rewrite_opf(
         if n:
             report.add({"invalid_guide_refs_pruned": n})
             opf_changed = True
+        text, n = prune_missing_guide_refs(text, profile.directory, layout.source)
+        if n:
+            report.add({"missing_guide_refs_pruned": n})
+            opf_changed = True
     if census.flags.prune_stale_scripted and profile.major == 3:
         text, n = prune_stale_scripted(text, profile.directory, zin)
         if n:
@@ -6162,6 +6251,8 @@ def repair_epub(
         or flags.nested_anchors
         or flags.legacy_markup
         or flags.strip_epub3_attrs
+        or flags.landmark_dupes
+        or flags.body_role
         or flags.fix_media_types
         or flags.url_spaces
     )
@@ -6218,6 +6309,7 @@ def repair_epub(
             or flags.nested_anchors
             or flags.legacy_markup
             or flags.strip_epub3_attrs
+            or flags.body_role
         )
         if flags.illegal_tags or flags.downgrade_epub3 or reads_hazards:
             css_texts = [

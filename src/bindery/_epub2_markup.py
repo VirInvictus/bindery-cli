@@ -11,6 +11,7 @@ from xml.parsers import expat
 from .transforms import walk_attrs
 
 _XHTML = "http://www.w3.org/1999/xhtml"
+_OPS = "http://www.idpf.org/2007/ops"
 _XML_ID = "http://www.w3.org/XML/1998/namespace\x1fid"
 _INLINE = frozenset(
     "a abbr acronym b bdo big br cite code del dfn em i img input ins kbd label "
@@ -47,6 +48,14 @@ _LEGACY_HINT = re.compile(
     r"<(?:[\w.-]+:)?(?:strike|s|u)[\s/>]|\s(?:type|hidden|clear|start|name)\s*="
 )
 _NCNAME = re.compile(r"[A-Za-z_][\w.-]*")
+_ANY_TAG = re.compile(rb"<[^>]*>")
+_BODY_ROLE_HINT = re.compile(r"<(?:[\w.-]+:)?body\s[^>]*\srole\s*=|<body\srole\s*=")
+# DPUB-ARIA section roles whose `epub:type` has the same name.
+_BODY_SEMANTICS = frozenset(
+    "abstract acknowledgments afterword appendix bibliography chapter colophon "
+    "conclusion cover credits dedication endnotes epigraph epilogue errata foreword "
+    "glossary index introduction notice part preface prologue qna toc".split()
+)
 _EMPTY_ANCHOR = re.compile(
     rb"""<(?:[\w.-]+:)?a(?=[\s/>])(?:"[^"]*"|'[^']*'|[^>"'])*+"""
     rb"""(?:(?<=/)>|(?<!/)>\s*</(?:[\w.-]+:)?a\s*>)"""
@@ -574,3 +583,147 @@ def _retag(
             (node.close, node.close + len(close), f"</{node.prefix}{rename}".encode())
         )
     return edits
+
+
+def _epub_type(attrs: dict[str, str]) -> frozenset[str]:
+    for name, value in attrs.items():
+        if name.split("\x1f")[:2] == [_OPS, "type"]:
+            return frozenset(value.lower().split())
+    return frozenset()
+
+
+def dedupe_landmarks(
+    text: str, resolve: Callable[[str], str | None]
+) -> tuple[str, int]:
+    """Drop a landmark that repeats an earlier one in the same list.
+
+    Two entries match only when their target, `epub:type`, label, and every
+    other attribute agree. `resolve` maps an href to its canonical target.
+    """
+    if "landmarks" not in text:
+        return text, 0
+    try:
+        elements, _ids = _read_elements(text)
+    except (expat.ExpatError, _UnsupportedMarkup):
+        return text, 0
+    if any(node.name == "script" for node in elements):
+        return text, 0
+    raw = text.encode("utf-8")
+    seen: set[tuple] = set()
+    edits: list[tuple[int, int, bytes]] = []
+
+    def identity(node: _Element) -> tuple | None:
+        parts: list[tuple] = []
+        links = 0
+        queue = [node]
+        for item in queue:
+            if item.name in ("", "ol", "ul"):
+                return None
+            attrs = dict(item.attrs)
+            if item.name == "a":
+                links += 1
+                target = resolve(attrs.pop("href", ""))
+                if target is None or not _epub_type(attrs):
+                    return None
+                parts.append((target, _epub_type(attrs)))
+            plain = [
+                (k, v.strip())
+                for k, v in attrs.items()
+                if k.split("\x1f")[:2] != [_OPS, "type"]
+            ]
+            parts.append((item.name, *sorted(plain)))
+            queue.extend(child for child in item.children if type(child) is _Element)
+        label = b" ".join(_ANY_TAG.sub(b"", raw[node.start : node.close]).split())
+        return (*parts, label) if links == 1 else None
+
+    for node in elements:
+        parent = node.parent
+        nav = parent.parent if parent else None
+        if node.name != "li" or parent.name != "ol" or nav is None:
+            continue
+        if nav.name != "nav" or "landmarks" not in _epub_type(nav.attrs):
+            continue
+        key = identity(node)
+        if key is None:
+            continue
+        key = (nav.start, *key)
+        if key not in seen:
+            seen.add(key)
+            continue
+        start, end = node.start, raw.index(b">", node.close) + 1
+        while raw[start - 1 : start].isspace():
+            start -= 1
+        edits.append((start, end, b""))
+    return (_join(raw, edits), len(edits)) if edits else (text, 0)
+
+
+def fix_body_role(
+    text: str, hazards: Callable[[], frozenset[str]] = frozenset
+) -> tuple[str, int]:
+    """Move a DPUB role the body may not carry into its `epub:type`.
+
+    Each role in the map has an `epub:type` of the same name and meaning, so
+    nothing is lost. Any other role is left for a person to place.
+    """
+    if not _BODY_ROLE_HINT.search(text):
+        return text, 0
+    try:
+        elements, _ids = _read_elements(text)
+    except (expat.ExpatError, _UnsupportedMarkup):
+        return text, 0
+    body = next((node for node in elements if node.name == "body"), None)
+    if body is None or any(node.name == "script" for node in elements):
+        return text, 0
+    roles = body.attrs.get("role", "").lower().split()
+    types = [role.removeprefix("doc-") for role in roles]
+    if not roles or not all(
+        role.startswith("doc-") and name in _BODY_SEMANTICS
+        for role, name in zip(roles, types, strict=True)
+    ):
+        return text, 0
+    present = _epub_type(body.attrs)
+    missing = [name for name in dict.fromkeys(types) if name not in present]
+    css = hazards()
+    if "attr:role" in css or (missing and "attr:type" in css):
+        return text, 0
+    raw = text.encode("utf-8")
+    match = _START_TAG.match(raw, body.start)
+    root = _START_TAG.match(raw, elements[0].start)
+    if match is None or root is None:
+        return text, 0
+    tag = match[0].decode("utf-8")
+    bound = {
+        name: value
+        for source in (root[0].decode("utf-8"), tag)
+        for name, _quote, value, *_ in walk_attrs(source, 1)
+        if name.startswith("xmlns:")
+    }
+    type_name = next(
+        (
+            f"{name.split(chr(31))[2]}:type"
+            for name in body.attrs
+            if name.split("\x1f")[:2] == [_OPS, "type"]
+        ),
+        None,
+    )
+    declare = ""
+    if missing and type_name is None:
+        if bound.get("xmlns:epub", _OPS) != _OPS:
+            return text, 0
+        if "xmlns:epub" not in bound:
+            declare = f'xmlns:epub="{_OPS}" '
+    cuts: list[tuple[int, int, str]] = []
+    for name, _quote, value, start, end, value_start, _ in walk_attrs(tag, 1):
+        if name == type_name and missing:
+            at = value_start + len(value)
+            joint = " " if value.strip() else ""
+            cuts.append((at, at, joint + " ".join(missing)))
+        elif name == "role" and missing and type_name is None:
+            cuts.append((start, end, f'{declare}epub:type="{" ".join(missing)}"'))
+        elif name == "role":
+            while tag[start - 1].isspace():
+                start -= 1
+            cuts.append((start, end, ""))
+    for start, end, new in sorted(cuts, reverse=True):
+        tag = tag[:start] + new + tag[end:]
+    return _join(raw, [(body.start, match.end(), tag.encode("utf-8"))]), 1

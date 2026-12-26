@@ -297,6 +297,28 @@ _REPAIR_SPECS: dict[str, list[RepairSpec]] = {
             counters=("nested_anchors_rewritten",),
         ),
         RepairSpec(
+            "dedupe_landmarks",
+            "remove an EPUB 3 landmark that repeats an earlier one",
+            "Remove a landmarks entry in EPUB 3 navigation that repeats an earlier "
+            "entry in the same list. The target, `epub:type`, label, and other "
+            "attributes must all match. Entries that differ in any of them stay, "
+            "and the table of contents is never touched.",
+            flag_field="landmark_dupes",
+            counters=("duplicate_landmarks_removed",),
+        ),
+        RepairSpec(
+            "fix_body_role",
+            "move a section role from an EPUB 3 body into its epub:type",
+            "Replace a role such as `doc-dedication` on an EPUB 3 `body`, which allows "
+            "no section role, with the `epub:type` of the same name. An existing "
+            "`epub:type` is kept and extended if needed. Roles on other elements stay."
+            "\n\n"
+            "Any other invalid role is left for a person. The repair is skipped when "
+            "a stylesheet selects on the attributes or the document has a script.",
+            flag_field="body_role",
+            counters=("body_roles_moved",),
+        ),
+        RepairSpec(
             "convert_legacy_markup",
             "replace HTML 4 markup an EPUB 2 book cannot carry with the same look in CSS",
             "Replace HTML 4 markup that EPUB 2 XHTML rejects with its equivalent. "
@@ -1035,17 +1057,20 @@ _REPAIR_SPECS: dict[str, list[RepairSpec]] = {
         ),
         RepairSpec(
             "prune_invalid_guide_refs",
-            "remove guide references whose target is not a content doc (OPF-032)",
+            "remove guide references to a missing file or a non-content file (OPF-032)",
             "Remove guide `<reference>` elements whose target is declared in the "
             "manifest but is not an OPS content document (OPF-032; the common "
             "fingerprint is a Random House guide block pointing cover references at "
             "JPEGs). Both self-closed and paired elements are removed. The guide is "
             "furniture, so removal is content-neutral."
             "\n\n"
-            "A reference to an undeclared file is OPF-031, `--declare-missing-items`' "
-            "lane, and is left alone, as is an external scheme.",
+            "A reference to a file that is in neither the manifest nor the book is "
+            "removed too (OPF-031 with RSC-007). It stays when a file of the same "
+            "name is elsewhere in the book. A file that is present but undeclared "
+            "belongs to `--declare-missing-items`. External references stay. A guide "
+            "left with no references is removed.",
             flag_field="prune_guide_refs",
-            counters=("invalid_guide_refs_pruned",),
+            counters=("invalid_guide_refs_pruned", "missing_guide_refs_pruned"),
         ),
         RepairSpec(
             "fix_item_properties",
