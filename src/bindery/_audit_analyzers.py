@@ -10,13 +10,21 @@ from .transforms import _iter_content_markup, walk_attrs
 if TYPE_CHECKING:
     from .audit import Book
 
+# What EPUB Accessibility 1.1 asks every publication to declare.
+_A11Y_PROPERTIES = (
+    "accessMode",
+    "accessibilityFeature",
+    "accessibilityHazard",
+    "accessibilitySummary",
+)
+
 
 def analyze_a11y(book: Book) -> dict:
     """The advisory accessibility analyzer (issue #70 item 5, the
     Calibre polish check's a11y slice, narrowed to what a text scan can
     honestly answer): images missing alt text (decorative roles and
     aria-hidden excluded), documents with no lang/xml:lang on their root,
-    the EPUB accessibility metadata's absence, and the link-hygiene
+    the state of each EPUB accessibility property, and the link-hygiene
     shapes a string check can name (empty href, root-absolute href).
     Advisory by contract like completeness and the shell: it never flags
     a book and never moves an exit code -- the numbers are a human's
@@ -55,32 +63,37 @@ def analyze_a11y(book: Book) -> dict:
             for attr, value in attrs.items():
                 if attr.rsplit(":", 1)[-1] == "href":
                     empty_hrefs += value == ""
-                    root_absolute += value.startswith("/")
+                    root_absolute += value.startswith("/") and value[1:2] != "/"
         if root_lang is False:
             no_lang_docs.append(doc)
-    # the EPUB accessibility metadata lives in the parsed OPF: the schema:
-    # prefixed property elements, namespace folded away by the local name
-    has_access_meta = False
-    if book.opf is not None:
-        for el in book.opf.iter():
-            if not isinstance(el.tag, str):
-                continue
-            # the EPUB a11y metadata spells the property in two shapes: a
-            # meta whose `property` attribute names it (EPUB 3) or an
-            # element whose own tag is the property name
-            props = [el.tag.rsplit("}", 1)[-1]]
-            if el.get("property"):
-                props.append(el.get("property").rsplit(":", 1)[-1])
-            if any(pv in ("accessMode", "accessibilityFeature") for pv in props):
-                has_access_meta = True
-                break
+    # A property is spelled as an EPUB 3 `meta property`, an EPUB 2 `meta name`
+    # with `content`, or an element of its own name. One filled declaration
+    # makes it present; a blank one alone makes it empty.
+    values: dict[str, bool] = {}
+    for el in book.opf.iter() if book.opf is not None else ():
+        if not isinstance(el.tag, str):
+            continue
+        name = el.get("name")
+        value = el.get("content") if name else "".join(el.itertext())
+        name = name or el.get("property") or el.tag.rsplit("}", 1)[-1]
+        name = name.strip().rsplit(":", 1)[-1]
+        if name in _A11Y_PROPERTIES:
+            values[name] = values.get(name, False) or bool((value or "").strip())
+    metadata = {
+        "present": [name for name in _A11Y_PROPERTIES if values.get(name)],
+        "empty": [name for name in _A11Y_PROPERTIES if values.get(name) is False],
+        "missing": [name for name in _A11Y_PROPERTIES if name not in values],
+    }
     return {
         "imgs": imgs,
         "no_alt": no_alt,
         "docs_without_lang": no_lang_docs,
         "empty_hrefs": empty_hrefs,
         "root_absolute_hrefs": root_absolute,
-        "has_accessibility_metadata": has_access_meta,
+        "has_accessibility_metadata": bool(
+            {"accessMode", "accessibilityFeature"} & set(metadata["present"])
+        ),
+        "accessibility_metadata": metadata,
     }
 
 

@@ -322,8 +322,8 @@ usual two validator calls.
 
 `--evidence` adds the validator's first fatal or error finding to the `--json`
 record when a repair is rejected, so you can see what the candidate broke. The
-`evidence` field holds the code, the severity, and the file inside the book. It is null
-when the validator located nothing, and always null under epubveri. The flag needs
+`evidence` field holds the code, the severity, and the file inside the book, with either
+validator. It is null when the validator reported only counts. The flag needs
 validation, so it cannot be combined with `--no-validate`.
 
 Use `--diff` to preview added, deleted, renamed, and edited text entries.
@@ -546,7 +546,7 @@ is applied unless the gate accepts it.
 
 | epubcheck says | Start with |
 |---|---|
-| The package document cannot be found (`container.xml` missing or naming the wrong file) | `--fix-container` |
+| OPF-002: the package document cannot be found (`container.xml` missing or naming the wrong file) | `--fix-container` |
 | RSC-016: XML parse error in the OPF ("prefix is not bound") | `--fix-unbound-prefix` |
 | RSC-016: parse error in a content document | `--fix-double-colon-tags`, `--fix-comment-double-hyphen`, `--fix-unterminated-attr`, `--fix-stray-close`, `--fix-unclosed-inline`, `--wrap-bare-xhtml` |
 | RSC-005: invalid or duplicate id | `--fix-ids`, `--fix-id-colons`, `--fix-duplicate-ids` |
@@ -564,7 +564,7 @@ is applied unless the gate accepts it.
 | RSC-001: file not found (a `#` or `?` inside the file name) | `--encode-ref-delims` |
 | RSC-020 / PKG-010: invalid URL (spaces, brackets) | `--encode-url-spaces`, `--encode-ref-brackets` |
 | RSC-020 / RSC-012: broken fragment link | `--repoint-moved-fragments`, `--strip-broken-anchors` |
-| OPF-054: a space between a date and its time | `--fix-opf-dates` |
+| OPF-053 / OPF-054: a space between a date and its time | `--fix-opf-dates` |
 | OPF-001: unparsable EPUB version | `--fix-package-version` |
 | OPF-049: extra spine reference without a possible target | `--prune-orphaned-spine` |
 | RSC-011: linked XHTML missing from the spine | `--recover-auxiliary-spine` |
@@ -586,7 +586,8 @@ files the archive never carried) has lost its content; `bindery audit shell` nam
 and it needs a re-source. If those files are present but their references carry a raw
 `#` or `?`, the fix is `--encode-ref-delims`, not a re-source. An `aria-label` or
 `aria-labelledby` on a `nav` in EPUB 3 navigation is valid HTML that epubcheck 5.4.0
-rejects. Bindery keeps it because it names the list for screen readers. Each flag's rules and
+rejects. Bindery keeps it because it names the list for screen readers. The [code index](https://github.com/VirInvictus/bindery-cli/blob/main/docs/repairs.md#repairs-by-epubcheck-code)
+lists every repair for a code. Each flag's rules and
 refusals are in [docs/repairs.md](https://github.com/VirInvictus/bindery-cli/blob/main/docs/repairs.md).
 
 ## Exit codes

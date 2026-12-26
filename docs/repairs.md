@@ -893,7 +893,7 @@ under the no-worse bar.
 
 ### `--fix-opf-dates`
 
-join a dc:date's date and time with T instead of a space (OPF-054).
+join a dc:date's date and time with T instead of a space (OPF-053, OPF-054).
 
 Write `2003-03-04 00:00:00-08:00` as `2003-03-04T00:00:00-08:00` in a package
 `dc:date`. Only the separator changes. The date, time, and offset stay as
@@ -1122,3 +1122,44 @@ divider is never a stub however it is stamped.
 
 A book whose every spine doc is the stub is refused outright: that book is
 empty and needs a re-source, never a repair.
+
+## Repairs by EPUBCheck code
+
+Each code lists the repairs that can clear it. One code covers many defects, so
+read the message, then the entry above. A repair without a code fixes something
+the validator does not report.
+
+| Code | Repairs |
+|---|---|
+| CSS-007 | `--fix-media-types` |
+| CSS-008 | `--fix-cdata-terminator` |
+| HTM-004 | `--fix-doctype` |
+| OPF-001 | `--fix-package-version` |
+| OPF-002 | `--fix-container` |
+| OPF-014 | `--fix-item-properties` |
+| OPF-015 | `--prune-stale-scripted` |
+| OPF-029 | `--fix-media-types` |
+| OPF-030 | `--fix-unique-identifier`, `--rewire-package-uid` |
+| OPF-031 | `--prune-invalid-guide-refs` |
+| OPF-032 | `--prune-invalid-guide-refs` |
+| OPF-035 | `--fix-spine-mimes` |
+| OPF-049 | `--prune-orphaned-spine` |
+| OPF-053 | `--fix-opf-dates` |
+| OPF-054 | `--fix-opf-dates` |
+| OPF-060 | `--rename-case-collisions` |
+| OPF-063 | `--fix-page-map` |
+| OPF-074 | `--dedupe-opf-entries` |
+| OPF-099 | `--prune-package-self-refs` |
+| PKG-010 | `--encode-url-spaces` |
+| PKG-027 | `--normalize-zip-compression` |
+| RSC-001 | `--prune-dead-spine`, `--encode-ref-delims`, `--prune-missing-resources` |
+| RSC-005 | `--fix-ids`, `--add-img-alt`, `--strip-presentational-attrs`, `--fix-empty-body`, `--fix-missing-title`, `--fix-id-colons`, `--unwrap-block-in-inline`, `--strip-invalid-value`, `--unwrap-illegal-tags`, `--strip-epub3-attrs`, `--wrap-blockquote-inline`, `--relocate-table-filepos`, `--wrap-body-inline`, `--strip-empty-body-anchors`, `--fix-nested-anchors`, `--dedupe-landmarks`, `--fix-body-role`, `--convert-legacy-markup`, `--downgrade-epub3-tags`, `--wrap-bare-xhtml`, `--fix-page-map`, `--fix-svg-dup-ids`, `--fix-duplicate-ids`, `--fix-opf-scheme`, `--fix-container-version`, `--dedupe-guides`, `--fix-ncx-ref`, `--strip-empty-identifiers` |
+| RSC-007 | `--repoint-missing-paths`, `--prune-missing-css-imports`, `--strip-dead-font-faces`, `--prune-missing-resources`, `--prune-dangling-ncx-targets`, `--prune-invalid-guide-refs` |
+| RSC-008 | `--declare-missing-items` |
+| RSC-011 | `--recover-auxiliary-spine` |
+| RSC-012 | `--repoint-moved-fragments`, `--strip-broken-anchors` |
+| RSC-016 | `--reserialize`, `--strip-bad-attrs`, `--escape-unknown-entities`, `--fix-double-colon-tags`, `--fix-misnested-inline`, `--fix-stray-close`, `--fix-unterminated-attr`, `--fix-unclosed-inline`, `--wrap-bare-xhtml`, `--fix-comment-double-hyphen`, `--fix-unbound-prefix`, `--fix-svg-xlink` |
+| RSC-017 | `--dedupe-guides` |
+| RSC-020 | `--encode-ref-brackets`, `--strip-broken-anchors`, `--encode-url-spaces` |
+| RSC-028 | `--transcode-xml-utf8` |
+| RSC-032 | `--fix-media-types` |

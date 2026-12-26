@@ -24,12 +24,13 @@ import threading
 import time
 import zipfile
 from contextlib import suppress
+from dataclasses import replace
 from pathlib import Path
 from typing import TYPE_CHECKING, NamedTuple
 
 from ._checks import CheckResult as CheckResult
 from ._checks import counts_from_json as _counts_from_json
-from ._checks import first_error, first_finding
+from ._checks import first_epubveri_finding, first_error, first_finding
 from ._checks import no_worse as no_worse
 from ._oracle_launcher import JAVA_REPORT_FIELDS, classpath, find_epubcheck_jar
 from ._repair_options import DELIMITER_COUNTER, NO_WORSE_COUNTERS
@@ -199,11 +200,17 @@ def run_epubveri(
     binary: str,
     entry_count: int | None = None,
     report_failure: bool = False,
+    evidence: bool = False,
 ) -> CheckResult | None:
     report = run_epubveri_report(
         path, binary=binary, entry_count=entry_count, report_failure=report_failure
     )
-    return report[0] if report is not None else None
+    if report is None:
+        return None
+    counts, entry = report
+    if evidence:
+        return replace(counts, finding=first_epubveri_finding(entry.get("items")))
+    return counts
 
 
 def _english_locale_env() -> dict[str, str]:

@@ -37,8 +37,9 @@ from ._phase_reports import (
     _pre_post_summary,
 )
 from ._protection import ProtectedBook
+from ._repair_options import _REPAIR_FLAG_TABLE as _REPAIR_FLAG_TABLE
 from ._repair_options import (
-    _REPAIR_FLAG_TABLE,
+    _REPAIR_SPECS,
     _add_repair_flags,
     _flags_from_args,
     fired_repair_specs,
@@ -259,11 +260,10 @@ def process_book(
     if before is not None:
         try:
             options: dict[str, bool] = {}
-            if not epubveri_binary:
-                if diagnostic:
-                    options["diagnostic"] = True
-                if evidence:
-                    options["evidence"] = True
+            if diagnostic and not epubveri_binary:
+                options["diagnostic"] = True
+            if evidence:
+                options["evidence"] = True
             after = _measure(
                 repaired,
                 epubveri_binary,
@@ -662,11 +662,16 @@ class _HelpJsonAction(argparse.Action):
                 {
                     "group": title,
                     "flags": [
-                        {"dest": dest, "summary": summary, "reference": long}
-                        for dest, summary, long in rows
+                        {
+                            "dest": spec.dest,
+                            "summary": spec.summary,
+                            "reference": spec.reference,
+                            "codes": list(spec.codes),
+                        }
+                        for spec in rows
                     ],
                 }
-                for title, rows in _REPAIR_FLAG_TABLE.items()
+                for title, rows in _REPAIR_SPECS.items()
             ],
         }
         subparsers = next(
@@ -1574,8 +1579,7 @@ def run_repair(args) -> int:
                 )
             # Issue #226: the opt-in evidence names the oracle's first FATAL
             # or ERROR finding from the measurement the gate rejected
-            # against; null when no located finding is available or under
-            # epubveri (its evidence starts unavailable).
+            # against; null when the validator returned counts alone.
             if getattr(args, "evidence", False):
                 base_record["evidence"] = o.after.finding if o.after else None
             emit(base_record)
@@ -2640,8 +2644,8 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="with --json on a REJECTED repair, name the oracle's first fatal or "
         "error finding (code, severity, member, line) from the measurement the "
-        "gate rejected against; null when no located finding is available or "
-        "under epubveri. Requires validation",
+        "gate rejected against; null when the validator reported only counts. "
+        "Requires validation",
     )
     r.add_argument(
         "--diff",

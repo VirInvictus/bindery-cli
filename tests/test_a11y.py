@@ -85,6 +85,51 @@ class TestA11y(unittest.TestCase):
             r = analyze_a11y(_book(td, doc, opf))
         self.assertTrue(r["has_accessibility_metadata"])
 
+    def test_each_property_is_present_empty_or_missing(self):
+        """Issue #256: a blank declaration is not metadata, and the EPUB 2
+        spelling is."""
+        mode, feature, hazard, summary = (
+            "accessMode",
+            "accessibilityFeature",
+            "accessibilityHazard",
+            "accessibilitySummary",
+        )
+        for metas, present, empty in (
+            ("", [], []),
+            ('<meta property="schema:accessMode"/>', [], [mode]),
+            ('<meta property="schema:accessMode"> \n </meta>', [], [mode]),
+            ('<meta name="schema:accessMode" content=""/>', [], [mode]),
+            ('<meta name="schema:accessMode" content="textual"/>', [mode], []),
+            (
+                '<meta property="schema:accessMode"/>'
+                '<meta property="schema:accessMode">visual</meta>',
+                [mode],
+                [],
+            ),
+            (
+                '<meta property="schema:accessibilityHazard">none</meta>'
+                '<meta property="schema:accessibilitySummary">Fine</meta>',
+                [hazard, summary],
+                [],
+            ),
+            ('<meta name="cover" content="accessMode"/>', [], []),
+        ):
+            with self.subTest(metas=metas), tempfile.TemporaryDirectory() as td:
+                r = analyze_a11y(_book(td, '<html lang="en"/>', _opf(metas)))
+                states = r["accessibility_metadata"]
+                self.assertEqual((states["present"], states["empty"]), (present, empty))
+                self.assertEqual(
+                    set(states["missing"]),
+                    {mode, feature, hazard, summary} - {*present, *empty},
+                )
+                self.assertEqual(r["has_accessibility_metadata"], mode in present)
+
+    def test_a_protocol_relative_link_is_not_root_absolute(self):
+        doc = '<html lang="en"><body><a href="//example.com/a">x</a></body></html>'
+        with tempfile.TemporaryDirectory() as td:
+            r = analyze_a11y(_book(td, doc))
+        self.assertEqual(r["root_absolute_hrefs"], 0)
+
     def test_link_hygiene_shapes(self):
         doc = (
             '<html lang="en"><body>'
@@ -109,11 +154,18 @@ class TestA11y(unittest.TestCase):
                 "empty_hrefs": 1,
                 "root_absolute_hrefs": 0,
                 "has_accessibility_metadata": False,
+                "accessibility_metadata": {
+                    "present": ["accessMode"],
+                    "empty": ["accessibilityHazard"],
+                    "missing": ["accessibilitySummary"],
+                },
             }
         )
         self.assertFalse(problem)
         self.assertEqual(status, "ADVISORY")
-        self.assertEqual(len(lines), 4)
+        self.assertEqual(len(lines), 5)
+        self.assertIn("missing accessibility metadata: accessibilitySummary", lines)
+        self.assertIn("empty accessibility metadata: accessibilityHazard", lines)
 
 
 if __name__ == "__main__":
