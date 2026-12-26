@@ -228,6 +228,7 @@ _REPAIR_SPECS: dict[str, list[RepairSpec]] = {
             "Scrub the EPUB 3-only attributes epubcheck rejects on an EPUB 2 package: "
             "`page-progression-direction`, `epub:type`, `aria-label`, `role`, "
             "`aria-hidden`, `aria-labelledby`, and `aria-describedby`. "
+            "An `epub:prefix` goes too once nothing uses the vocabularies it declares. "
             "Keep `type`, other ARIA attributes, and `hidden`."
             "\n\n"
             "The edit is anchored to real start tags, so prose that merely mentions "
@@ -235,7 +236,7 @@ _REPAIR_SPECS: dict[str, list[RepairSpec]] = {
             "version declared in the OPF: on an EPUB 3 book, or when no version can "
             "be read, it does nothing, because its target defects only exist below "
             "EPUB 3.",
-            counters=("epub3_attrs_stripped",),
+            counters=("epub3_attrs_stripped", "epub_prefixes_stripped"),
         ),
         RepairSpec(
             "wrap_blockquote_inline",
@@ -294,6 +295,30 @@ _REPAIR_SPECS: dict[str, list[RepairSpec]] = {
             "script or a stylesheet that would render the change.",
             flag_field="nested_anchors",
             counters=("nested_anchors_rewritten",),
+        ),
+        RepairSpec(
+            "convert_legacy_markup",
+            "replace HTML 4 markup an EPUB 2 book cannot carry with the same look in CSS",
+            "Replace HTML 4 markup that EPUB 2 XHTML rejects with its equivalent. "
+            "`strike`, `s`, and `u` become a `span` with the matching text decoration. "
+            "`hidden` becomes `display: none`, and `<br clear>` becomes the CSS "
+            "`clear`. An anchor's `name` becomes its `id`. A `type` is removed from "
+            "elements that have no such attribute, and `start` from an ordered list "
+            "that starts at 1."
+            "\n\n"
+            "A list that starts at any other number keeps its `start` and its "
+            "validator error, because older readers would renumber it. Each "
+            "conversion is skipped where a stylesheet could show the difference. "
+            "Requires well-formed XHTML without a script.",
+            flag_field="legacy_markup",
+            counters=(
+                "legacy_elements_styled",
+                "unqualified_types_removed",
+                "hidden_attrs_styled",
+                "br_clears_styled",
+                "default_list_starts_removed",
+                "anchor_names_replaced",
+            ),
         ),
         RepairSpec(
             "downgrade_epub3_tags",
@@ -902,6 +927,16 @@ _REPAIR_SPECS: dict[str, list[RepairSpec]] = {
             "accepted under the no-worse bar.",
             counters=("empty_identifiers_stripped",),
             acceptance="no_worse",
+        ),
+        RepairSpec(
+            "fix_opf_dates",
+            "join a dc:date's date and time with T instead of a space (OPF-054)",
+            "Write `2003-03-04 00:00:00-08:00` as `2003-03-04T00:00:00-08:00` in a "
+            "package `dc:date`. Only the separator changes. The date, time, and offset "
+            "stay as written, and a value without an offset is left alone because the "
+            "right one is not known.",
+            flag_field="opf_dates",
+            counters=("opf_dates_joined",),
         ),
         RepairSpec(
             "fix_spine_mimes",

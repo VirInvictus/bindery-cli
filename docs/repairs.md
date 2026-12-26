@@ -251,7 +251,8 @@ scrub EPUB3-only attributes an EPUB2 package rejects (fixed set).
 
 Scrub the EPUB 3-only attributes epubcheck rejects on an EPUB 2 package:
 `page-progression-direction`, `epub:type`, `aria-label`, `role`, `aria-hidden`,
-`aria-labelledby`, and `aria-describedby`. Keep `type`, other ARIA attributes,
+`aria-labelledby`, and `aria-describedby`. An `epub:prefix` goes too once
+nothing uses the vocabularies it declares. Keep `type`, other ARIA attributes,
 and `hidden`.
 
 The edit is anchored to real start tags, so prose that merely mentions
@@ -312,6 +313,21 @@ a link. The link and every reference to the id keep working.
 Two real links are never merged. An anchor with a duplicate id, any other
 attribute, or content of its own is left alone, as is a document with a script
 or a stylesheet that would render the change.
+
+### `--convert-legacy-markup`
+
+replace HTML 4 markup an EPUB 2 book cannot carry with the same look in CSS.
+
+Replace HTML 4 markup that EPUB 2 XHTML rejects with its equivalent. `strike`,
+`s`, and `u` become a `span` with the matching text decoration. `hidden`
+becomes `display: none`, and `<br clear>` becomes the CSS `clear`. An anchor's
+`name` becomes its `id`. A `type` is removed from elements that have no such
+attribute, and `start` from an ordered list that starts at 1.
+
+A list that starts at any other number keeps its `start` and its validator
+error, because older readers would renumber it. Each conversion is skipped
+where a stylesheet could show the difference. Requires well-formed XHTML
+without a script.
 
 ### `--downgrade-epub3-tags`
 
@@ -854,6 +870,15 @@ this removes only the empty shells.
 
 The removal is invisible to epubcheck, so repairs it fires alone are accepted
 under the no-worse bar.
+
+### `--fix-opf-dates`
+
+join a dc:date's date and time with T instead of a space (OPF-054).
+
+Write `2003-03-04 00:00:00-08:00` as `2003-03-04T00:00:00-08:00` in a package
+`dc:date`. Only the separator changes. The date, time, and offset stay as
+written, and a value without an offset is left alone because the right one is
+not known.
 
 ### `--fix-spine-mimes`
 

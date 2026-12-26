@@ -34,7 +34,7 @@ from xml.sax.saxutils import unescape as _xml_unescape
 
 from ._archive import TEXT_CACHE_BYTES, EpubArchive, read_archive_text
 from ._archive import norm_path as _norm_path
-from ._epub2_markup import repair_markup, style_hazards
+from ._epub2_markup import convert_legacy_markup, repair_markup, style_hazards
 from ._protection import require_repairable
 from .pagination import (
     collect_internal_numbering,
@@ -405,6 +405,8 @@ class RepairFlags:
     wrap_body_inline: bool = False
     strip_empty_anchors: bool = False
     nested_anchors: bool = False
+    legacy_markup: bool = False
+    opf_dates: bool = False
     downgrade_epub3: bool = False
     prune_missing: bool = False
     declare_missing: bool = False
@@ -1876,6 +1878,67 @@ def strip_epub3_attributes(text: str) -> tuple[str, int]:
     protected-span content are left exactly as written.
     """
     return strip_attrs_in_start_tags(text, _EPUB3_ATTR_RE)
+
+
+_EPUB_PREFIX_DECL_RE = re.compile(r"([\w.-]+):\s+\S+")
+
+
+def strip_orphan_prefixes(
+    text: str, hazards: frozenset[str] = frozenset()
+) -> tuple[str, int]:
+    """Drop an ``epub:prefix`` whose vocabularies nothing uses any more.
+
+    The semantic scrub removes the ``epub:type`` values that a declaration
+    served, and EPUB 2 rejects the declaration itself (RSC-005, issue #271).
+    It stays when any other attribute still holds a name from one of its
+    vocabularies, when a stylesheet tests it, and in a document with a script.
+    """
+    view = _mask_protected(text)
+    if "epub:prefix" not in view or "attr:prefix" in hazards:
+        return text, 0
+    if re.search(r"<script[\s/>]", view, re.IGNORECASE):
+        return text, 0
+    if "attr:prefix" in style_hazards(*_STYLE_BLOCK_RE.findall(text)):
+        return text, 0
+    declared: set[str] = set()
+    values: list[str] = []
+    cuts: list[tuple[int, int]] = []
+    for tag in _START_TAG_RE.finditer(view):
+        for name, quote, value, start, end, *_ in walk_attrs(tag[0], 1):
+            if name != "epub:prefix":
+                values.append(value)
+            elif not quote:
+                return text, 0
+            else:
+                declared.update(_EPUB_PREFIX_DECL_RE.findall(value))
+                cuts.append((tag.start() + start, tag.start() + end))
+    used = {word.partition(":")[0] for value in values for word in value.split()}
+    if declared & used:
+        return text, 0
+    for start, end in reversed(cuts):
+        text = text[:start].rstrip() + text[end:]
+    return text, len(cuts)
+
+
+# --fix-opf-dates (issue #287): a W3CDTF date and time joined by spaces where the
+# format has a `T`. The time needs its offset: without one the value is not a
+# valid instant in any spelling, and choosing an offset would be a guess.
+_OPF_DATE_RE = re.compile(
+    r"(<(dc:date)(?=[\s>])(?:\"[^\"]*\"|'[^']*'|[^>\"'])*+(?<!/)>\s*"
+    r"\d{4}-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12]\d|3[01])) +"
+    r"((?:[01]\d|2[0-3]):[0-5]\d(?::[0-5]\d(?:\.\d+)?)?"
+    r"(?:Z|[+-](?:[01]\d|2[0-3]):[0-5]\d)\s*</\2\s*>)"
+)
+
+
+def fix_opf_dates(opf_text: str) -> tuple[str, int]:
+    """Join a ``dc:date``'s date and time with ``T`` (OPF-053/OPF-054).
+
+    Only the separator changes; the date, the time and the offset stay as
+    written."""
+    return outside_protected_map(
+        opf_text, lambda part: _OPF_DATE_RE.subn(r"\1T\3", part)
+    )
 
 
 def package_version(opf_text: str | None) -> int | None:
@@ -4645,6 +4708,9 @@ def _content_fix_pipeline(
         text, n = strip_epub3_attributes(text)
         if n:
             counts["epub3_attrs_stripped"] = n
+        text, n = strip_orphan_prefixes(text, ctx.style_hazards)
+        if n:
+            counts["epub_prefixes_stripped"] = n
     if flags.presentational_attrs:
         text, n = strip_presentational_attrs(text)
         if n:
@@ -4712,6 +4778,15 @@ def _content_fix_pipeline(
         )
         if acounts:
             counts.update(acounts)
+    if flags.legacy_markup and epub2:
+        # After the name-anchor conversion, so an anchor already carries the id
+        # its name becomes.
+        source = text
+        text, legacy_counts = convert_legacy_markup(
+            text,
+            lambda: ctx.style_hazards | style_hazards(*_STYLE_BLOCK_RE.findall(source)),
+        )
+        counts.update(legacy_counts)
     if flags.block_in_inline:
         text, n = unwrap_block_in_inline(text)
         if n:
@@ -5614,6 +5689,11 @@ def _rewrite_opf(
         if n:
             report.add({"empty_identifiers_stripped": n})
             opf_changed = True
+    if census.flags.opf_dates:
+        text, n = fix_opf_dates(text)
+        if n:
+            report.add({"opf_dates_joined": n})
+            opf_changed = True
     if census.flags.fix_spine_mimes:
         text, n = fix_spine_mimes(text)
         if n:
@@ -6080,6 +6160,8 @@ def repair_epub(
         or flags.wrap_body_inline
         or flags.strip_empty_anchors
         or flags.nested_anchors
+        or flags.legacy_markup
+        or flags.strip_epub3_attrs
         or flags.fix_media_types
         or flags.url_spaces
     )
@@ -6131,7 +6213,11 @@ def repair_epub(
         downgrade_css_tags: frozenset[str] = frozenset()
         book_hazards: frozenset[str] = frozenset()
         reads_hazards = (
-            flags.wrap_body_inline or flags.strip_empty_anchors or flags.nested_anchors
+            flags.wrap_body_inline
+            or flags.strip_empty_anchors
+            or flags.nested_anchors
+            or flags.legacy_markup
+            or flags.strip_epub3_attrs
         )
         if flags.illegal_tags or flags.downgrade_epub3 or reads_hazards:
             css_texts = [

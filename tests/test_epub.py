@@ -1148,6 +1148,183 @@ class TestBodyRunsAndAnchors(unittest.TestCase):
                 self.assertEqual([fixes.get(c, 0) for c in counters], expected)
 
 
+class TestLegacyMarkup(unittest.TestCase):
+    """Issues #280, #285 and #287: HTML 4 markup in EPUB 2 documents."""
+
+    def _run(self, body, css=""):
+        from bindery._epub2_markup import convert_legacy_markup, style_hazards
+
+        text = f'<html xmlns="http://www.w3.org/1999/xhtml"><body>{body}</body></html>'
+        out, counts = convert_legacy_markup(text, lambda: style_hazards(css))
+        self.assertEqual(
+            convert_legacy_markup(out, lambda: style_hazards(css)), (out, {})
+        )
+        return out[len(text) - len(body) - 14 : -14], sum(counts.values())
+
+    def test_each_form_keeps_its_meaning(self):
+        through, under = (
+            f"text-decoration: {v}" for v in ("line-through", "underline")
+        )
+        for body, expected, count in (
+            (
+                "<p>a <strike>b</strike> <s id='k'>c</s><u/></p>",
+                f'<p>a <span style="{through}">b</span> '
+                f"<span style=\"{through}\" id='k'>c</span>"
+                f'<span style="{under}"/></p>',
+                3,
+            ),
+            (
+                "<p><u style='color:red' class=\"x\">b</u></p>",
+                f"<p><span style='{under}; color:red' class=\"x\">b</span></p>",
+                1,
+            ),
+            ('<div type="titlepage"><p>a</p></div>', "<div><p>a</p></div>", 1),
+            (
+                '<div hidden="hidden" class="c">a</div>',
+                '<div style="display: none" class="c">a</div>',
+                1,
+            ),
+            (
+                '<p>a<br clear="all"/>b<br class="q" clear=\'left\' /></p>',
+                '<p>a<br style="clear: both"/>b<br style="clear: left" class="q" /></p>',
+                2,
+            ),
+            ('<p>a<br clear="none"/></p>', "<p>a<br/></p>", 1),
+            ('<ol start="1"><li>a</li></ol>', "<ol><li>a</li></ol>", 1),
+            ('<p><a name="t">a</a></p>', '<p><a id="t">a</a></p>', 1),
+            ('<p><a id="t" name="t"/>a</p>', '<p><a id="t"/>a</p>', 1),
+        ):
+            with self.subTest(body=body):
+                self.assertEqual(self._run(body), (expected, count))
+
+    def test_forms_without_a_faithful_equivalent_stay(self):
+        for body in (
+            '<ol start="3"><li>a</li></ol>',
+            '<ol type="a"><li>a</li></ol>',
+            '<p><a href="x" type="text/plain">a</a></p>',
+            '<div hidden="until-found">a</div>',
+            '<div hidden="hidden" style="display: block">a</div>',
+            '<p><br clear="sideways"/></p>',
+            '<p id="t"><a name="t">a</a></p>',
+            '<p><a name="t">a</a><a name="t">b</a></p>',
+            '<p><a id="u" name="t">a</a></p>',
+            '<p><a name="1 2">a</a></p>',
+            "<p><!-- <strike>a</strike> --><![CDATA[<u>b</u>]]></p>",
+            "<div><strike>a</strike><script>x</script></div>",
+        ):
+            with self.subTest(body=body):
+                self.assertEqual(self._run(body), (body, 0))
+
+    def test_a_stylesheet_that_could_tell_the_difference_refuses(self):
+        strike = '<p><strike class="c">a</strike></p>'
+        hidden = '<div hidden="" class="c">a</div>'
+        clear = '<p><br clear="all" id="b"/></p>'
+        for css, body in (
+            ("strike { color: red }", strike),
+            ("p strike.x { color: red }", strike),
+            (".c { text-decoration: none }", strike),
+            ("span { color: red }", strike),
+            (".C { display: block }", hidden),
+            ("div { display: block }", hidden),
+            ("* { display: block }", hidden),
+            ("[hidden] { display: block !important }", hidden),
+            ("#b { clear: none }", clear),
+            ("br[clear=all] { height: 1em }", clear),
+            ('[epub|type~="x"] { color: red }', '<div type="x">a</div>'),
+            ("a[name] { color: red }", '<p><a name="t">a</a></p>'),
+        ):
+            with self.subTest(css=css):
+                self.assertEqual(self._run(body, css), (body, 0))
+        unrelated = (
+            ".other { text-decoration: none; display: block; clear: none } "
+            "p + p { margin: 0 } .c { color: red }"
+        )
+        for body in (strike, hidden, clear):
+            with self.subTest(body=body):
+                self.assertEqual(self._run(body, unrelated)[1], 1)
+
+    def test_only_an_epub2_package_is_converted(self):
+        from tests.helpers import build_epub
+
+        page = (
+            '<html xmlns="http://www.w3.org/1999/xhtml"><head><title>t</title></head>'
+            "<body><p><s>a</s></p></body></html>"
+        )
+        for version, expected in (("2.0", 1), ("3.0", 0)):
+            opf = (
+                f'<package xmlns="http://www.idpf.org/2007/opf" version="{version}">'
+                '<manifest><item id="c" href="c.xhtml" '
+                'media-type="application/xhtml+xml"/></manifest></package>'
+            )
+            with self.subTest(version=version), tempfile.TemporaryDirectory() as td:
+                src, dst = Path(td) / "a.epub", Path(td) / "b.epub"
+                build_epub(src, opf, {"c.xhtml": page})
+                fixes = repair_epub(src, dst, RepairFlags(legacy_markup=True)).fixes
+                self.assertEqual(fixes.get("legacy_elements_styled", 0), expected)
+
+
+class TestOrphanPrefixes(unittest.TestCase):
+    """Issue #271: an epub:prefix left behind by the semantic scrub."""
+
+    DECL = ' epub:prefix="z3998: http://example.org/z#"'
+
+    def test_removed_only_once_nothing_uses_it(self):
+        def page(attrs="", head=""):
+            return f"<html{self.DECL}><head>{head}</head><body><p{attrs}>epub:prefix</p></body></html>"
+
+        out, n = epub.strip_orphan_prefixes(page())
+        self.assertEqual((out, n), (page().replace(self.DECL, ""), 1))
+        self.assertEqual(epub.strip_orphan_prefixes(out), (out, 0))
+        for kept in (
+            page(' property="other z3998:note"'),
+            page(head="<script/>"),
+            page(head="<style>[epub|prefix] { color: red }</style>"),
+            f"<html><!-- <p{self.DECL}/> --></html>",
+        ):
+            with self.subTest(kept=kept):
+                self.assertEqual(epub.strip_orphan_prefixes(kept), (kept, 0))
+        self.assertEqual(
+            epub.strip_orphan_prefixes(page(), frozenset({"attr:prefix"}))[1], 0
+        )
+
+
+class TestOpfDates(unittest.TestCase):
+    """Issue #287: the separator between a dc:date's date and time."""
+
+    def _fix(self, value, tag="dc:date"):
+        out, n = epub.fix_opf_dates(f"<m><{tag} a='b'>{value}</{tag}></m>")
+        return out.split("'>")[1].split("</")[0], n
+
+    def test_only_the_separator_changes(self):
+        for value, expected in (
+            ("2003-03-04 00:00:00-08:00", "2003-03-04T00:00:00-08:00"),
+            (" 2003-03-04  23:59Z ", " 2003-03-04T23:59Z "),
+            ("2003-03-04 10:00:00.25+05:30", "2003-03-04T10:00:00.25+05:30"),
+        ):
+            with self.subTest(value=value):
+                self.assertEqual(self._fix(value), (expected, 1))
+                self.assertEqual(self._fix(expected), (expected, 0))
+
+    def test_uncertain_or_valid_values_stay(self):
+        for value in (
+            "2003-03-04",
+            "2003-03-04T00:00:00Z",
+            "2003-03-04 00:00:00",
+            "2003-03-04 00:00:00 -08:00",
+            "2003-03-04 00:00:00-0800",
+            "2003-13-04 00:00:00Z",
+            "2003-03-04 24:00:00Z",
+            "03-04-2003 00:00:00Z",
+            "March 4 00:00Z",
+        ):
+            with self.subTest(value=value):
+                self.assertEqual(self._fix(value), (value, 0))
+        self.assertEqual(self._fix("2003-03-04 00:00Z", "dc:title")[1], 0)
+        self.assertEqual(
+            epub.fix_opf_dates("<!-- <dc:date>2003-03-04 00:00Z</dc:date> -->")[1], 0
+        )
+
+
 class TestDowngradeEpub3Tags(unittest.TestCase):
     """The element half of the RSC-005 verdict: EPUB3 semantic elements
     downgrade to their EPUB2 equivalents, classes kept, CSS-protected names

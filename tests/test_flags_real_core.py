@@ -658,6 +658,23 @@ def _fixtures() -> dict:
             },
             "nested_anchors_rewritten",
         ),
+        "--convert-legacy-markup": (
+            {
+                "OEBPS/content.opf": _opf([c1], [r1]),
+                "OEBPS/c1.xhtml": _doc("<p>a <strike>b</strike></p>"),
+            },
+            "legacy_elements_styled",
+        ),
+        "--fix-opf-dates": (
+            {
+                "OEBPS/content.opf": _opf([c1], [r1]).replace(
+                    "</metadata>",
+                    "<dc:date>2003-03-04 00:00:00-08:00</dc:date></metadata>",
+                ),
+                "OEBPS/c1.xhtml": plain,
+            },
+            "opf_dates_joined",
+        ),
         "--fix-unclosed-inline": (
             {
                 "OEBPS/content.opf": _opf([c1], [r1]),
@@ -1202,6 +1219,8 @@ class FlagEndToEndTests(unittest.TestCase):
             ("--wrap-body-inline", "body_inline_runs_wrapped"),
             ("--strip-empty-body-anchors", "empty_body_anchors_removed"),
             ("--fix-nested-anchors", "nested_anchors_rewritten"),
+            ("--convert-legacy-markup", "legacy_elements_styled"),
+            ("--fix-opf-dates", "opf_dates_joined"),
         ):
             with self.subTest(flag=flag):
                 self.assertEqual(self._fixes_for(flag)[counter], 1)

@@ -41,6 +41,8 @@ DEST_TO_FIELD = {
     "wrap_body_inline": "wrap_body_inline",
     "strip_empty_body_anchors": "strip_empty_anchors",
     "fix_nested_anchors": "nested_anchors",
+    "convert_legacy_markup": "legacy_markup",
+    "fix_opf_dates": "opf_dates",
     "prune_missing_resources": "prune_missing",
     "declare_missing_items": "declare_missing",
     "strip_broken_anchors": "strip_anchors",
