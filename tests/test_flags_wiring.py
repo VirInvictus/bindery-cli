@@ -43,6 +43,8 @@ DEST_TO_FIELD = {
     "fix_nested_anchors": "nested_anchors",
     "convert_legacy_markup": "legacy_markup",
     "fix_opf_dates": "opf_dates",
+    "dedupe_landmarks": "landmark_dupes",
+    "fix_body_role": "body_role",
     "prune_missing_resources": "prune_missing",
     "declare_missing_items": "declare_missing",
     "strip_broken_anchors": "strip_anchors",

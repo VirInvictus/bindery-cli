@@ -675,6 +675,27 @@ def _fixtures() -> dict:
             },
             "opf_dates_joined",
         ),
+        "--dedupe-landmarks": (
+            {
+                "OEBPS/content.opf": _opf([c1], [r1], version="3.0"),
+                "OEBPS/c1.xhtml": _doc(
+                    '<nav xmlns:epub="http://www.idpf.org/2007/ops" '
+                    'epub:type="landmarks"><ol>'
+                    + '<li><a epub:type="cover" href="c1.xhtml">C</a></li>' * 2
+                    + "</ol></nav>"
+                ),
+            },
+            "duplicate_landmarks_removed",
+        ),
+        "--fix-body-role": (
+            {
+                "OEBPS/content.opf": _opf([c1], [r1], version="3.0"),
+                "OEBPS/c1.xhtml": _doc("<p>a</p>").replace(
+                    "<body>", '<body role="doc-chapter">'
+                ),
+            },
+            "body_roles_moved",
+        ),
         "--fix-unclosed-inline": (
             {
                 "OEBPS/content.opf": _opf([c1], [r1]),
@@ -1221,6 +1242,8 @@ class FlagEndToEndTests(unittest.TestCase):
             ("--fix-nested-anchors", "nested_anchors_rewritten"),
             ("--convert-legacy-markup", "legacy_elements_styled"),
             ("--fix-opf-dates", "opf_dates_joined"),
+            ("--dedupe-landmarks", "duplicate_landmarks_removed"),
+            ("--fix-body-role", "body_roles_moved"),
         ):
             with self.subTest(flag=flag):
                 self.assertEqual(self._fixes_for(flag)[counter], 1)

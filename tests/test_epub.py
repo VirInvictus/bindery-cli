@@ -1263,6 +1263,117 @@ class TestLegacyMarkup(unittest.TestCase):
                 self.assertEqual(fixes.get("legacy_elements_styled", 0), expected)
 
 
+class TestLandmarkDuplicates(unittest.TestCase):
+    """Issue #281: a repeated entry in the EPUB 3 landmarks list."""
+
+    def _run(self, items, kind="landmarks", head=""):
+        from bindery._epub2_markup import dedupe_landmarks
+
+        text = (
+            '<html xmlns="http://www.w3.org/1999/xhtml" '
+            f'xmlns:epub="http://www.idpf.org/2007/ops">{head}<body>'
+            f'<nav epub:type="{kind}"><ol>{items}</ol></nav></body></html>'
+        )
+
+        def resolve(href):
+            return href.strip().removeprefix("./") or None
+
+        out, n = dedupe_landmarks(text, resolve)
+        self.assertEqual(dedupe_landmarks(out, resolve), (out, 0))
+        return out.split("<ol>", 1)[1].rsplit("</ol>", 1)[0], n
+
+    ITEM = '<li><a epub:type="cover" href="c.xhtml">Front  cover</a></li>'
+
+    def test_only_later_repeats_go(self):
+        same = (
+            self.ITEM,
+            '<li><a href="./c.xhtml" epub:type=" cover ">Front\ncover</a></li>',
+        )
+        for repeat in same:
+            with self.subTest(repeat=repeat):
+                items = self.ITEM + "\n  " + repeat + "\n"
+                self.assertEqual(self._run(items), (self.ITEM + "\n", 1))
+        self.assertEqual(self._run(self.ITEM * 3), (self.ITEM, 2))
+
+    def test_any_difference_keeps_both(self):
+        for other in (
+            self.ITEM.replace("c.xhtml", "d.xhtml"),
+            self.ITEM.replace("c.xhtml", "c.xhtml#a"),
+            self.ITEM.replace('"cover"', '"titlepage"'),
+            self.ITEM.replace("Front", "Back"),
+            self.ITEM.replace("<a ", '<a id="k" '),
+            self.ITEM.replace("<li>", '<li class="x">'),
+            self.ITEM.replace("</li>", f"<ol>{self.ITEM}</ol></li>"),
+            self.ITEM.replace(' epub:type="cover"', ""),
+        ):
+            with self.subTest(other=other):
+                self.assertEqual(self._run(self.ITEM + other), (self.ITEM + other, 0))
+
+    def test_other_navigation_and_scripts_stay(self):
+        twice = self.ITEM * 2
+        self.assertEqual(self._run(twice, kind="toc"), (twice, 0))
+        self.assertEqual(self._run(twice, head="<head><script/></head>"), (twice, 0))
+        self.assertEqual(self._run(f"<!-- {twice} -->")[1], 0)
+
+
+class TestBodyRole(unittest.TestCase):
+    """Issue #282: a section role on an EPUB 3 body."""
+
+    NS = ' xmlns:epub="http://www.idpf.org/2007/ops"'
+
+    def _run(self, attrs, root=NS, inner='<p role="doc-tip">a</p>', css=""):
+        from bindery._epub2_markup import fix_body_role, style_hazards
+
+        text = (
+            f'<html xmlns="http://www.w3.org/1999/xhtml"{root}>'
+            f"<body{attrs}>{inner}</body></html>"
+        )
+        out, n = fix_body_role(text, lambda: style_hazards(css))
+        self.assertEqual(fix_body_role(out, lambda: style_hazards(css)), (out, 0))
+        self.assertTrue(out.endswith(f">{inner}</body></html>"))
+        return out.split("<body", 1)[1][: -len(f">{inner}</body></html>")], n
+
+    def test_the_meaning_moves_to_epub_type(self):
+        for before, after in (
+            (
+                ' epub:type="dedication" role="doc-dedication"',
+                ' epub:type="dedication"',
+            ),
+            (" role='doc-chapter' id='b'", " epub:type=\"chapter\" id='b'"),
+            (
+                ' role="doc-chapter" epub:type="bodymatter"',
+                ' epub:type="bodymatter chapter"',
+            ),
+            (' role="doc-part doc-part"', ' epub:type="part"'),
+        ):
+            with self.subTest(before=before):
+                self.assertEqual(self._run(before), (after, 1))
+        self.assertEqual(
+            self._run(' role="doc-toc"', root=""), (f'{self.NS} epub:type="toc"', 1)
+        )
+        other = ' xmlns:o="http://www.idpf.org/2007/ops"'
+        self.assertEqual(
+            self._run(' o:type="toc" role="doc-index"', root=other),
+            (' o:type="toc index"', 1),
+        )
+
+    def test_valid_unknown_or_observable_roles_stay(self):
+        for attrs, kw in (
+            (' role="document"', {}),
+            (' role=""', {}),
+            (' role="main"', {}),
+            (' role="doc-chapter main"', {}),
+            (' role="doc-pagebreak"', {}),
+            (' class="role"', {}),
+            (' role="doc-toc"', {"inner": "<p>a</p><script/>"}),
+            (' role="doc-toc"', {"css": "[role=doc-toc] { color: red }"}),
+            (' role="doc-toc"', {"css": "[epub|type~=toc] { color: red }"}),
+            (' role="doc-toc"', {"root": ' xmlns:epub="urn:x"'}),
+        ):
+            with self.subTest(attrs=attrs, kw=kw):
+                self.assertEqual(self._run(attrs, **kw), (attrs, 0))
+
+
 class TestOrphanPrefixes(unittest.TestCase):
     """Issue #271: an epub:prefix left behind by the semantic scrub."""
 
@@ -4927,6 +5038,56 @@ class TestPruneInvalidGuideRefs(unittest.TestCase):
         out, n = prune_invalid_guide_refs(opf, "OEBPS")
         self.assertEqual(n, 3)
         self.assertIn("https://example.com/x.jpg", out)
+
+
+class TestPruneMissingGuideRefs(unittest.TestCase):
+    """Issue #269: a guide reference to a file the book does not have."""
+
+    DEAD = '<reference type="title-page" title="T" href="Text/ghost.xhtml#a"/>'
+    LIVE = '<reference type="text" title="C" href="c1.xhtml"/>'
+
+    def _run(self, refs, present=(), prefix=""):
+        opf = (
+            f"<package><manifest><item id='c' href='c1.xhtml' "
+            f"media-type='application/xhtml+xml'/></manifest><{prefix}guide>"
+            f"{refs}</{prefix}guide></package>"
+        )
+        names = frozenset({"OEBPS/c1.xhtml", *present})
+        out, n = epub.prune_missing_guide_refs(opf, "OEBPS", names)
+        self.assertEqual(epub.prune_missing_guide_refs(out, "OEBPS", names), (out, 0))
+        return out.split("</manifest>")[1].removesuffix("</package>"), n
+
+    def test_dead_reference_goes_and_an_empty_guide_with_it(self):
+        paired = self.DEAD.replace("/>", "></reference>")
+        for dead in (self.DEAD, paired, f"\n  {self.DEAD}\n"):
+            with self.subTest(dead=dead):
+                self.assertEqual(self._run(dead), ("", 1))
+                self.assertEqual(
+                    self._run(dead.rstrip() + self.LIVE),
+                    (f"<guide>{self.LIVE}</guide>", 1),
+                )
+        opf = self.DEAD.replace("<reference", "<o:reference")
+        self.assertEqual(self._run(opf, prefix="o:"), ("", 1))
+        self.assertEqual(self._run(f"<!-- n -->{self.DEAD}"), ("<!-- n -->", 1))
+
+    def test_every_other_reference_stays(self):
+        for refs, present in (
+            (self.LIVE, ()),
+            (self.DEAD, ("OEBPS/Text/ghost.xhtml",)),
+            (self.DEAD, ("OEBPS/other/Ghost.xhtml",)),
+            ('<reference type="x" title="W" href="https://example.com/a"/>', ()),
+            ('<reference type="x" title="W"/>', ()),
+            (f"<!-- {self.DEAD} -->", ()),
+        ):
+            with self.subTest(refs=refs, present=present):
+                self.assertEqual(
+                    self._run(refs, present), (f"<guide>{refs}</guide>", 0)
+                )
+
+    def test_every_guide_prune_removes_the_empty_guide(self):
+        opf = f"<package><guide>{self.DEAD}</guide></package>"
+        out, n = epub.prune_guide_refs_to(opf, "", {"Text/ghost.xhtml"})
+        self.assertEqual((out, n), ("<package></package>", 1))
 
 
 class TestFixItemProperties(unittest.TestCase):
