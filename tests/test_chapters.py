@@ -94,6 +94,75 @@ class TestChapterGrammar(unittest.TestCase):
         self.assertFalse(_chapter_grammar(""))
 
 
+class TestChaptersFixes(unittest.TestCase):
+    """Regression pins for the review findings: the canonical grammar,
+    the nav+NCX spanned-section dedupe, and the ambiguous id-less rule."""
+
+    def test_canonical_number_grammar_only(self):
+        # pagination's grammar owns the numerals: roman under 100 in,
+        # roman-shaped prose words and year-range numbers out
+        self.assertTrue(_chapter_grammar("XII"))
+        self.assertTrue(_chapter_grammar("12. Title"))
+        self.assertFalse(_chapter_grammar("Mix"))
+        self.assertFalse(_chapter_grammar("div"))
+        self.assertFalse(_chapter_grammar("1850"))
+        self.assertFalse(_chapter_grammar("12345"))
+
+    def test_spanned_sections_dedupe_across_both_tocs(self):
+        nav = _nav(
+            '<li><a href="c1.xhtml">Part One</a><ol>'
+            '<li><a href="c1.xhtml">Chapter 1</a></li>'
+            '<li><a href="c2.xhtml">Chapter 2</a></li></ol></li>'
+        )
+        ncx = _ncx(
+            _ncx_point(
+                "n1",
+                "Part One",
+                "c1.xhtml",
+                _ncx_point("n2", "Chapter 1", "c1.xhtml")
+                + _ncx_point("n3", "Chapter 2", "c2.xhtml"),
+            )
+        )
+        opf = _opf(
+            NAV_ITEM + NCX_ITEM + C1_ITEM + C2_ITEM,
+            '<itemref idref="c1"/><itemref idref="c2"/>',
+        )
+        c1 = _doc("<h1>Chapter 1</h1><p>prose</p>")
+        c2 = _doc("<h1>Chapter 2</h1><p>prose</p>")
+        with tempfile.TemporaryDirectory() as td:
+            book = _book(
+                td,
+                opf,
+                {"nav.xhtml": nav, "toc.ncx": ncx, "c1.xhtml": c1, "c2.xhtml": c2},
+            )
+            r = analyze_chapters(book)
+        # both ToC sides describe the same spanning section: one row
+        self.assertEqual(r["spanned_sections"]["count"], 1)
+        self.assertEqual(r["spanned_sections"]["records"][0]["label"], "Part One")
+
+    def test_idless_headings_in_fragment_addressed_docs_are_not_candidates(self):
+        nav = _nav('<li><a href="c1.xhtml#wrap">Chapter 1</a></li>')
+        opf = _opf(NAV_ITEM + C1_ITEM, '<itemref idref="c1"/>')
+        c1 = _doc(
+            '<div id="wrap"><h1>Chapter 1</h1></div><h2>Chapter 2</h2><p>prose</p>'
+        )
+        with tempfile.TemporaryDirectory() as td:
+            book = _book(td, opf, {"nav.xhtml": nav, "c1.xhtml": c1})
+            r = analyze_chapters(book)
+        # the nav addresses an anchor inside the doc; the id-less h2
+        # cannot prove itself unaddressed, so nothing is manufactured
+        self.assertEqual(r["candidates"]["records"], [])
+
+    def test_idless_headings_in_unaddressed_docs_still_report(self):
+        opf = _opf(C1_ITEM, '<itemref idref="c1"/>')
+        c1 = _doc("<h1>Chapter 1</h1><h2>Chapter 2</h2><p>prose</p>")
+        with tempfile.TemporaryDirectory() as td:
+            book = _book(td, opf, {"c1.xhtml": c1})
+            r = analyze_chapters(book)
+        # no targets at all: both headings are honest boundary evidence
+        self.assertEqual([c["id"] for c in r["candidates"]["records"]], [None, None])
+
+
 class TestChaptersCensus(unittest.TestCase):
     def test_listed_book_has_no_candidates_and_dedupes_sides(self):
         nav = _nav(
@@ -120,8 +189,8 @@ class TestChaptersCensus(unittest.TestCase):
         self.assertEqual(r["docs"], 2)
         # nav and NCX both describe the same two chapters: one census each
         self.assertEqual(r["nav_targets"], 2)
-        self.assertEqual(r["candidates"], [])
-        self.assertEqual(r["multi_chapter_docs"], [])
+        self.assertEqual(r["candidates"]["records"], [])
+        self.assertEqual(r["multi_chapter_docs"]["records"], [])
 
     def test_multi_chapter_doc_and_unlisted_candidates(self):
         nav = _nav('<li><a href="c1.xhtml#ch1">Chapter 1</a></li>')
@@ -135,11 +204,11 @@ class TestChaptersCensus(unittest.TestCase):
             book = _book(td, opf, {"nav.xhtml": nav, "c1.xhtml": c1})
             r = analyze_chapters(book)
         self.assertEqual(r["nav_targets"], 1)
-        self.assertEqual(r["multi_chapter_docs"], [])
+        self.assertEqual(r["multi_chapter_docs"]["records"], [])
         # Chapter 2 is grammar-shaped and unaddressed; The Garden is not
         # grammar and never was a candidate
         self.assertEqual(
-            r["candidates"],
+            r["candidates"]["records"],
             [
                 {
                     "doc": "c1.xhtml",
@@ -161,7 +230,7 @@ class TestChaptersCensus(unittest.TestCase):
             r = analyze_chapters(book)
         # no nav at all: both headings are candidates (index evidence)
         self.assertEqual(r["nav_targets"], 0)
-        self.assertEqual([c["id"] for c in r["candidates"]], ["a", "b"])
+        self.assertEqual([c["id"] for c in r["candidates"]["records"]], ["a", "b"])
 
     def test_no_fragment_target_addresses_first_heading(self):
         nav = _nav('<li><a href="c1.xhtml">The Book</a></li>')
@@ -174,7 +243,7 @@ class TestChaptersCensus(unittest.TestCase):
             r = analyze_chapters(book)
         # the no-fragment target names the top of the doc by convention:
         # the first heading is listed, the second is the boundary evidence
-        self.assertEqual([c["id"] for c in r["candidates"]], ["b"])
+        self.assertEqual([c["id"] for c in r["candidates"]["records"]], ["b"])
 
     def test_one_chapter_across_multiple_documents(self):
         nav = _nav(
@@ -191,7 +260,7 @@ class TestChaptersCensus(unittest.TestCase):
             book = _book(td, opf, {"nav.xhtml": nav, "c1.xhtml": c1, "c2.xhtml": c2})
             r = analyze_chapters(book)
         self.assertEqual(
-            r["spanned_sections"],
+            r["spanned_sections"]["records"],
             [{"label": "Part One", "docs": ["c1.xhtml", "c2.xhtml"]}],
         )
 
@@ -219,7 +288,7 @@ class TestChaptersCensus(unittest.TestCase):
         self.assertEqual(r["targets_in_largest"], 0)
         # candidates reflect headings only; the size is the monolithic
         # analyzer's verdict, never this census's
-        self.assertEqual([c["id"] for c in r["candidates"]], [None])
+        self.assertEqual([c["id"] for c in r["candidates"]["records"]], [None])
 
     def test_flat_book_census_is_quiet(self):
         opf = _opf(C1_ITEM, '<itemref idref="c1"/>')
@@ -228,7 +297,7 @@ class TestChaptersCensus(unittest.TestCase):
             book = _book(td, opf, {"c1.xhtml": c1})
             r = analyze_chapters(book)
         self.assertEqual(r["nav_targets"], 0)
-        self.assertEqual(r["candidates"], [])
+        self.assertEqual(r["candidates"]["records"], [])
         self.assertEqual(r["toc_depth"], 0)
 
     def test_shell_book_census_is_empty(self):
@@ -238,7 +307,7 @@ class TestChaptersCensus(unittest.TestCase):
             r = analyze_chapters(book)
         self.assertEqual(r["docs"], 0)
         self.assertEqual(r["nav_targets"], 0)
-        self.assertEqual(r["candidates"], [])
+        self.assertEqual(r["candidates"]["records"], [])
 
 
 class TestChaptersAdvisoryContract(unittest.TestCase):
@@ -247,18 +316,21 @@ class TestChaptersAdvisoryContract(unittest.TestCase):
 
         problem, status, _lines = _chapters_dir(
             {
-                "candidates": [
-                    {
-                        "doc": "c1.xhtml",
-                        "index": 0,
-                        "level": 2,
-                        "text": "Chapter 2",
-                        "id": "ch2",
-                    }
-                ],
-                "candidates_truncated": False,
-                "multi_chapter_docs": [],
-                "spanned_sections": [],
+                "candidates": {
+                    "records": [
+                        {
+                            "doc": "c1.xhtml",
+                            "index": 0,
+                            "level": 2,
+                            "text": "Chapter 2",
+                            "id": "ch2",
+                        }
+                    ],
+                    "count": 1,
+                    "truncated": False,
+                },
+                "multi_chapter_docs": {"records": [], "count": 0, "truncated": False},
+                "spanned_sections": {"records": [], "count": 0, "truncated": False},
             }
         )
         self.assertFalse(problem)
@@ -279,8 +351,8 @@ class TestChaptersAdvisoryContract(unittest.TestCase):
         self.assertFalse(verdict["problem"])
         self.assertIn("ADVISORY", verdict["status"])
         self.assertEqual(verdict["result"]["nav_targets"], 1)
-        self.assertEqual(len(verdict["result"]["candidates"]), 1)
-        self.assertEqual(verdict["result"]["candidates"][0]["id"], "ch2")
+        self.assertEqual(len(verdict["result"]["candidates"]["records"]), 1)
+        self.assertEqual(verdict["result"]["candidates"]["records"][0]["id"], "ch2")
 
     def test_candidates_cap_with_truthful_truncation(self):
         import bindery._audit_chapters as mod
@@ -297,8 +369,9 @@ class TestChaptersAdvisoryContract(unittest.TestCase):
                 r = analyze_chapters(book)
         finally:
             mod._MAX_CANDIDATES = original
-        self.assertEqual(len(r["candidates"]), 3)
-        self.assertTrue(r["candidates_truncated"])
+        self.assertEqual(len(r["candidates"]["records"]), 3)
+        self.assertEqual(r["candidates"]["count"], 6)
+        self.assertTrue(r["candidates"]["truncated"])
 
 
 if __name__ == "__main__":

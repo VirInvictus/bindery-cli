@@ -41,6 +41,10 @@ metadata and structural validators cannot see. The analyzer inventory:
                the book is a shell of a series-wide manifest and needs a
                re-source, never a repair (advisory)
   imagescan    image-page books and fixed layouts, including scan resolution
+  chapters     the chapter-structure census over the shared inspection graph:
+               deduped nav/NCX anchors, document mappings, and unlisted
+               chapter-grammar boundary candidates (advisory: split planning
+               is human or agent work, it never flags the book)
   a11y         advisory checks for alt text, language, metadata, and link targets
   all          run the available analyzers in one archive read per book
 

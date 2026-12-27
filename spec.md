@@ -1700,14 +1700,22 @@ mappings the evidence shows: documents carrying multiple nav targets, sections w
 subtree spans multiple documents, the maximum ToC depth, and the size evidence for the
 largest document with the count of nav targets landing in it (the size verdict stays the
 `monolithic` analyzer's). Its boundary evidence is the derived part, marked as such: an
-h1 or h2 heading whose text matches the chapter-name grammar (chapter/part/book/volume/
-section markers, prologue/epilogue/interlude/foreword/afterword/preface/introduction/
-acknowledgements/appendix, bare arabic numbers, and the canonical roman grammar
-pagination.py owns, fullmatch-guarded) that no nav or NCX target addresses. A
+h1 or h2 heading whose text matches the chapter-name grammar
+(chapter/part/book/volume/section markers; prologue, epilogue, interlude,
+foreword, afterword, preface, introduction, acknowledgements and
+acknowledgments, appendix; and bare page-number values, arabic or roman,
+under pagination's canonical grammar with its year exclusion, so
+roman-shaped prose words like "mix" and year numbers like "1850" are not
+chapter evidence) that no nav or NCX target addresses. A
 no-fragment target names the top of its document by convention, so such a target lists
 the document's first heading; every later grammar heading in that document is boundary
 evidence. Candidates carry the document path, spine index, heading level, snippet, and
-anchor id; the list is capped at 200 with a truthful truncation flag. Splitting is never
+anchor id; the section is capped at 200 records with a truthful count past it. An
+id-less grammar heading in a document whose navigation addresses fragments is not
+reported: it cannot prove itself unaddressed, and manufacturing candidates is worse
+than missing an ambiguous one. The derived sections (multi-chapter documents, spanning
+sections, candidates) are `{records, count, truncated}` with truthful counts, and
+sections spanning documents count once even when both ToC sides describe them. Splitting is never
 automatic: the census is review material for a human or the split-plan workflow, and
 like completeness it is skipped when the archive verdict owns the body-text story. In
 the audit JSON record the `chapters` verdict carries the full census under `result`
@@ -1735,8 +1743,9 @@ whole-library and `--id` modes only.
 
 `--json FILE` writes the same verdicts machine-readably, in the `library --json`
 shape: one record per file with a `status` (`clean`, `problem`, or `error`) and per-analyzer
-verdicts (`problem`, `status`, `details`); the always-on archive/spine verdicts appear OK when
-they were silent, emptytext and completeness are omitted when the archive verdict owns the
+verdicts (`problem`, `status`, `details`, and, for the `chapters`
+analyzer only, the structured census under `result`); the always-on archive/spine verdicts appear OK when
+they were silent, emptytext, completeness, and chapters are omitted when the archive verdict owns the
 book's body-text story (a corrupt entry decompresses to nothing and DRM-encrypted spine
 docs read as empty text, so an EMPTY verdict there would be the wrong disease),
 and a scan error becomes its own record (`status: "error"`, an `error` message, no verdicts).
@@ -1760,12 +1769,15 @@ reports one EPUB's authoritative structure as pure evidence: every container roo
 resolved archive path, media type, properties, and archive presence; every spine
 itemref with its position, linear flag, and resolution; the EPUB 3 nav and the NCX
 hierarchies as nested label/target trees resolved against their own directories; every
-readable document's outline (h1-h6 with levels, text, and anchor ids), decoded and
-visible character counts; and every outbound reference (content-doc links, images, and
-stylesheet links, nav and NCX targets, OPF guide entries) with its resolution state:
-resolves, external (a URL scheme or protocol-relative target), unresolved, and, for
-fragmented targets, whether the fragment id exists in the target document (unknown when
-the target is not readable). The graph names orphans (readable content documents off
+readable document's outline (h1-h6 with levels, text, and anchor ids) with its decoded
+character count (the visible count is spine-only: the loader renders the spine's visible
+text once and shares it); and every outbound reference (content-doc links, images and
+SVG image/use references, stylesheet links, nav and NCX targets, OPF guide entries)
+with its resolution state: external (a URL scheme or protocol-relative target), an
+in-page anchor (a fragment-only target, checked against the referencing document's own
+ids and never counted as an unresolved archive target), or an archive target with its
+resolution and, for fragmented targets, whether the fragment id exists in the target
+document (unknown when the target is not readable). The graph names orphans (readable content documents off
 the spine), archive entries the manifest never declares (the mimetype, `META-INF/`,
 and the package itself excluded), duplicate archive entry names, duplicate manifest
 ids, and duplicate html ids, and carries a coverage block (parse failures, corrupt and
@@ -1777,10 +1789,14 @@ cannot be inspected at all (a non-zip), and exit 2 is usage (a missing path, or
 `--doc` naming no inspected document). It is a stack-free verb: the 3.12/3.13 core
 install runs it (no vir-tui, no cquarry, plain-text tree). The human tree is the
 default; `--json` prints one digest-bound envelope (source path, sha256, byte size,
-tool version, the graph). Every list section is capped with an explicit truncation
-flag and truthful counts (manifest 1000, spine rows 2000, headings per document 5000,
-references 2000, orphans/unlisted/duplicate rows 1000, navigation nodes 5000), so a
-bounded report is distinguishable from a complete one. The verb never writes, never
+tool version, the graph). The spine itemrefs and the per-document rows stay
+complete (one small row each); every other list section is capped and
+shaped `{records, count, truncated}` with a truthful count: manifest
+1000 rows, references 2000, orphans, unlisted entries, and each
+duplicates and coverage entry list 1000, navigation trees 5000 nodes at
+nesting depth at most 100 (the depth bound keeps the tree walkers inside
+the interpreter's recursion limit, so a hostile chain truncates instead
+of crashing), heading outlines 5000 per document. The verb never writes, never
 prompts, and never infers content: judgment layers (chapter candidates, split plans,
 passage search) build on the graph in later releases; this module is the one parser
 they share.

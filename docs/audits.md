@@ -69,8 +69,11 @@ matches the chapter-name grammar (`Chapter 12`, `XII`, `Prologue`,
 names the top of its document by convention, so it lists that document's
 first heading; every later chapter-grammar heading there is boundary
 evidence for a split plan. Candidates carry the document, spine position,
-level, snippet, and anchor id, capped at 200 with a truthful truncation
-flag. Review them by hand or in the split-plan workflow; nothing ever
+level, snippet, and anchor id; the section is capped at 200 records with
+a truthful count past it. An id-less grammar heading in a document whose
+navigation addresses fragments is not reported: it cannot prove itself
+unaddressed, and manufacturing candidates is worse than missing an
+ambiguous one. Review them by hand or in the split-plan workflow; nothing ever
 splits automatically, and ToC synthesis stays out of repair scope
 permanently. In `audit --json` the `chapters` verdict carries the full
 census under `result`.

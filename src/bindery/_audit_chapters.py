@@ -11,7 +11,9 @@ permanently (programmer contracts; the monolithic threshold is the review
 trigger, never an instruction).
 
 Every derived field is marked as such by living under `candidates` or
-carrying a mapping name; the raw census numbers are graph evidence.
+carrying a mapping name; the raw census numbers are graph evidence. Each
+derived row section is {"records", "count", "truncated"} with a truthful
+count past its cap.
 """
 
 from __future__ import annotations
@@ -20,19 +22,23 @@ import os
 
 from ._audit_book import Book
 from ._graph import _norm_toc_target, build_graph
-from .pagination import ROMAN_RE, number_value, roman_value
+from .pagination import number_value
 
 # Caps: the census rows are bounded so a pathological book cannot flood
-# the report or the JSON record; counts stay truthful past the caps.
+# the report or the JSON record; each section's count stays truthful
+# past its cap.
 _MAX_MULTI_ROWS = 50
 _MAX_SPANNED_ROWS = 50
 _MAX_CANDIDATES = 200
 _MAX_SNIPPET = 120
 
 # Chapter-name grammar: the first token carries the signal. Markers and
-# named sections accept the bare word; numerals accept an optional
-# trailing period ("12. The Whore of Lorien") and the canonical roman
-# grammar pagination.py owns.
+# named sections accept the bare word (both english spellings of
+# acknowledgements); numerals delegate to pagination's canonical
+# page-number grammar, which accepts an optional trailing period
+# ("12. The Whore of Lorien"), roman numerals under 100, and excludes
+# year-range numbers and roman-shaped prose words ("mix", "div") -- so a
+# heading that is exactly "1850" is not chapter evidence.
 _CHAPTER_MARKERS = ("chapter", "part", "book", "volume", "section")
 _NAMED_SECTIONS = (
     "prologue",
@@ -56,10 +62,6 @@ def _chapter_grammar(text: str) -> bool:
     head = words[0].rstrip(".:") if words else ""
     if head in _CHAPTER_MARKERS or head in _NAMED_SECTIONS:
         return True
-    if ROMAN_RE.fullmatch(head) and roman_value(head) is not None:
-        # roman_value's contract is a pre-validated roman string; the
-        # fullmatch guard keeps mixed-prose headings ("In Which...") out
-        return True
     return number_value(head) is not None
 
 
@@ -68,6 +70,14 @@ def _tree_depth(nodes: list) -> int:
     for node in nodes:
         depth = max(depth, 1 + _tree_depth(node.get("children") or []))
     return depth
+
+
+def _section(rows: list, cap: int) -> dict:
+    return {
+        "records": rows[:cap],
+        "count": len(rows),
+        "truncated": len(rows) > cap,
+    }
 
 
 def analyze_chapters(book: Book) -> dict:
@@ -79,12 +89,9 @@ def analyze_chapters(book: Book) -> dict:
         "docs": len(book.spine),
         "nav_targets": 0,
         "toc_depth": 0,
-        "multi_chapter_docs": [],
-        "multi_truncated": False,
-        "spanned_sections": [],
-        "spanned_truncated": False,
-        "candidates": [],
-        "candidates_truncated": False,
+        "multi_chapter_docs": {"records": [], "count": 0, "truncated": False},
+        "spanned_sections": {"records": [], "count": 0, "truncated": False},
+        "candidates": {"records": [], "count": 0, "truncated": False},
         "largest_doc": "",
         "largest_doc_chars": 0,
         "targets_in_largest": 0,
@@ -97,17 +104,19 @@ def analyze_chapters(book: Book) -> dict:
     ncx_dir = _dir_of(graph["ncx"]["path"])
     targets: list[tuple[str, str | None, str]] = []
 
-    def _collect(tree: list, base: str) -> None:
+    def _collect(tree: list, base: str, depth: int) -> None:
+        if depth > 100:
+            return  # mirrors the graph's own construction depth bound
         for node in tree:
             href = node.get("href")
             if href:
                 path, frag = _resolve_target(href, base)
                 if path:
                     targets.append((path, frag, node.get("label") or ""))
-            _collect(node.get("children") or [], base)
+            _collect(node.get("children") or [], base, depth + 1)
 
-    _collect(graph["nav"]["toc"], nav_dir)
-    _collect(graph["ncx"]["toc"], ncx_dir)
+    _collect(graph["nav"]["toc"], nav_dir, 0)
+    _collect(graph["ncx"]["toc"], ncx_dir, 0)
     # an EPUB 3 book describes its chapters twice (nav + NCX); one
     # logical anchor counts once no matter how many sides declare it
     seen: set[tuple[str, str | None]] = set()
@@ -132,41 +141,49 @@ def analyze_chapters(book: Book) -> dict:
         ({"path": path, "targets": n} for path, n in per_doc.items() if n > 1),
         key=lambda row: -row["targets"],
     )
-    out["multi_chapter_docs"] = multi[:_MAX_MULTI_ROWS]
-    out["multi_truncated"] = len(multi) > _MAX_MULTI_ROWS
+    out["multi_chapter_docs"] = _section(multi, _MAX_MULTI_ROWS)
 
-    def _subtree_docs(nodes: list, acc: set, base: str) -> None:
+    def _subtree_docs(nodes: list, acc: set, base: str, depth: int) -> None:
+        if depth > 100:
+            return
         for node in nodes:
             href = node.get("href")
             if href:
                 path, _frag = _resolve_target(href, base)
                 if path:
                     acc.add(path)
-            _subtree_docs(node.get("children") or [], acc, base)
+            _subtree_docs(node.get("children") or [], acc, base, depth + 1)
 
+    # one section spanning documents counts once even when both ToC sides
+    # describe it: the resolved document set is the identity, first label
+    # wins (label drift between the sides is tocdraft's story, not here)
     spanned: list[dict] = []
+    spanned_seen: set[frozenset] = set()
     for tree, base in ((graph["nav"]["toc"], nav_dir), (graph["ncx"]["toc"], ncx_dir)):
         for node in tree:
             if not node.get("children"):
                 continue
             docs: set[str] = set()
-            _subtree_docs(node.get("children") or [], docs, base)
-            if len(docs) > 1:
+            _subtree_docs(node.get("children") or [], docs, base, 0)
+            key = frozenset(docs)
+            if len(docs) > 1 and key not in spanned_seen:
+                spanned_seen.add(key)
                 spanned.append({"label": node.get("label") or "", "docs": sorted(docs)})
-    out["spanned_sections"] = spanned[:_MAX_SPANNED_ROWS]
-    out["spanned_truncated"] = len(spanned) > _MAX_SPANNED_ROWS
+    out["spanned_sections"] = _section(spanned, _MAX_SPANNED_ROWS)
 
     # --- boundary candidates: chapter-grammar headings the nav never
     # addresses -----------------------------------------------------------
     spine_index = {path: i for i, path in enumerate(book.spine)}
     addressed: set[tuple[str, str | None]] = set()
     top_addressed: set[str] = set()
+    fragment_addressed: set[str] = set()
     for path, frag, _label in targets:
         addressed.add((path, frag))
         if frag is None:
             top_addressed.add(path)
-    candidates: list[dict] = []
-    truncated = False
+        else:
+            fragment_addressed.add(path)
+    candidate_rows: list[dict] = []
     for row in graph["documents"]:
         if row["source"] != "spine":
             continue
@@ -181,20 +198,22 @@ def analyze_chapters(book: Book) -> dict:
                 # a no-fragment target names the top of the document by
                 # convention: its first heading IS the listed chapter start
                 continue
-            if len(candidates) < _MAX_CANDIDATES:
-                candidates.append(
-                    {
-                        "doc": doc,
-                        "index": spine_index.get(doc),
-                        "level": heading["level"],
-                        "text": heading["text"][:_MAX_SNIPPET],
-                        "id": frag,
-                    }
-                )
-            else:
-                truncated = True
-    out["candidates"] = candidates
-    out["candidates_truncated"] = truncated
+            if frag is None and doc in fragment_addressed:
+                # ambiguous by construction: the document's navigation
+                # addresses anchors inside it, and an id-less heading
+                # cannot prove itself unaddressed; reporting it would
+                # manufacture candidates
+                continue
+            candidate_rows.append(
+                {
+                    "doc": doc,
+                    "index": spine_index.get(doc),
+                    "level": heading["level"],
+                    "text": heading["text"][:_MAX_SNIPPET],
+                    "id": frag,
+                }
+            )
+    out["candidates"] = _section(candidate_rows, _MAX_CANDIDATES)
 
     # --- size evidence (the monolithic analyzer owns the verdict) ---------
     worst = max(

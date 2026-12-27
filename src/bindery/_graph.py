@@ -25,15 +25,19 @@ from ._archive import resolve_href
 from ._audit_book import OPF_NS, Book
 from ._audit_navigation import _parse_navigation_xml
 
-# Output bounds: every list in the graph is capped, and each capped
-# section carries an explicit truncation flag so a consumer can tell a
-# bounded report from a complete one. Counts stay truthful past the caps.
+# Output bounds: the per-book structural rows (spine itemrefs, one row per
+# readable document) stay complete; every other list section is capped,
+# and each capped section is {"records", "count", "truncated"} with a
+# truthful count, so a bounded report is distinguishable from a complete
+# one. The navigation trees carry the same budget twice: a node total and
+# a nesting depth, because a chain nested past CPython's recursion limit
+# must stop at the builder, not die in a walker.
 _MAX_MANIFEST_ROWS = 1000
-_MAX_SPINE_ROWS = 2000
 _MAX_HEADINGS_PER_DOC = 5000
 _MAX_REFERENCES = 2000
 _MAX_LISTED = 1000
 _MAX_TOC_NODES = 5000
+_MAX_TOC_DEPTH = 100
 
 # A reference whose target opens with a URL scheme, or is
 # protocol-relative, points outside the archive; the loader's ToC
@@ -45,7 +49,9 @@ class DocScan(HTMLParser):
     """One pass over a content document: ids, the heading outline, and
     outbound references. Tolerant of tag soup (HTMLParser never raises on
     ordinary markup); a scan that still fails keeps what it collected and
-    is flagged partial."""
+    is flagged partial. SVG references ride the same collection: image
+    and use elements carry xlink:href, and an SVG anchor is still an
+    anchor (fixed-layout books reference their pages through these)."""
 
     _HEADINGS = ("h1", "h2", "h3", "h4", "h5", "h6")
 
@@ -77,13 +83,21 @@ class DocScan(HTMLParser):
             else:
                 self.outline_truncated = True
         elif low == "a":
-            href = attr.get("href")
+            href = attr.get("href") or attr.get("xlink:href")
             if href is not None:
                 self.refs.append({"kind": "a", "target": href})
         elif low == "img":
             src = attr.get("src")
             if src is not None:
                 self.refs.append({"kind": "img", "target": src})
+        elif low == "image":
+            src = attr.get("xlink:href") or attr.get("href")
+            if src is not None:
+                self.refs.append({"kind": "svg_image", "target": src})
+        elif low == "use":
+            src = attr.get("xlink:href") or attr.get("href")
+            if src is not None:
+                self.refs.append({"kind": "svg_use", "target": src})
         elif low == "link":
             href = attr.get("href")
             if href is not None:
@@ -120,7 +134,8 @@ def _scan_doc(text: str) -> DocScan:
 
 
 class _MaxNodes:
-    """Shared depth/size budget for the navigation trees."""
+    """Shared size budget for the navigation trees: a node total whose
+    exhaustion flags the section truncated."""
 
     def __init__(self) -> None:
         self.left = _MAX_TOC_NODES
@@ -149,7 +164,7 @@ def _nav_tree(nav_html: str) -> tuple[list | None, bool]:
     budget = _MaxNodes()
     for nav in root.iter(f"{xhtml}nav"):
         if "toc" in nav.get(epub_type, "").split():
-            return _li_children(_first_list(nav), budget), budget.truncated
+            return _li_children(_first_list(nav), budget, 0), budget.truncated
     return [], False
 
 
@@ -162,9 +177,14 @@ def _first_list(node):
     return None
 
 
-def _li_children(node, budget: _MaxNodes) -> list:
+def _li_children(node, budget: _MaxNodes, depth: int) -> list:
     out = []
-    if node is None:
+    if node is None or depth > _MAX_TOC_DEPTH:
+        # a nesting chain past the depth bound stops here: the walker
+        # recursion stays inside CPython's frame limit by construction,
+        # and the budget flags the truncation
+        if depth > _MAX_TOC_DEPTH:
+            budget.truncated = True
         return out
     for li in node:
         if _local(li.tag) != "li":
@@ -180,7 +200,7 @@ def _li_children(node, budget: _MaxNodes) -> list:
             elif tag == "span" and href is None and not label:
                 label = " ".join(" ".join(child.itertext()).split())
             elif tag in ("ol", "ul"):
-                children = _li_children(child, budget)
+                children = _li_children(child, budget, depth + 1)
         out.append({"label": label, "href": href, "children": children})
     return out
 
@@ -196,11 +216,14 @@ def _ncx_tree(ncx: str) -> tuple[list | None, bool]:
     if navmap is None:
         return [], False
     budget = _MaxNodes()
-    return _navpoint_tree(navmap, ns, budget), budget.truncated
+    return _navpoint_tree(navmap, ns, budget, 0), budget.truncated
 
 
-def _navpoint_tree(node, ns: str, budget: _MaxNodes) -> list:
+def _navpoint_tree(node, ns: str, budget: _MaxNodes, depth: int) -> list:
     out = []
+    if depth > _MAX_TOC_DEPTH:
+        budget.truncated = True
+        return out
     for point in node:
         if _local(point.tag) != "navPoint":
             continue
@@ -213,7 +236,7 @@ def _navpoint_tree(node, ns: str, budget: _MaxNodes) -> list:
             {
                 "label": " ".join(label.split()),
                 "href": src,
-                "children": _navpoint_tree(point, ns, budget),
+                "children": _navpoint_tree(point, ns, budget, depth + 1),
             }
         )
     return out
@@ -232,6 +255,14 @@ def _norm_toc_target(target: str, base_dir: str) -> tuple[str, str | None]:
     return path, (frag or None)
 
 
+def _bounded(records: list, count: int) -> dict:
+    return {
+        "records": records[:_MAX_LISTED],
+        "count": count,
+        "truncated": count > _MAX_LISTED,
+    }
+
+
 def build_graph(book: Book) -> dict:
     """Assemble the evidence graph from one loaded Book. No archive is
     reopened: the loader already decompressed and classified every entry
@@ -245,10 +276,8 @@ def build_graph(book: Book) -> dict:
         "rootfiles": list(book.rootfiles),
         "opf_path": book.opf_path,
         "opf_parsed": book.opf is not None,
-        "manifest": [],
-        "manifest_truncated": False,
+        "manifest": {"records": [], "count": 0, "truncated": False},
         "spine": [],
-        "spine_truncated": False,
         "documents": [],
         "nav": {"path": book.nav, "parsed": None, "toc": [], "truncated": False},
         "ncx": {"path": book.ncx_path, "parsed": None, "toc": [], "truncated": False},
@@ -257,12 +286,17 @@ def build_graph(book: Book) -> dict:
             "count": 0,
             "unresolved": 0,
             "external": 0,
+            "in_page": 0,
             "by_target": {},
             "truncated": False,
         },
-        "orphans": {"records": [], "count": 0, "truncated": False},
+        "orphans": {"records": [], "count": 0, "truncated": book.extra_docs_truncated},
         "unlisted": {"records": [], "count": 0, "truncated": False},
-        "duplicates": {"archive_names": [], "manifest_ids": [], "html_ids": []},
+        "duplicates": {
+            "archive_names": {"records": [], "count": 0, "truncated": False},
+            "manifest_ids": {"records": [], "count": 0, "truncated": False},
+            "html_ids": {"records": [], "count": 0, "truncated": False},
+        },
         "coverage": {},
     }
     if book.opf is None:
@@ -271,14 +305,22 @@ def build_graph(book: Book) -> dict:
         return graph
 
     # --- manifest --------------------------------------------------------
+    # The declared map is LAST-wins: the loader's spine resolution
+    # overwrites duplicate ids the same way (manifest[item_id] = href), so
+    # the graph's spine rows must resolve through the same map or a
+    # duplicate-id book would report a different spine than the loader
+    # read. Every declaration still lands in the records; the duplicate
+    # ids are named.
     declared: dict[str, dict] = {}
     manifest_paths: set[str] = set()
+    manifest = graph["manifest"]
     for it in book.opf.iter(OPF_NS + "item"):
         item_id, href = it.get("id"), it.get("href")
         if not item_id or not href:
             continue
         resolved = resolve_href(href, base)
         manifest_paths.add(resolved)
+        manifest["count"] += 1
         row = {
             "id": item_id,
             "href": href,
@@ -288,34 +330,34 @@ def build_graph(book: Book) -> dict:
             "in_archive": resolved in nameset,
         }
         if item_id in declared:
-            # first declaration wins the row (the loader's basis); the
-            # duplicate is reported, not silently shadowed
-            graph["duplicates"]["manifest_ids"].append(item_id)
+            manifest_ids = graph["duplicates"]["manifest_ids"]
+            manifest_ids["count"] += 1
+            if len(manifest_ids["records"]) < _MAX_LISTED:
+                manifest_ids["records"].append(item_id)
+            else:
+                manifest_ids["truncated"] = True
+        declared[item_id] = row
+        if len(manifest["records"]) < _MAX_MANIFEST_ROWS:
+            manifest["records"].append(row)
         else:
-            declared[item_id] = row
-        if len(graph["manifest"]) < _MAX_MANIFEST_ROWS:
-            graph["manifest"].append(row)
-        else:
-            graph["manifest_truncated"] = True
+            manifest["truncated"] = True
 
-    # --- spine -----------------------------------------------------------
+    # --- spine (complete: one small row per itemref) ----------------------
     for index, itemref in enumerate(book.opf.iter(OPF_NS + "itemref")):
         idref = itemref.get("idref")
         href = declared.get(idref or "", {}).get("href")
         resolved = resolve_href(href, base) if href else None
-        row = {
-            "index": index,
-            "idref": idref,
-            "path": resolved,
-            "linear": (itemref.get("linear") or "yes") != "no",
-            "resolved": bool(resolved) and resolved in nameset,
-        }
-        if index < _MAX_SPINE_ROWS:
-            graph["spine"].append(row)
-        else:
-            graph["spine_truncated"] = True
+        graph["spine"].append(
+            {
+                "index": index,
+                "idref": idref,
+                "path": resolved,
+                "linear": (itemref.get("linear") or "yes") != "no",
+                "resolved": bool(resolved) and resolved in nameset,
+            }
+        )
 
-    # --- document outlines ------------------------------------------------
+    # --- document outlines (complete: one row per readable document) ------
     # One shared visible-text render: visible_texts() primes the loader's
     # cache on first call and returns it afterward, so standalone inspect
     # pays exactly one render and the audit `all` batch pays none extra.
@@ -388,35 +430,25 @@ def build_graph(book: Book) -> dict:
 
     # --- orphans, unlisted, duplicates ---------------------------------------
     orphans = graph["orphans"]
-    for doc in sorted(book.extra_docs):
-        orphans["count"] += 1
-        if len(orphans["records"]) < _MAX_LISTED:
-            orphans["records"].append(doc)
-        else:
-            orphans["truncated"] = True
+    orphan_names = sorted(book.extra_docs)
+    orphans["count"] = len(orphan_names)
+    orphans["records"] = orphan_names[:_MAX_LISTED]
+    orphans["truncated"] = orphans["truncated"] or len(orphan_names) > _MAX_LISTED
     infra = manifest_paths | {book.opf_path, "mimetype"}
-    unlisted = graph["unlisted"]
-    for name in names:
-        if name.endswith("/") or name in infra or name.startswith("META-INF/"):
-            continue
-        unlisted["count"] += 1
-        if len(unlisted["records"]) < _MAX_LISTED:
-            unlisted["records"].append(name)
-        else:
-            unlisted["truncated"] = True
-    graph["duplicates"]["archive_names"] = [
-        name for name, n in Counter(names).items() if n > 1
-    ][:_MAX_LISTED]
+    unlisted_names = [
+        name
+        for name in names
+        if not (name.endswith("/") or name in infra or name.startswith("META-INF/"))
+    ]
+    graph["unlisted"] = _bounded(unlisted_names, len(unlisted_names))
+    dup_archive = [name for name, n in Counter(names).items() if n > 1]
+    graph["duplicates"]["archive_names"] = _bounded(dup_archive, len(dup_archive))
     html_dups: list[dict] = []
     for doc, scan in scans.items():
         for entry_id, count in scan.ids.items():
             if count > 1:
                 html_dups.append({"doc": doc, "id": entry_id, "count": count})
-                if len(html_dups) >= _MAX_LISTED:
-                    break
-        if len(html_dups) >= _MAX_LISTED:
-            break
-    graph["duplicates"]["html_ids"] = html_dups
+    graph["duplicates"]["html_ids"] = _bounded(html_dups, len(html_dups))
 
     _coverage_common(book, graph)
     return graph
@@ -430,18 +462,34 @@ def _collect_references(
     opf,
 ) -> None:
     """Resolve every outbound reference the document scans collected:
-    content-doc a/img/link, the nav and NCX toc targets, and the OPF
-    guide. Evidence only -- external, unresolved, and fragment states are
-    reported, never judged."""
+    content-doc a/img/link and SVG image/use, the nav and NCX toc
+    targets, and the OPF guide. Evidence only: external, in-page,
+    unresolved, and fragment states are reported, never judged."""
     refs = graph["references"]
     bases = {row["path"]: os.path.dirname(row["path"]) for row in graph["documents"]}
 
-    def _add(from_doc: str, kind: str, target: str, rel_base: str) -> None:
+    def _add(
+        from_doc: str, kind: str, target: str, rel_base: str, from_ids=None
+    ) -> None:
         refs["count"] += 1
         row: dict = {"from": from_doc, "kind": kind, "target": target}
-        external = bool(_EXTERNAL_RE.match(target.strip()))
-        row["external"] = external
-        if not external:
+        if target.startswith("#"):
+            # an in-page anchor: the loader's ToC accounting rules these
+            # "not an archive target", so they are neither unresolved nor
+            # an archive path; the fragment is checked against the
+            # referencing document's own ids
+            frag = target[1:] or None
+            row["in_page"] = True
+            row["fragment"] = frag
+            if frag and from_ids is not None:
+                row["fragment_found"] = frag in from_ids
+            else:
+                row["fragment_found"] = None
+            refs["in_page"] += 1
+        elif _EXTERNAL_RE.match(target.strip()):
+            row["external"] = True
+            refs["external"] += 1
+        else:
             path, frag = _norm_toc_target(target, rel_base)
             row["path"] = path
             row["resolves"] = path in nameset
@@ -454,8 +502,6 @@ def _collect_references(
                 row["fragment_found"] = None
             if not row["resolves"]:
                 refs["unresolved"] += 1
-        else:
-            refs["external"] += 1
         if len(refs["records"]) < _MAX_REFERENCES:
             refs["records"].append(row)
         else:
@@ -465,24 +511,26 @@ def _collect_references(
         if scan is None:
             continue
         for ref in scan.refs:
-            _add(doc, ref["kind"], ref["target"], bases.get(doc, base))
+            _add(doc, ref["kind"], ref["target"], bases.get(doc, base), scan.ids)
 
     # nav / NCX toc targets and the OPF guide, resolved against their own
     # directories exactly like the tocdrift normalizer resolves them
     nav_doc = graph["nav"]["path"]
     nav_dir = os.path.dirname(nav_doc) if nav_doc else base
 
-    def _walk(toc: list, from_doc: str, kind: str, rel_base: str) -> None:
+    def _walk(toc: list, from_doc: str, kind: str, rel_base: str, depth: int) -> None:
+        if depth > _MAX_TOC_DEPTH:
+            return
         for node in toc:
             href = node.get("href")
             if href:
                 _add(from_doc, kind, href, rel_base)
-            _walk(node.get("children") or [], from_doc, kind, rel_base)
+            _walk(node.get("children") or [], from_doc, kind, rel_base, depth + 1)
 
-    _walk(graph["nav"]["toc"], nav_doc or "nav", "nav", nav_dir)
+    _walk(graph["nav"]["toc"], nav_doc or "nav", "nav", nav_dir, 0)
     ncx_doc = graph["ncx"]["path"]
     ncx_dir = os.path.dirname(ncx_doc) if ncx_doc else base
-    _walk(graph["ncx"]["toc"], ncx_doc or "ncx", "ncx", ncx_dir)
+    _walk(graph["ncx"]["toc"], ncx_doc or "ncx", "ncx", ncx_dir, 0)
     if opf is not None:
         guide_from = graph["opf_path"] or "opf"
         for guide_ref in opf.iter(OPF_NS + "reference"):
@@ -494,8 +542,8 @@ def _collect_references(
 def _coverage_common(book: Book, graph: dict) -> None:
     coverage = graph["coverage"]
     coverage["entry_count"] = len(book.names)
-    coverage["corrupt_entries"] = list(book.corrupt)[:_MAX_LISTED]
-    coverage["encrypted_entries"] = list(book.encrypted)[:_MAX_LISTED]
+    coverage["corrupt_entries"] = _bounded(list(book.corrupt), len(book.corrupt))
+    coverage["encrypted_entries"] = _bounded(list(book.encrypted), len(book.encrypted))
     coverage["unresolved_itemrefs"] = book.spine_missing
     coverage["unresolved_itemrefs_delim_recoverable"] = book.spine_missing_delim
     coverage["duplicate_archive_entries"] = book.dup_entries

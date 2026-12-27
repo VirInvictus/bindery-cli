@@ -2522,6 +2522,9 @@ def _render_inspect_tree(envelope: dict, doc: str | None) -> None:
         if entry["parsed"] is False:
             print(f"{side}: {entry['path']}  PARSE FAILED")
             continue
+        if entry["parsed"] is None:
+            print(f"{side}: {entry['path']}  (unreadable)")
+            continue
         entries = _count_toc_entries(entry["toc"])
         depth = _toc_depth(entry["toc"])
         print(
@@ -2545,16 +2548,18 @@ def _render_inspect_tree(envelope: dict, doc: str | None) -> None:
         print(f"unlisted entries: {unlisted['count']}: {shown}{more}")
     dups = graph["duplicates"]
     print(
-        f"duplicates: archive {len(dups['archive_names'])}, "
-        f"manifest ids {len(dups['manifest_ids'])}, "
-        f"html ids {len(dups['html_ids'])}"
+        f"duplicates: archive {dups['archive_names']['count']}, "
+        f"manifest ids {dups['manifest_ids']['count']}, "
+        f"html ids {dups['html_ids']['count']}"
     )
     refs = graph["references"]
     print(
         f"references: {refs['count']} (unresolved {refs['unresolved']}, "
-        f"external {refs['external']})"
+        f"external {refs['external']}, in-page {refs['in_page']})"
     )
     for row in refs["records"]:
+        if row.get("in_page"):
+            continue
         if not row.get("external") and not row.get("resolves"):
             print(f"  unresolved: {row['target']}  <- {row['from']} ({row['kind']})")
     if doc is not None:

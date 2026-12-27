@@ -63,7 +63,7 @@ class TestManifestAndSpine(unittest.TestCase):
                 },
             )
             g = build_graph(load_book(path))
-        by_id = {row["id"]: row for row in g["manifest"]}
+        by_id = {row["id"]: row for row in g["manifest"]["records"]}
         self.assertEqual(by_id["c1"]["path"], "text/c1.xhtml")
         self.assertTrue(by_id["c1"]["in_archive"])
         self.assertEqual(by_id["c1"]["media_type"], "application/xhtml+xml")
@@ -145,7 +145,8 @@ class TestGraphEvidence(unittest.TestCase):
         self.assertEqual(g["orphans"]["count"], 1)
         self.assertEqual(g["unlisted"]["records"], ["stray.dat"])
         self.assertEqual(
-            g["duplicates"]["html_ids"], [{"doc": "c1.xhtml", "id": "dup", "count": 2}]
+            g["duplicates"]["html_ids"]["records"],
+            [{"doc": "c1.xhtml", "id": "dup", "count": 2}],
         )
 
     def test_duplicate_archive_names_and_manifest_ids(self):
@@ -177,8 +178,8 @@ class TestGraphEvidence(unittest.TestCase):
                 ),
             )
             g = build_graph(load_book(path))
-        self.assertEqual(g["duplicates"]["archive_names"], ["c1.xhtml"])
-        self.assertEqual(g["duplicates"]["manifest_ids"], ["c1"])
+        self.assertEqual(g["duplicates"]["archive_names"]["records"], ["c1.xhtml"])
+        self.assertEqual(g["duplicates"]["manifest_ids"]["records"], ["c1"])
 
     def test_extensionless_content_doc_is_readable_orphan(self):
         opf = _opf(
@@ -310,6 +311,113 @@ class TestGraphEvidence(unittest.TestCase):
         self.assertEqual(len(g["references"]["records"]), 3)
         self.assertTrue(g["references"]["truncated"])
         self.assertEqual(g["references"]["count"], 6)
+
+
+class TestGraphFixes(unittest.TestCase):
+    """Regression pins for the review findings: in-page anchors, SVG
+    references, the navigation depth bound, and the loader-matching
+    duplicate-manifest-id resolution."""
+
+    def _graph(self, opf, entries):
+        with tempfile.TemporaryDirectory() as td:
+            path = build_epub(Path(td) / "t.epub", opf, entries)
+            return build_graph(load_book(path))
+
+    def test_in_page_anchors_are_not_unresolved(self):
+        opf = _opf(
+            '<item id="c1" href="c1.xhtml" media-type="application/xhtml+xml"/>',
+            '<itemref idref="c1"/>',
+        )
+        doc = (
+            '<html><body><p id="fn1">note</p>'
+            '<a href="#fn1">back-link</a>'
+            '<a href="#nowhere">dangling in-page</a>'
+            "</body></html>"
+        )
+        g = self._graph(opf, {"c1.xhtml": doc})
+        refs = g["references"]
+        rows = refs["records"]
+        in_page = [row for row in rows if row.get("in_page")]
+        self.assertEqual(len(in_page), 2)
+        self.assertTrue(in_page[0]["fragment_found"])
+        self.assertFalse(in_page[1]["fragment_found"])
+        self.assertEqual(refs["unresolved"], 0)
+        self.assertEqual(refs["in_page"], 2)
+        self.assertNotIn("", refs["by_target"])
+
+    def test_svg_references_are_collected(self):
+        opf = _opf(
+            '<item id="c1" href="c1.xhtml" media-type="application/xhtml+xml"/>',
+            '<itemref idref="c1"/>',
+        )
+        doc = (
+            '<html xmlns:xlink="http://www.w3.org/1999/xlink"><body><svg>'
+            '<image xlink:href="page1.png"/>'
+            '<use xlink:href="symbols.svg#mark"/>'
+            '<a xlink:href="c2.xhtml"><text>link</text></a>'
+            "</svg></body></html>"
+        )
+        g = self._graph(
+            opf,
+            {"c1.xhtml": doc, "page1.png": b"\x89PNG", "symbols.svg": "<svg/>"},
+        )
+        kinds = {row["kind"] for row in g["references"]["records"]}
+        self.assertIn("svg_image", kinds)
+        self.assertIn("svg_use", kinds)
+        by_kind = {row["kind"]: row for row in g["references"]["records"]}
+        self.assertEqual(by_kind["svg_image"]["path"], "page1.png")
+        self.assertTrue(by_kind["svg_image"]["resolves"])
+
+    def test_deep_navigation_stops_at_the_depth_bound(self):
+        depth = 150
+        inner = '<li><a href="c1.xhtml">deep</a></li>'
+        entries = inner
+        for _ in range(depth):
+            entries = f'<li><a href="c1.xhtml">level</a><ol>{entries}</ol></li>'
+        opf = _opf(
+            NAV_ITEM
+            + '<item id="c1" href="c1.xhtml" media-type="application/xhtml+xml"/>',
+            '<itemref idref="c1"/>',
+        )
+        g = self._graph(opf, {"nav.xhtml": _nav(entries), "c1.xhtml": _doc("<p>x</p>")})
+        # the builder bounded the tree: no recursion error, the truncation
+        # flag names it, and downstream walkers stay shallow
+        self.assertTrue(g["nav"]["truncated"])
+
+    def test_duplicate_manifest_id_resolves_like_the_loader(self):
+        opf = _opf(
+            '<item id="c1" href="a.xhtml" media-type="application/xhtml+xml"/>'
+            '<item id="c1" href="b.xhtml" media-type="application/xhtml+xml"/>',
+            '<itemref idref="c1"/>',
+        )
+        g = self._graph(opf, {"a.xhtml": _doc("<p>a</p>"), "b.xhtml": _doc("<p>b</p>")})
+        # the loader keeps the LAST declaration (dict overwrite); the
+        # graph's spine row must agree, and both declarations stay listed
+        self.assertEqual(g["spine"][0]["path"], "b.xhtml")
+        self.assertTrue(g["spine"][0]["resolved"])
+        self.assertEqual(g["duplicates"]["manifest_ids"]["records"], ["c1"])
+        self.assertEqual(len(g["manifest"]["records"]), 2)
+
+    def test_manifest_section_carries_count_and_flag(self):
+        import bindery._graph as graph_mod
+
+        original = graph_mod._MAX_MANIFEST_ROWS
+        graph_mod._MAX_MANIFEST_ROWS = 2
+        try:
+            opf_many = _opf(
+                "".join(
+                    f'<item id="i{n}" href="c1.xhtml" '
+                    'media-type="application/xhtml+xml"/>'
+                    for n in range(4)
+                ),
+                '<itemref idref="c1"/>',
+            )
+            g = self._graph(opf_many, {"c1.xhtml": _doc("<p>x</p>")})
+        finally:
+            graph_mod._MAX_MANIFEST_ROWS = original
+        self.assertEqual(len(g["manifest"]["records"]), 2)
+        self.assertEqual(g["manifest"]["count"], 4)
+        self.assertTrue(g["manifest"]["truncated"])
 
 
 class TestInspectVerb(unittest.TestCase):

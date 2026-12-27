@@ -39,6 +39,7 @@ class Book:
         "obfuscated_declared",
         "protected",
         "conflicts",
+        "extra_docs_truncated",
         "opf",
         "opf_path",
         "rootfiles",
@@ -72,6 +73,7 @@ class Book:
         ncx_path=None,
         nav_html="",
         extra_docs=None,
+        extra_docs_truncated=False,
         rootfiles=None,
         opf_path="",
         image_dims=None,
@@ -139,6 +141,9 @@ class Book:
         # furniture, and a broken manifest can leave it all off the spine
         # (the Hothouse case: 53 content docs, a resolved spine of one).
         self.extra_docs = extra_docs if extra_docs is not None else {}
+        # True when the 64 MiB non-spine retention cap stopped the census
+        # early: consumers must not read extra_docs as a complete corpus.
+        self.extra_docs_truncated = extra_docs_truncated
         self._visible: list[str] | None = None
 
     def visible_texts(self) -> list[str]:
@@ -495,6 +500,7 @@ def load_book(path: Path) -> Book:
                 opf=None,
                 ncx=None,
                 nav_html="",
+                rootfiles=rootfiles,
             )
         base = os.path.dirname(opf_path)
 
@@ -587,6 +593,7 @@ def load_book(path: Path) -> Book:
         # capped: the contamination analyzer sweeps them (package junk can
         # sit entirely off the spine), nothing else reads them.
         extra_docs: dict[str, str] = {}
+        extra_docs_truncated = False
         extra_bytes = 0
         for name in names:
             if name in spine_set or not (
@@ -598,6 +605,9 @@ def load_book(path: Path) -> Book:
                 continue
             extra_bytes += len(blob)
             if extra_bytes > _MAX_EXTRA_HTML_BYTES:
+                # the retention cap stopped the census early; the flag
+                # travels so no consumer reads the corpus as complete
+                extra_docs_truncated = True
                 break
             extra_docs[name] = blob.decode("utf-8", "replace")
 
@@ -679,6 +689,7 @@ def load_book(path: Path) -> Book:
         ncx_path=ncx_path,
         nav_html=nav_html or "",
         extra_docs=extra_docs,
+        extra_docs_truncated=extra_docs_truncated,
         rootfiles=rootfiles,
         image_dims=image_dims,
     )

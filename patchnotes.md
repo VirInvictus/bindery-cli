@@ -35,7 +35,7 @@ split workflow will plan from.
   container rootfile for the graph. Planned next: #313 + #288, then #290 +
   #315; the surgical half parks behind #318's contract.
 
-Suite: 1707 tests.
+Suite: 1716 tests.
 
 ## v1.37.0 (2026-12-26): Expand encoding, entity, NFC, URI, and missing-script repairs
 

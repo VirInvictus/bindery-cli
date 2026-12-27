@@ -315,8 +315,8 @@ def _a11y_sections(advisory) -> None:
 def _chapters_sections(advisory) -> int:
     """The chapter-structure census (#289): report-only, like the a11y
     advisories. Rows carry the analyzer result as the fourth element
-    (issue #50's shape), and the verdict detail lines render under each
-    book so the console and the JSON record agree."""
+    (issue #50's shape); candidate counts come from the section's own
+    truthful count, not the capped list."""
     if not advisory:
         print(f"{GREEN}{BOLD}chapters CLEAN{RESET}: no chapter-structure advisories.")
         return 0
@@ -332,9 +332,11 @@ def _chapters_sections(advisory) -> int:
                 f"    largest doc {r['largest_doc']} "
                 f"({r['largest_doc_chars']} chars, {r['targets_in_largest']} targets)"
             )
-        for c in r["candidates"][:5]:
+        for c in r["candidates"]["records"][:5]:
             anchor = f"#{c['id']}" if c["id"] else ""
             print(f'    candidate: {c["doc"]}{anchor} h{c["level"]} "{c["text"]}"')
+        if r["candidates"]["count"] > 5:
+            print(f"    (+{r['candidates']['count'] - 5} more candidates)")
     return 0
 
 
