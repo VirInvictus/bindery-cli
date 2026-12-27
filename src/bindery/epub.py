@@ -29,6 +29,7 @@ from typing import BinaryIO, NamedTuple
 from urllib.parse import quote as url_quote
 from urllib.parse import unquote
 from xml.etree import ElementTree as ET
+from xml.parsers import expat
 from xml.sax.saxutils import escape as _xml_escape
 from xml.sax.saxutils import unescape as _xml_unescape
 
@@ -38,6 +39,7 @@ from ._epub2_markup import (
     convert_legacy_markup,
     dedupe_landmarks,
     fix_body_role,
+    prune_empty_nav,
     repair_markup,
     style_hazards,
 )
@@ -432,6 +434,9 @@ class RepairFlags:
     fix_opf_scheme: bool = False
     fix_cover: bool = False
     fix_ncx_ref: bool = False
+    fix_ncx_structure: bool = False
+    recover_uid_from_ncx: bool = False
+    prune_empty_nav: bool = False
     dedupe_opf_entries: bool = False
     strip_empty_identifiers: bool = False
     fix_spine_mimes: bool = False
@@ -1548,6 +1553,641 @@ _PACKAGE_TAG_RE = re.compile(
 )
 _EMPTY_IDENTIFIER_CLOSE_RE = re.compile(r"\s*</dc:identifier\s*>", re.IGNORECASE)
 _CONTENT_SUFFIX_RE = re.compile(r"""\.(xhtml|html|htm)$""", re.IGNORECASE)
+
+
+def fix_spine_toc_stale(opf_text: str) -> tuple[str, int]:
+    """Repair a missing, empty, dangling, or wrong-type ``<spine toc=...>``
+    attribute when the manifest declares exactly one NCX item (issue #297).
+
+    A valid ``toc`` attribute that already references the single
+    ``application/x-dtbncx+xml`` manifest item is untouched. Zero or multiple
+    NCX items, malformed XML, or multiple spines/manifests refuse cleanly.
+    """
+    root = _structural_package(opf_text)
+    if root is None:
+        return opf_text, 0
+    manifests = root.findall(f"./{_OPF_XML}manifest")
+    spines = root.findall(f"./{_OPF_XML}spine")
+    if len(manifests) != 1 or len(spines) != 1:
+        return opf_text, 0
+    manifest_types: dict[str, str] = {}
+    ncx_ids: list[str] = []
+    for item in manifests[0].findall(f"./{_OPF_XML}item"):
+        item_id = (item.get("id") or "").strip()
+        media = (item.get("media-type") or "").strip().lower()
+        if item_id:
+            manifest_types[item_id] = media
+            if media == "application/x-dtbncx+xml":
+                ncx_ids.append(item_id)
+    if len(ncx_ids) != 1:
+        return opf_text, 0
+    target_id = ncx_ids[0]
+    markup = _mask_protected(opf_text)
+    spine = _SPINE_TAG_RE.search(markup)
+    if spine is None:
+        return opf_text, 0
+    tag = opf_text[spine.start() : spine.end()]
+    toc_attr = next(
+        (
+            (quote, value, start, end)
+            for name, quote, value, _, _, start, end in walk_attrs(tag, 1)
+            if name.lower() == "toc"
+        ),
+        None,
+    )
+    if toc_attr is None:
+        end_tok = "/>" if tag.endswith("/>") else ">"
+        escaped = _attr_escape(target_id, '"')
+        new_tag = tag[: -len(end_tok)].rstrip() + f' toc="{escaped}"' + end_tok
+        return opf_text[: spine.start()] + new_tag + opf_text[spine.end() :], 1
+    quote, value, val_start, val_end = toc_attr
+    if not quote:
+        return opf_text, 0
+    decoded = _decode_numeric_refs(_xml_unescape(value, _XML_ATTR_ENTITIES))
+    if manifest_types.get(decoded) == "application/x-dtbncx+xml":
+        return opf_text, 0
+    escaped = _attr_escape(target_id, quote)
+    new_tag = tag[:val_start] + escaped + tag[val_end:]
+    return opf_text[: spine.start()] + new_tag + opf_text[spine.end() :], 1
+
+
+def prune_empty_guide(opf_text: str) -> tuple[str, int]:
+    """Remove strictly empty ``<guide>`` containers from an OPF package (issue #303).
+
+    Refuses any ``<guide>`` that carries child elements, visible text, an
+    ``id``/``xml:id`` attribute, or XML comments/CDATA.
+    """
+    if "guide" not in opf_text.lower():
+        return opf_text, 0
+    if re.search(r"<!\s*(?:DOCTYPE|ENTITY)\b", opf_text, re.IGNORECASE):
+        return opf_text, 0
+    raw = opf_text.encode("utf-8")
+    parser = expat.ParserCreate(namespace_separator="\x1f")
+    parser.namespace_prefixes = True
+    stack: list[dict] = []
+    guides: list[dict] = []
+
+    def start(name: str, attrs: dict[str, str]) -> None:
+        parts = name.split("\x1f")
+        uri, local = parts[:2] if len(parts) > 1 else ("", name)
+        node = {
+            "local": local,
+            "uri": uri,
+            "attrs": attrs,
+            "start": parser.CurrentByteIndex,
+            "close": -1,
+            "has_child": False,
+            "has_text": False,
+        }
+        if stack:
+            stack[-1]["has_child"] = True
+        stack.append(node)
+        if local == "guide" and uri in ("", "http://www.idpf.org/2007/opf"):
+            guides.append(node)
+
+    def end(_name: str) -> None:
+        stack.pop()["close"] = parser.CurrentByteIndex
+
+    def data(value: str) -> None:
+        if stack and value.strip():
+            stack[-1]["has_text"] = True
+
+    parser.StartElementHandler = start
+    parser.EndElementHandler = end
+    parser.CharacterDataHandler = data
+    try:
+        parser.Parse(raw, True)
+    except (expat.ExpatError, ValueError):
+        return opf_text, 0
+
+    xml_id_key = "http://www.w3.org/XML/1998/namespace\x1fid"
+    edits: list[tuple[int, int]] = []
+    for node in guides:
+        if node["has_child"] or node["has_text"]:
+            continue
+        if node["attrs"].get("id") or node["attrs"].get(xml_id_key):
+            continue
+        end_pos = raw.index(b">", node["close"]) + 1
+        span = raw[node["start"] : end_pos]
+        if b"<!--" in span or b"<![CDATA[" in span:
+            continue
+        s = node["start"]
+        while s > 0 and raw[s - 1 : s] in (b" ", b"\t"):
+            s -= 1
+        if s > 0 and raw[s - 1 : s] == b"\n":
+            s -= 1
+            if s > 0 and raw[s - 1 : s] == b"\r":
+                s -= 1
+        edits.append((s, end_pos))
+    if not edits:
+        return opf_text, 0
+    out = raw
+    for s, e in reversed(edits):
+        out = out[:s] + out[e:]
+    return out.decode("utf-8"), len(edits)
+
+
+def fix_ncx_structure_doc(
+    ncx_text: str, sync_uid: str | None = None
+) -> tuple[str, dict[str, int]]:
+    """Repair deterministic NCX structural omissions and duplicates (issue #297).
+
+    Handles:
+    - missing or empty ``version`` on ``<ncx>`` (adds ``version="2005-1"``),
+    - missing or empty ``id`` on ``<navPoint>``, ``<pageTarget>``, ``<navTarget>``,
+    - duplicate ``id`` values across NCX elements when no ``idref`` or fragment
+      reference targets that id (first occurrence keeps the name),
+    - missing ``<meta name="dtb:uid" content="..."/>`` inside ``<head>`` when a
+      unique OPF identifier is supplied (refuses conflicting multiple UID metas).
+    """
+    if re.search(r"<!\s*(?:DOCTYPE|ENTITY)\b", ncx_text, re.IGNORECASE):
+        return ncx_text, {}
+    raw = ncx_text.encode("utf-8")
+    parser = expat.ParserCreate(namespace_separator="\x1f")
+    parser.namespace_prefixes = True
+    elements: list[dict] = []
+    stack: list[dict] = []
+
+    def start(name: str, attrs: dict[str, str]) -> None:
+        parts = name.split("\x1f")
+        uri, local = parts[:2] if len(parts) > 1 else ("", name)
+        prefix = f"{parts[2]}:" if len(parts) == 3 else ""
+        node = {
+            "local": local,
+            "uri": uri,
+            "prefix": prefix,
+            "attrs": attrs,
+            "start": parser.CurrentByteIndex,
+            "close": -1,
+            "parent": stack[-1] if stack else None,
+        }
+        stack.append(node)
+        elements.append(node)
+
+    def end(_name: str) -> None:
+        stack.pop()["close"] = parser.CurrentByteIndex
+
+    parser.StartElementHandler = start
+    parser.EndElementHandler = end
+    try:
+        parser.Parse(raw, True)
+    except (expat.ExpatError, ValueError):
+        return ncx_text, {}
+
+    if not elements or elements[0]["local"] != "ncx":
+        return ncx_text, {}
+
+    xml_id_key = "http://www.w3.org/XML/1998/namespace\x1fid"
+    start_tag_re = re.compile(rb"""<[\w.:-]+(?:"[^"]*"|'[^']*'|[^>"'])*+>""")
+
+    used_ids: set[str] = set()
+    referenced_ids: set[str] = set()
+    id_occurrences: dict[str, int] = Counter()
+    for node in elements:
+        for k, v in node["attrs"].items():
+            local_attr = k.split("\x1f")[1] if "\x1f" in k else k
+            if k in ("id", xml_id_key):
+                if v:
+                    used_ids.add(v)
+                    if k == "id":
+                        id_occurrences[v] += 1
+            else:
+                if local_attr.lower() == "idref" and v:
+                    referenced_ids.add(v)
+                elif "#" in v:
+                    frag = v.partition("#")[2]
+                    if frag:
+                        referenced_ids.add(frag)
+
+    edits: list[tuple[int, int, bytes]] = []
+    counts: dict[str, int] = {}
+
+    def _next_id(prefix_name: str, start_num: int = 1) -> str:
+        n = start_num
+        while (cand := f"{prefix_name}{n}") in used_ids:
+            n += 1
+        used_ids.add(cand)
+        return cand
+
+    # 1. Missing or empty version on root <ncx>
+    root = elements[0]
+    root_ver = root["attrs"].get("version")
+    if root_ver is None or not root_ver.strip():
+        m = start_tag_re.match(raw, root["start"])
+        if m is not None:
+            tag = m[0].decode("utf-8")
+            if root_ver is None:
+                name_end = re.match(r"<[\w.:-]+", tag).end()
+                new_tag = tag[:name_end] + ' version="2005-1"' + tag[name_end:]
+            else:
+                ver_attr = next(
+                    (
+                        (s, e)
+                        for k, q, _, _, _, s, e in walk_attrs(tag, 1)
+                        if k == "version" and q
+                    ),
+                    None,
+                )
+                new_tag = (
+                    tag[: ver_attr[0]] + "2005-1" + tag[ver_attr[1] :]
+                    if ver_attr is not None
+                    else tag
+                )
+            if new_tag != tag:
+                edits.append((m.start(), m.end(), new_tag.encode("utf-8")))
+                counts["ncx_version_added"] = 1
+
+    # 2 & 3. Missing navPoint/pageTarget/navTarget IDs and duplicate IDs
+    seen_ids: set[str] = set()
+    id_required_prefix = {
+        "navPoint": "navpoint-",
+        "pageTarget": "pagetarget-",
+        "navTarget": "navtarget-",
+    }
+    for node in elements:
+        if node is root:
+            continue
+        m = start_tag_re.match(raw, node["start"])
+        if m is None:
+            continue
+        tag = m[0].decode("utf-8")
+        cur_id = node["attrs"].get("id")
+        if node["local"] in id_required_prefix and (
+            cur_id is None or not cur_id.strip()
+        ):
+            fresh = _next_id(id_required_prefix[node["local"]])
+            if cur_id is None:
+                name_end = re.match(r"<[\w.:-]+", tag).end()
+                new_tag = tag[:name_end] + f' id="{fresh}"' + tag[name_end:]
+            else:
+                id_span = next(
+                    (
+                        (s, e)
+                        for k, q, _, _, _, s, e in walk_attrs(tag, 1)
+                        if k == "id" and q
+                    ),
+                    None,
+                )
+                new_tag = (
+                    tag[: id_span[0]] + fresh + tag[id_span[1] :]
+                    if id_span is not None
+                    else tag
+                )
+            if new_tag != tag:
+                edits.append((m.start(), m.end(), new_tag.encode("utf-8")))
+                counts["ncx_missing_ids_added"] = (
+                    counts.get("ncx_missing_ids_added", 0) + 1
+                )
+        elif cur_id and id_occurrences[cur_id] > 1:
+            if cur_id not in seen_ids:
+                seen_ids.add(cur_id)
+            elif cur_id not in referenced_ids:
+                fresh = _next_id(f"{cur_id}_", 2)
+                id_span = next(
+                    (
+                        (s, e)
+                        for k, q, _, _, _, s, e in walk_attrs(tag, 1)
+                        if k == "id" and q
+                    ),
+                    None,
+                )
+                if id_span is not None:
+                    new_tag = tag[: id_span[0]] + fresh + tag[id_span[1] :]
+                    edits.append((m.start(), m.end(), new_tag.encode("utf-8")))
+                    counts["ncx_dup_ids_renamed"] = (
+                        counts.get("ncx_dup_ids_renamed", 0) + 1
+                    )
+
+    # 4. Missing dtb:uid meta inside <head> when a unique OPF UID is known
+    decoded_uid = (
+        _decode_numeric_refs(_xml_unescape(sync_uid, _XML_ATTR_ENTITIES)).strip()
+        if sync_uid
+        else ""
+    )
+    if decoded_uid:
+        heads = [
+            node
+            for node in elements
+            if node["local"] == "head" and node["parent"] is root
+        ]
+        if len(heads) == 1:
+            head = heads[0]
+            uid_metas = [
+                node
+                for node in elements
+                if node["local"] == "meta"
+                and node["parent"] is head
+                and node["attrs"].get("name") == "dtb:uid"
+            ]
+            if not uid_metas:
+                m = start_tag_re.match(raw, head["start"])
+                if m is not None:
+                    escaped = _attr_escape(decoded_uid, '"')
+                    pfx = head["prefix"]
+                    meta_xml = f'<{pfx}meta name="dtb:uid" content="{escaped}"/>'
+                    if m[0].endswith(b"/>"):
+                        open_tag = m[0][:-2].rstrip() + b">"
+                        close_tag = f"</{pfx}head>".encode()
+                        replacement = open_tag + meta_xml.encode("utf-8") + close_tag
+                        edits.append((m.start(), m.end(), replacement))
+                    else:
+                        edits.append((m.end(), m.end(), meta_xml.encode("utf-8")))
+                    counts["ncx_uid_inserted"] = 1
+
+    if not edits:
+        return ncx_text, {}
+    out = raw
+    for s, e, rep in sorted(edits, key=lambda item: (item[0], item[1]), reverse=True):
+        out = out[:s] + rep + out[e:]
+    return out.decode("utf-8"), counts
+
+
+def _discover_unambiguous_ncx_uid(
+    zin: EpubArchive, opf_name: str, opf_text: str
+) -> str | None:
+    """Return the single unambiguous NCX ``dtb:uid`` value for OPF recovery
+    (issue #298), or None on any ambiguity, protection descriptor, multiple
+    rootfiles, or contradictory metadata."""
+    names = zin.namelist()
+    if any(
+        n.casefold() in ("meta-inf/encryption.xml", "meta-inf/signatures.xml")
+        for n in names
+    ):
+        return None
+    if "META-INF/container.xml" in zin.namelist():
+        try:
+            container = zin.read_text("META-INF/container.xml")
+        except _ARCHIVE_TEXT_ERRORS:
+            return None
+        rootfile_tags = [
+            tag[0]
+            for tag in _START_TAG_RE.finditer(_mask_protected(container))
+            if _ROOTFILE_TAG_RE.match(tag[0]) is not None
+        ]
+        if len(rootfile_tags) != 1:
+            return None
+    root = _structural_package(opf_text)
+    if root is None:
+        return None
+    if (
+        len(root.findall(f"./{_OPF_XML}metadata")) != 1
+        or len(root.findall(f"./{_OPF_XML}manifest")) != 1
+        or len(root.findall(f"./{_OPF_XML}spine")) > 1
+    ):
+        return None
+    ncx_items = [
+        item
+        for item in root.findall(f"./{_OPF_XML}manifest/{_OPF_XML}item")
+        if (item.get("media-type") or "").strip().lower() == "application/x-dtbncx+xml"
+    ]
+    if len(ncx_items) != 1:
+        return None
+    archive_ncxs = [n for n in names if n.lower().endswith(".ncx")]
+    if len(archive_ncxs) > 1:
+        return None
+    ncx_item = ncx_items[0]
+    ncx_id = (ncx_item.get("id") or "").strip()
+    ncx_href = (ncx_item.get("href") or "").strip()
+    if not ncx_href:
+        return None
+    spine = root.find(f"./{_OPF_XML}spine")
+    if spine is not None:
+        spine_toc = (spine.get("toc") or "").strip()
+        if spine_toc and ncx_id and spine_toc != ncx_id:
+            manifest_ids = {
+                item.get("id")
+                for item in root.findall(f"./{_OPF_XML}manifest/{_OPF_XML}item")
+                if item.get("id")
+            }
+            if spine_toc in manifest_ids:
+                return None
+    resolved = _resolve_href(
+        posixpath.dirname(opf_name), ncx_href.replace("&", "&amp;")
+    )
+    if resolved is None:
+        return None
+    raw_name = zin.raw_names.get(resolved)
+    if raw_name is None:
+        return None
+    try:
+        ncx_text = zin.read_text(raw_name)
+    except _ARCHIVE_TEXT_ERRORS:
+        return None
+    ncx_root = _parse_static_xml(ncx_text)
+    if ncx_root is None or ncx_root.tag.rpartition("}")[2] != "ncx":
+        return None
+    heads = [c for c in ncx_root if c.tag.rpartition("}")[2] == "head"]
+    if len(heads) != 1:
+        return None
+    uid_metas = [
+        m
+        for m in heads[0]
+        if m.tag.rpartition("}")[2] == "meta" and m.get("name") == "dtb:uid"
+    ]
+    if len(uid_metas) != 1:
+        return None
+    uid = (uid_metas[0].get("content") or "").strip()
+    if not uid or any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in uid):
+        return None
+    return uid
+
+
+def recover_uid_from_ncx(opf_text: str, ncx_uid: str | None) -> tuple[str, int]:
+    """Restore a missing or empty package ``dc:identifier`` from an unambiguous
+    NCX ``dtb:uid`` value (issue #298).
+
+    Never invents an identifier, never replaces a nonempty ``dc:identifier``,
+    and never selects among multiple candidates.
+    """
+    if not ncx_uid or not ncx_uid.strip():
+        return opf_text, 0
+    uid_val = ncx_uid.strip()
+    if any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in uid_val):
+        return opf_text, 0
+    root = _structural_package(opf_text)
+    if root is None:
+        return opf_text, 0
+    metadatas = root.findall(f"./{_OPF_XML}metadata")
+    if len(metadatas) != 1:
+        return opf_text, 0
+    counts = _package_ids(root)
+    if any(c > 1 for c in counts.values()):
+        return opf_text, 0
+    identifiers = list(metadatas[0].findall(f"./{_DC_XML}identifier"))
+    if any(len(el) or "".join(el.itertext()).strip() for el in identifiers):
+        return opf_text, 0
+    escaped_text = _xml_escape(uid_val)
+    declared_uid_id = (root.get("unique-identifier") or "").strip()
+
+    if identifiers:
+        # Case B: empty declared target only when unambiguous
+        if not declared_uid_id or _is_invalid_ncname(declared_uid_id):
+            return opf_text, 0
+        matching = [el for el in identifiers if el.get("id") == declared_uid_id]
+        if len(matching) != 1 or len(identifiers) != 1:
+            return opf_text, 0
+        raw = opf_text.encode("utf-8")
+        parser = expat.ParserCreate(namespace_separator="\x1f")
+        target_span: list[tuple[int, int]] = []
+        stack: list[tuple[str, str, int]] = []
+
+        def start(name: str, attrs: dict[str, str]) -> None:
+            parts = name.split("\x1f")
+            uri, local = parts[:2] if len(parts) > 1 else ("", name)
+            stack.append((uri, local, parser.CurrentByteIndex))
+            if (
+                uri == "http://purl.org/dc/elements/1.1/"
+                and local == "identifier"
+                and attrs.get("id") == declared_uid_id
+            ):
+                target_span.append((parser.CurrentByteIndex, -1))
+
+        def end(_name: str) -> None:
+            uri, local, s = stack.pop()
+            if (
+                target_span
+                and target_span[-1][0] == s
+                and target_span[-1][1] == -1
+                and uri == "http://purl.org/dc/elements/1.1/"
+                and local == "identifier"
+            ):
+                target_span[-1] = (s, parser.CurrentByteIndex)
+
+        parser.StartElementHandler = start
+        parser.EndElementHandler = end
+        try:
+            parser.Parse(raw, True)
+        except (expat.ExpatError, ValueError):
+            return opf_text, 0
+        if len(target_span) != 1:
+            return opf_text, 0
+        s, close_pos = target_span[0]
+        open_end = raw.index(b">", s) + 1
+        if raw[open_end - 2 : open_end] == b"/>":
+            tag_name = re.match(rb"<([\w.:-]+)", raw[s:open_end])[1]
+            rebuilt = (
+                raw[s : open_end - 2].rstrip()
+                + b">"
+                + escaped_text.encode("utf-8")
+                + b"</"
+                + tag_name
+                + b">"
+            )
+            candidate = (raw[:s] + rebuilt + raw[open_end:]).decode("utf-8")
+        else:
+            candidate = (
+                raw[:open_end] + escaped_text.encode("utf-8") + raw[close_pos:]
+            ).decode("utf-8")
+    else:
+        # Case A: zero dc:identifier elements
+        if (
+            declared_uid_id
+            and not _is_invalid_ncname(declared_uid_id)
+            and declared_uid_id not in counts
+        ):
+            target_id = declared_uid_id
+            need_pkg_edit = False
+        else:
+            target_id = "bookid"
+            n = 2
+            while target_id in counts:
+                target_id = f"bookid_{n}"
+                n += 1
+            need_pkg_edit = True
+
+        opening = _root_markup(opf_text, "package")
+        if opening is None:
+            return opf_text, 0
+        raw = opf_text.encode("utf-8")
+        parser = expat.ParserCreate(namespace_separator="\x1f")
+        meta_span: list[tuple[int, int]] = []
+        stack_m: list[tuple[str, str, int]] = []
+
+        def m_start(name: str, _attrs: dict[str, str]) -> None:
+            parts = name.split("\x1f")
+            uri, local = parts[:2] if len(parts) > 1 else ("", name)
+            stack_m.append((uri, local, parser.CurrentByteIndex))
+            if uri == "http://www.idpf.org/2007/opf" and local == "metadata":
+                meta_span.append((parser.CurrentByteIndex, -1))
+
+        def m_end(_name: str) -> None:
+            uri, local, s = stack_m.pop()
+            if (
+                meta_span
+                and meta_span[-1][0] == s
+                and meta_span[-1][1] == -1
+                and uri == "http://www.idpf.org/2007/opf"
+                and local == "metadata"
+            ):
+                meta_span[-1] = (s, parser.CurrentByteIndex)
+
+        parser.StartElementHandler = m_start
+        parser.EndElementHandler = m_end
+        try:
+            parser.Parse(raw, True)
+        except (expat.ExpatError, ValueError):
+            return opf_text, 0
+        if len(meta_span) != 1:
+            return opf_text, 0
+        ms, mclose = meta_span[0]
+        mopen_end = raw.index(b">", ms) + 1
+        pkg_tag = opening[0]
+        meta_tag = raw[ms:mopen_end].decode("utf-8")
+        dc_bound = any(
+            k == "xmlns:dc" and v == "http://purl.org/dc/elements/1.1/"
+            for source in (pkg_tag, meta_tag)
+            for k, q, v, *_ in walk_attrs(source, 1)
+            if q
+        )
+        ns_attr = "" if dc_bound else ' xmlns:dc="http://purl.org/dc/elements/1.1/"'
+        elem = (
+            f'<dc:identifier{ns_attr} id="{target_id}">{escaped_text}</dc:identifier>'
+        )
+        if raw[mopen_end - 2 : mopen_end] == b"/>":
+            tag_name = re.match(rb"<([\w.:-]+)", raw[ms:mopen_end])[1]
+            rebuilt_meta = (
+                raw[ms : mopen_end - 2].rstrip()
+                + b">"
+                + elem.encode("utf-8")
+                + b"</"
+                + tag_name
+                + b">"
+            )
+            candidate_raw = raw[:ms] + rebuilt_meta + raw[mopen_end:]
+        else:
+            candidate_raw = raw[:mclose] + elem.encode("utf-8") + raw[mclose:]
+        candidate = candidate_raw.decode("utf-8")
+        if need_pkg_edit:
+            pkg_open = _root_markup(candidate, "package")
+            if pkg_open is None:
+                return opf_text, 0
+            token = next(
+                (
+                    (s, e)
+                    for key, q, _, _, _, s, e in walk_attrs(
+                        pkg_open[0], pkg_open.end("name") - pkg_open.start()
+                    )
+                    if key == "unique-identifier" and q
+                ),
+                None,
+            )
+            if token is None:
+                pos = pkg_open.end("name")
+                candidate = (
+                    candidate[:pos]
+                    + f' unique-identifier="{target_id}"'
+                    + candidate[pos:]
+                )
+            else:
+                s, e = (pkg_open.start() + offset for offset in token)
+                candidate = candidate[:s] + target_id + candidate[e:]
+
+    if _structural_package(candidate) is None:
+        return opf_text, 0
+    read_back = opf_unique_id(candidate)
+    if read_back is None or not _uid_text_eq(read_back, uid_val):
+        return opf_text, 0
+    return candidate, 1
 
 
 def fix_spine_toc_ref(opf_text: str) -> tuple[str, int]:
@@ -4584,9 +5224,19 @@ def sync_ncx_uid(ncx_text: str, uid: str) -> tuple[str, bool]:
     re-wrote, and the serialized insertion would have double-encoded).
     """
     masked = _mask_protected(ncx_text)
-    cur = _DTB_UID_RE.search(masked) or _DTB_UID_RE_REV.search(masked)
-    if not cur:
+    all_matches = list(_DTB_UID_RE.finditer(masked)) + list(
+        _DTB_UID_RE_REV.finditer(masked)
+    )
+    if not all_matches:
         return ncx_text, False
+    distinct_nonempty = {
+        _decode_numeric_refs(_xml_unescape(m.group(3), _XML_ATTR_ENTITIES)).strip()
+        for m in all_matches
+    } - {""}
+    if len(distinct_nonempty) > 1:
+        # Conflicting dtb:uid declarations: refuse to overwrite.
+        return ncx_text, False
+    cur = min(all_matches, key=lambda m: m.start())
     if _uid_text_eq(cur.group(3), uid):
         return ncx_text, False
 
@@ -4917,6 +5567,14 @@ def _content_fix_pipeline(
         text, n = dedupe_landmarks(text, landmark)
         if n:
             counts["duplicate_landmarks_removed"] = n
+    if (
+        flags.prune_empty_nav
+        and ctx.pkg_major == 3
+        and _norm_path(src_doc_name) in ctx.nav_documents
+    ):
+        text, n = prune_empty_nav(text)
+        if n:
+            counts["empty_navs_pruned"] = n
     if flags.body_role and ctx.pkg_major == 3:
         styles = _STYLE_BLOCK_RE.findall(text)
         text, n = fix_body_role(
@@ -5004,6 +5662,7 @@ class _RepairProfile:
     major: int | None
     wired_uid: str | None
     flags: RepairFlags
+    recovered_ncx_uid: str | None = None
 
     @property
     def directory(self) -> str:
@@ -5059,12 +5718,25 @@ def _read_repair_profile(zin: EpubArchive, flags: RepairFlags) -> _RepairProfile
     # when uid is "" (the non-strict-UTF-8 OPF case: never drive a
     # mojibake uid into the NCX).
     wired_uid = None
+    recovered_ncx_uid = None
     if any(name.casefold() == "meta-inf/encryption.xml" for name in zin.namelist()):
         # The package UID is the font-obfuscation key: changing which
         # identifier it names would leave every obfuscated font unreadable.
-        flags = replace(flags, rewire_package_uid=False, unique_identifier=False)
+        flags = replace(
+            flags,
+            rewire_package_uid=False,
+            unique_identifier=False,
+            recover_uid_from_ncx=False,
+        )
     if uid is None and probe_opf is not None:
-        if flags.rewire_package_uid:
+        if flags.recover_uid_from_ncx and opf is not None:
+            cand_uid = _discover_unambiguous_ncx_uid(zin, opf, probe_opf)
+            if cand_uid is not None:
+                proposed, fixed = recover_uid_from_ncx(probe_opf, cand_uid)
+                if fixed:
+                    recovered_ncx_uid = cand_uid
+                    wired_uid = opf_unique_id(proposed)
+        if wired_uid is None and flags.rewire_package_uid:
             proposed, fixed = rewire_package_uid(probe_opf)
             if fixed:
                 wired_uid = opf_unique_id(proposed)
@@ -5075,7 +5747,9 @@ def _read_repair_profile(zin: EpubArchive, flags: RepairFlags) -> _RepairProfile
                 else probe_opf
             )
             wired_uid = opf_unique_id(fix_unique_identifier_wiring(cand_opf)[0])
-    return _RepairProfile(opf, opf_text, uid, pkg_major, wired_uid, flags)
+    return _RepairProfile(
+        opf, opf_text, uid, pkg_major, wired_uid, flags, recovered_ncx_uid
+    )
 
 
 def _index_content_entries(
@@ -5660,6 +6334,12 @@ def _rewrite_ncx(
         text, n = fix_ncx_ids(text)
         if n:
             counts["fix_ncx_ids"] = n
+    if census.flags.fix_ncx_structure:
+        text, ncx_counts = fix_ncx_structure_doc(
+            text, sync_uid=profile.uid or profile.wired_uid
+        )
+        if ncx_counts:
+            counts.update(ncx_counts)
     if census.flags.id_colons:
         text, n = fix_ncx_src_fragments(text)
         if n:
@@ -5792,6 +6472,11 @@ def _rewrite_opf(
         if n:
             report.add({"package_version_fixed": n})
             opf_changed = True
+    if census.flags.recover_uid_from_ncx and profile.recovered_ncx_uid is not None:
+        text, n = recover_uid_from_ncx(text, profile.recovered_ncx_uid)
+        if n:
+            report.add({"package_uid_recovered_from_ncx": n})
+            opf_changed = True
     if census.flags.rewire_package_uid and profile.wired_uid is not None:
         text, n = rewire_package_uid(text)
         if n:
@@ -5840,6 +6525,11 @@ def _rewrite_opf(
         text, n = fix_spine_toc_ref(text)
         if n:
             report.add({"spine_toc_wired": n})
+            opf_changed = True
+    if census.flags.fix_ncx_structure:
+        text, n = fix_spine_toc_stale(text)
+        if n:
+            report.add({"spine_toc_repaired": n})
             opf_changed = True
     if census.flags.fix_opf_scheme:
         # With the version gate: the attribute is EPUB 2 vocabulary on a
@@ -5975,6 +6665,11 @@ def _rewrite_opf(
         text, n = prune_guide_refs_to(text, profile.directory, set(census.stub_hrefs))
         if n:
             report.add({"stub_guide_refs_dropped": n})
+            opf_changed = True
+    if census.flags.prune_empty_nav:
+        text, n = prune_empty_guide(text)
+        if n:
+            report.add({"empty_guides_pruned": n})
             opf_changed = True
     if census.flags.fix_media_types:
 
@@ -6311,6 +7006,8 @@ def repair_epub(
         or flags.legacy_markup
         or flags.strip_epub3_attrs
         or flags.landmark_dupes
+        or flags.prune_empty_nav
+        or flags.recover_uid_from_ncx
         or flags.body_role
         or flags.fix_media_types
         or flags.url_spaces
@@ -6415,7 +7112,7 @@ def repair_epub(
         # Build the content inputs after the source and output layouts settle.
         # With anchor cleanup, the prepared text supplies both the census and the writer.
         nav_documents: set[str] = set()
-        if stub_hrefs and profile.text is not None:
+        if (stub_hrefs or flags.prune_empty_nav) and profile.text is not None:
             for item in _ITEM_TAG_RE.finditer(_mask_protected(profile.text)):
                 attrs = _quoted_attrs(item[0])
                 if "nav" in attrs.get("properties", "").split():

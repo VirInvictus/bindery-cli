@@ -112,6 +112,7 @@ jobs:
           tests.test_matcher_hardening tests.test_opf_hygiene tests.test_space_renames
           tests.test_help tests.test_doctor_json tests.test_xml_hardening tests.test_a11y
           tests.test_cover_tocdrift tests.test_protection tests.test_iterative
+          tests.test_nav_uid_repairs
   plugin-compat:
     name: Parse-check the plugin zip under the interpreters Calibre embeds
     runs-on: ubuntu-latest
