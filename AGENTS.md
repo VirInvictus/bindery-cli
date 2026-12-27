@@ -37,7 +37,7 @@ runs `python -m oceanstrip` is dead.
   core is exactly five well-formedness fixes (prolog junk, duplicate `xmlns`, bare
   `&`, named entities, void self-closing), the NCX pipeline, and the mimetype fix.
   Every core fix must render identically to the author's intent: never add, remove,
-  or reorder visible content. Everything else is opt-in (75 structural repairs, four
+  or reorder visible content. Everything else is opt-in (79 structural repairs, four
   lossy strips, six safe opt-ins; the inventory is `_REPAIR_FLAG_TABLE`
   and spec.md). A new fix never touches content without its own flag. If a candidate
   repair cannot be made deterministically safe, it does not belong here: report it
@@ -92,6 +92,7 @@ house convention for live-library-free testing across the Calibre CLI repos
 | `test_nav_uid_repairs.py` | NCX structure completion (`#297`), OPF UID recovery from NCX (`#298`), and empty optional nav/guide pruning (`#303`), including real EPUBCheck verification |
 | `test_ocf_metadata_repairs.py` | OPF metadata lexemes/empty optional DC (`#299`), byte-verified media types (`#309`), OCF hygiene (`#310`), and version grammar (`#311`), including real EPUBCheck verification |
 | `test_css_repairs.py` | CSS syntax EOF/charset (`#293`), legacy EPUB 2 CSS (`#294`), and missing CSS image / inline font-face repairs (`#295`), including real EPUBCheck verification |
+| `test_markup_repairs.py` | SVG/FXL viewport casing (`#296`), XHTML lang/dir (`#300`), malformed nested lists (`#301`), and narrowly invalid legacy attrs (`#302`), including real EPUBCheck verification |
 | `test_protection.py` | The signed and encrypted refusals at every entry point, and the font exceptions |
 | `test_a11y.py` | The advisory a11y analyzer: the alt census, the root-language check, the metadata absence, the link-hygiene shapes |
 | `test_upgrade.py` | The 2.0-C readiness ports: the guide-to-landmark map and the root `xml:lang` to `lang` sync |
@@ -195,6 +196,7 @@ implement.
 | `src/bindery/validate.py` | Validator wrappers, `gate`, `no_worse`, `oracle_timeout_for`, the epubcheck daemon |
 | `src/bindery/_epub2_markup.py` | The table, blockquote, body-run, anchor, legacy-markup, landmark and body-role repairs, and the stylesheet check they rely on (vendored) |
 | `src/bindery/_css_repairs.py` | Token-aware CSS syntax, legacy EPUB 2 CSS, and missing CSS image repairs (vendored) |
+| `src/bindery/_markup_repairs.py` | SVG/FXL viewport casing, XHTML lang/dir, malformed nested lists, and narrowly invalid legacy attribute repairs (vendored) |
 | `src/bindery/__main__.py` | `python -m bindery` |
 | `src/bindery/_config.py` | The saved per-user repair oracle |
 | `src/bindery/_archive.py` | Archive access, bounded source text caching, and `resolve_href` |

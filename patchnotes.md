@@ -1,5 +1,45 @@
 # bindery-cli Patch Notes
 
+## v1.36.0 (2026-12-26): Repair SVG casing, XHTML language/direction, nested lists, and legacy markup
+
+Four opt-in markup and attribute repairs covering SVG and fixed-layout
+viewport casing, XHTML/SVG language and direction consistency, malformed
+nested lists, and narrowly invalid legacy attributes.
+
+- `--fix-svg-casing` restores recognized camelCase SVG element and attribute
+  names (`viewBox`, `preserveAspectRatio`, `linearGradient`, `clipPath`,
+  filter primitives, and peers) in both standalone `.svg` documents and
+  inline `<svg>` subtrees, and normalizes a single non-lowercase
+  `<meta name="VIEWPORT">` tag on EPUB 3 fixed-layout XHTML documents when
+  explicit `width` and `height` dimensions are already present. Lookalikes in
+  non-SVG namespaces, canonical attribute collisions, scripted documents,
+  CSS-selected names, and ambiguous multiple viewport records stay untouched
+  (issue #296).
+- `--fix-lang-dir` repairs version-aware XHTML and SVG language and direction
+  attributes: lowercases case-only invalid `dir` values (`ltr`/`rtl` on
+  EPUB 2; `ltr`/`rtl`/`auto` on EPUB 3), removes empty disallowed
+  `xml:lang=""`/`lang=""` on EPUB 2 when no ancestor sets a language to reset,
+  promotes valid bare `lang` to `xml:lang` on EPUB 2, and synchronizes paired
+  `lang`/`xml:lang` on EPUB 3 when one value is valid BCP 47 and the other is
+  empty. Intentional language resets, conflicting populated pairs, scripted
+  documents, and CSS-selected attributes stay untouched (issue #300).
+- `--fix-nested-lists` attaches malformed direct-child `<ol>`/`<ul>` sub-lists
+  inside another list to their immediately preceding `<li>` sibling by moving
+  `</li>` past the consecutive sub-list run, preserving attributes, comments,
+  IDs, and numbering. Orphan sub-lists, self-closing `<li/>`, scripted
+  documents, and stylesheets using structural list selectors or CSS list
+  counters are refused (issue #301).
+- `--fix-legacy-attrs` removes `target` on non-link `<a>` elements (and EPUB 2
+  `<a>` elements), removes invalid `is` attributes on EPUB 2 (and
+  non-hyphenated `is` on static EPUB 3), strips `xsi:*` schema validation
+  hints from XHTML nodes, normalizes obsolete
+  `<meta name="Adept.resource" value="...">` to `content="..."` (refusing
+  conflicting values), drops EPUB 2 `<wbr/>` only at whitespace, punctuation,
+  or element boundaries, and removes `<body link/vlink/alink>` only when the
+  document has no links (issue #302).
+
+Suite: 1667 tests.
+
 ## v1.35.0 (2026-12-26): Add CSS syntax, legacy EPUB 2 CSS, and missing CSS image repairs
 
 Three opt-in stylesheet and inline-style repairs covering CSS syntax recovery,

@@ -121,13 +121,13 @@ conversions) trip over. Nothing else changes without an explicit flag:
 
 ### Opt-in repairs
 
-The remaining 85 fixes are opt-in: off until their flag is passed, or all at once via
+The remaining 89 fixes are opt-in: off until their flag is passed, or all at once via
 `--all`. They go further than well-formedness (altering structure or adding minimal
 content), so they never run by default. They group the way the CLI help groups them:
 
 - **Safe opt-ins** (6): `--fix-ids`, `--add-img-alt`, `--reserialize`,
   `--strip-bad-attrs`, `--escape-unknown-entities`, `--fix-double-colon-tags`.
-- **Structural repairs: markup and nesting** (26): from `--fix-empty-body`,
+- **Structural repairs: markup and nesting** (30): from `--fix-empty-body`,
   `--fix-missing-title` (which prefers the book's own titles), and `--fix-id-colons`
   to the mis-nest, unclosed-tag, stray-close, and
   unterminated-attribute family, `--wrap-bare-xhtml` for a page that is only a fragment, the EPUB 2 downgrades that preserve caption paragraphs and remove
@@ -141,7 +141,10 @@ content), so they never run by default. They group the way the CLI help groups t
   drops strictly empty optional navigation sections and empty guides, and `--fix-body-role`
   moves a section role from the body into its `epub:type`. `--fix-css-syntax` and
   `--fix-legacy-css` close EOF stylesheet blocks, normalize UTF-8 `@charset`, and
-  normalize equivalent legacy EPUB 2 CSS.
+  normalize equivalent legacy EPUB 2 CSS. `--fix-svg-casing`, `--fix-lang-dir`,
+  `--fix-nested-lists`, and `--fix-legacy-attrs` restore SVG and fixed-layout
+  viewport casing, fix language/direction attributes, attach malformed nested
+  lists, and clean narrowly invalid legacy attributes.
 - **Structural repairs: references and resources** (16): the prune, declare, and
   encode family, from `--prune-missing-resources` and `--encode-url-spaces` to
   `--prune-missing-css-imports`, `--fix-css-images`, `--rename-case-collisions`,
@@ -575,6 +578,8 @@ is applied unless the gate accepts it.
 | RSC-005: an `a` element inside another | `--fix-nested-anchors` |
 | RSC-005: empty Calibre anchor between EPUB 2 table rows | `--relocate-table-filepos` |
 | RSC-005: HTML 4 markup in an EPUB 2 book (`strike`, `clear`, `name`, `hidden`, stray `type`) | `--convert-legacy-markup` |
+| RSC-005: malformed nested `ol`/`ul`, invalid `lang`/`dir`, or narrowly invalid legacy attributes | `--fix-nested-lists`, `--fix-lang-dir`, `--fix-legacy-attrs` |
+| HTM-046 / RSC-005: mis-cased SVG names or fixed-layout viewport meta casing | `--fix-svg-casing` |
 | RSC-005: "Another landmark was found" (EPUB 3) | `--dedupe-landmarks` |
 | RSC-005: empty optional EPUB 3 `nav` or empty OPF `guide` | `--prune-empty-nav` |
 | RSC-005: invalid `role` on an EPUB 3 `body` | `--fix-body-role` |

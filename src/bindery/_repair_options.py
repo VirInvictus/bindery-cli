@@ -390,6 +390,93 @@ _REPAIR_SPECS: dict[str, list[RepairSpec]] = {
             codes=("CSS-001", "CSS-008"),
         ),
         RepairSpec(
+            "fix_svg_casing",
+            "restore canonical SVG camelCase names and FXL viewport meta casing",
+            "Restore recognized camelCase SVG element and attribute names (such as "
+            "`viewBox`, `preserveAspectRatio`, `linearGradient`, `clipPath`, and "
+            "filter primitives) lowercased by HTML conversion, in both standalone "
+            "`.svg` documents and inline `<svg>` subtrees. Also normalize a single "
+            'non-lowercase `<meta name="VIEWPORT">` tag to `name="viewport"` on '
+            "EPUB 3 fixed-layout XHTML documents when explicit `width` and `height` "
+            "dimensions are already present."
+            "\n\n"
+            "Namespace-aware: lookalikes outside the SVG namespace, attribute "
+            "collisions with an existing canonical attribute, scripted documents, "
+            "names targeted by case-sensitive CSS selectors, and ambiguous multiple "
+            "viewport meta records are left untouched. Accepted under the no-worse "
+            "bar.",
+            counters=("svg_names_restored", "viewport_meta_cased"),
+            acceptance="no_worse",
+            codes=("HTM-046", "RSC-005"),
+        ),
+        RepairSpec(
+            "fix_lang_dir",
+            "repair XHTML/SVG language-attribute and dir-value inconsistencies",
+            "Version-aware repair of provable language and direction attribute "
+            "errors: lowercase case-only invalid `dir` values (`LTR`/`RTL` on "
+            "EPUB 2; `LTR`/`RTL`/`AUTO` on EPUB 3), remove empty disallowed "
+            '`xml:lang=""`/`lang=""` on EPUB 2 when no ancestor establishes a '
+            "language to reset, promote valid bare `lang` to `xml:lang` on EPUB 2, "
+            "and synchronize paired `lang`/`xml:lang` on EPUB 3 when one side is "
+            "populated with a valid BCP 47 tag and the other is empty."
+            "\n\n"
+            "Intentional language resets inside foreign-language ancestors, "
+            "conflicting populated `lang`/`xml:lang` pairs, meaningful RTL, "
+            "scripted documents, and attributes matched by CSS selectors stay "
+            "untouched. Accepted under the no-worse bar.",
+            counters=(
+                "empty_lang_removed",
+                "lang_attrs_synced",
+                "dir_values_lowercased",
+            ),
+            acceptance="no_worse",
+            codes=("RSC-005",),
+        ),
+        RepairSpec(
+            "fix_nested_lists",
+            "attach malformed direct-child ol/ul sub-lists to their preceding li",
+            "When an `<ol>` or `<ul>` appears directly inside another `<ol>` or "
+            "`<ul>` immediately after a sibling `<li>` (with only whitespace or "
+            "comments between them), move that `<li>` closing tag past the "
+            "consecutive sub-list run so the sub-list nests inside the logical "
+            "item without disturbing attributes, comments, IDs, or numbering."
+            "\n\n"
+            "Orphan sub-lists with no preceding `<li>`, self-closing `<li/>`, "
+            "scripted documents, and documents whose stylesheets use structural "
+            "list selectors or CSS list counters are refused.",
+            counters=("nested_lists_attached",),
+            codes=("RSC-005",),
+        ),
+        RepairSpec(
+            "fix_legacy_attrs",
+            "repair narrowly invalid legacy attributes and safe EPUB 2 <wbr/>",
+            "Version- and element-aware cleanup of narrowly invalid legacy "
+            "attributes: remove `target` on non-link `<a>` elements (no `href`) "
+            "or EPUB 2 `<a>` elements, remove invalid custom-element `is` "
+            "attributes on EPUB 2 (and non-hyphenated `is` on static EPUB 3), "
+            "strip XML Schema validation hints (`xsi:schemaLocation`, "
+            "`xsi:noNamespaceSchemaLocation`, `xsi:type`, `xsi:nil`) from XHTML "
+            'nodes, normalize obsolete `<meta name="Adept.resource" value=...>` '
+            "to `content=...`, drop EPUB 2 `<wbr/>` only at whitespace, "
+            "punctuation, or element boundaries, and remove `<body link/vlink/alink>` "
+            "when the document has no links."
+            "\n\n"
+            "Refuses scripted documents, conflicting ADEPT `content`/`value` "
+            "pairs, word-break-sensitive `<wbr/>` inside unbroken tokens, code "
+            "elements, foreign XML namespaces, and CSS-selected attributes. "
+            "Accepted under the no-worse bar.",
+            counters=(
+                "legacy_target_attrs_removed",
+                "invalid_is_attrs_removed",
+                "xsi_attrs_removed",
+                "adept_meta_attrs_fixed",
+                "epub2_wbr_removed",
+                "legacy_body_link_attrs_removed",
+            ),
+            acceptance="no_worse",
+            codes=("RSC-005",),
+        ),
+        RepairSpec(
             "convert_legacy_markup",
             "replace HTML 4 markup an EPUB 2 book cannot carry with the same look in CSS",
             "Replace HTML 4 markup that EPUB 2 XHTML rejects with its equivalent. "
@@ -1559,7 +1646,8 @@ _REPAIRS_DOC_ACCEPTED: tuple[tuple[str, str], ...] = (
     (
         "`no_worse`",
         "`--fix-cover`, `--encode-url-spaces`, `--fix-media-types`, "
-        "`--normalize-media-types`, `--fix-ocf-hygiene`, `--fix-legacy-css`, the four "
+        "`--normalize-media-types`, `--fix-ocf-hygiene`, `--fix-legacy-css`, "
+        "`--fix-svg-casing`, `--fix-lang-dir`, `--fix-legacy-attrs`, the four "
         "lossy strips, and the OPF-hygiene flags (`--fix-ncx-ref`, "
         "`--dedupe-opf-entries`, `--strip-empty-identifiers`, "
         "`--fix-spine-mimes`) are accepted when the result is not worse (no "

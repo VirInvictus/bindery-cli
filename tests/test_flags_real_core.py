@@ -245,6 +245,37 @@ def _fixtures() -> dict:
             },
             "css_missing_images_fixed",
         ),
+        "--fix-svg-casing": (
+            {
+                "OEBPS/content.opf": _opf([c1], [r1]),
+                "OEBPS/c1.xhtml": _doc(
+                    '<svg xmlns="http://www.w3.org/2000/svg" viewbox="0 0 10 10">'
+                    '<rect width="10" height="10"/></svg>'
+                ),
+            },
+            "svg_names_restored",
+        ),
+        "--fix-lang-dir": (
+            {
+                "OEBPS/content.opf": _opf([c1], [r1]),
+                "OEBPS/c1.xhtml": _doc('<p dir="RTL">hello</p>'),
+            },
+            "dir_values_lowercased",
+        ),
+        "--fix-nested-lists": (
+            {
+                "OEBPS/content.opf": _opf([c1], [r1]),
+                "OEBPS/c1.xhtml": _doc("<ul><li>One</li><ul><li>Sub</li></ul></ul>"),
+            },
+            "nested_lists_attached",
+        ),
+        "--fix-legacy-attrs": (
+            {
+                "OEBPS/content.opf": _opf([c1], [r1]),
+                "OEBPS/c1.xhtml": _doc('<p is="bad">hello</p>'),
+            },
+            "invalid_is_attrs_removed",
+        ),
         "--prune-package-self-refs": (
             {
                 "OEBPS/content.opf": _opf(
