@@ -1754,7 +1754,10 @@ validator, output inside the scanned root, output resolving onto the
 under ROOT, paying JVM startup once instead of per book. Paths ride
 `library.iter_epubs`, so `.caltrash` (deletions pending Calibre's own cleanup) is
 never swept; `--from-file` names the paths directly instead (a file, or `-` for
-stdin), and passing both ROOT and `--from-file` is a usage error. The harness embeds its Java like the census and the FastDaemon do (JEP 330,
+stdin), and passing both ROOT and `--from-file` is a usage error. Each resolved
+path is swept once, so repeated entries and symlink aliases contribute only one
+book to the census and the per-code summary.
+The harness embeds its Java like the census and the FastDaemon do (JEP 330,
 no javac, in-memory compile from a tempdir cleaned in a finally), needs only `java`
 on PATH plus the epubcheck jar (the `epubcheck` launcher, `EPUBCHECK_JAR`, or
 `--jar`). Audit counts come from the aggregated checker JSON used by the repair

@@ -648,6 +648,19 @@ class TestAuditCsvQuoting(unittest.TestCase):
 
 
 class TestRunResolvesRelativePaths(unittest.TestCase):
+    def test_extract_counts_each_resolved_book_once(self):
+        def extract(cmd, **kwargs):
+            rows = [f"{p} ||| RSC-005,RSC-005" for p in kwargs["input"].splitlines()]
+            return subprocess.CompletedProcess(cmd, 0, stdout="\n".join(rows))
+
+        first = "one/book.epub"
+        paths = [first, str(Path(first).resolve()), "two/book.epub"]
+        with patch.object(fastsweep.subprocess, "run", side_effect=extract):
+            lines = fastsweep.run(paths, "extract", Path("fake.jar"))
+        counts = fastsweep.summarize(lines)
+        self.assertEqual(counts["books"]["RSC-005"], 2)
+        self.assertEqual(counts["occurrences"]["RSC-005"], 4)
+
     def test_run_resolves_relative_paths_before_the_feed(self):
         # Issue #216: the JVM's working directory is a tempdir, so a relative
         # path fed as-is resolved against the tempdir inside the JVM and
