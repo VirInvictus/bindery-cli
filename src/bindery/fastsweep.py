@@ -247,9 +247,9 @@ def run(paths: list[str], mode: str, jar: Path) -> list[str]:
         return []
     # Issue #216: the JVM runs with its working directory in a tempdir, so a
     # relative path resolves against the tempdir inside the JVM and produces
-    # no row. Resolve every path while the caller's cwd is current (the
-    # comparison route already does).
-    paths = [str(Path(p).expanduser().resolve()) for p in paths]
+    # no row. Resolve in the caller's cwd and feed each book once so that
+    # aliases in --from-file cannot inflate the census or the summary.
+    paths = list(dict.fromkeys(str(Path(p).expanduser().resolve()) for p in paths))
     workdir = tempfile.mkdtemp(prefix="bindery-fastsweep-")
     try:
         java_file = Path(workdir) / "FastSweep.java"
