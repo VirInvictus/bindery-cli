@@ -634,8 +634,10 @@ class _HelpJsonAction(argparse.Action):
                     "3 findings + failed report write",
                     "library": "0 clean; 2 trouble (rejected/error/"
                     "unreadable/partial; a measured no-change or equal "
-                    "residual); "
-                    "1 invocation problem",
+                    "residual; recovery mode: unresolved journals remain "
+                    "or a guard refused); "
+                    "1 invocation problem (recovery: the environment "
+                    "blocks the door)",
                     "run phase1": "0 clean; 2 trouble (audit-flagged, "
                     "rejected, partial, measured no-change or equal residual, "
                     "accepted repair with remaining errors, error, "
@@ -663,6 +665,8 @@ class _HelpJsonAction(argparse.Action):
                 "library --apply --install-to-calibre",
                 "run phase3 (transitively: it wraps library --apply "
                 "--install-to-calibre)",
+                "library --apply --recover",
+                "library --acknowledge-held TX --apply",
             ],
             "subcommands": [],
             "repair_reference": [
@@ -788,8 +792,120 @@ def _repair_prerequisites(args, root: Path) -> tuple[Path | None, str | None]:
     return backup_dir, epubveri_binary
 
 
+def _run_recovery_mode(args, root: Path) -> int:
+    """Catalog-write recovery (issues #350 and #352): the repair walk's
+    escape hatch when cquarry refuses writes over an unresolved journal.
+
+    Dry run by default: `--recover` lists every interrupted journal with
+    cquarry's verdict. `--recover --apply` replays the converged ones
+    through the write tier; held records are never replayed. And
+    `--acknowledge-held TX --apply` releases exactly one held record
+    after a person has read it. Exit 0 only when no unresolved journal
+    remains; 2 otherwise (or on a refused acknowledge); 1 when the
+    environment blocks the door."""
+    recover = getattr(args, "recover", False)
+    ack = getattr(args, "acknowledge_held", None)
+    if recover and ack:
+        print(
+            "error: --recover and --acknowledge-held are mutually exclusive",
+            file=sys.stderr,
+        )
+        return 2
+    if ack and not args.apply:
+        print(
+            "error: --acknowledge-held needs --apply (it releases a held "
+            "catalog-write journal)",
+            file=sys.stderr,
+        )
+        return 2
+    if getattr(args, "json", None):
+        print(
+            "error: --json cannot be combined with --recover/--acknowledge-held",
+            file=sys.stderr,
+        )
+        return 2
+    db_path = root / "metadata.db"
+    if not db_path.is_file():
+        print("error: recovery needs metadata.db in the library root", file=sys.stderr)
+        return 1
+    if args.apply:
+        rc = _require_closed_calibre(
+            "catalog-write recovery (--recover/--acknowledge-held)"
+        )
+        if rc:
+            return rc
+
+    from .library import acknowledge_held, recover_interrupted, recovery_plan
+
+    replayed = 0
+    if recover and args.apply:
+        try:
+            # The report's verdict is the OUTCOME: "recovered" means the
+            # journal was replayed; "held" (or a foreign verdict) means it
+            # was not, and only the leftovers listing below speaks for it.
+            for report in recover_interrupted(db_path):
+                if report.verdict != "recovered":
+                    print(
+                        f"not replayed: tx {report.tx_id} "
+                        f"{report.verdict} ({len(report.ops)} op(s))"
+                    )
+                    continue
+                replayed += 1
+                print(f"replayed tx {report.tx_id} ({len(report.ops)} op(s))")
+        except ModuleNotFoundError:
+            raise  # main()'s dispatch guard owns the missing-stack surface
+        except Exception as e:
+            print(f"error: recovery replay failed: {e}", file=sys.stderr)
+            return 2
+    if ack:
+        try:
+            released = acknowledge_held(db_path, ack)
+        except ModuleNotFoundError:
+            raise  # main()'s dispatch guard owns the missing-stack surface
+        except Exception as e:
+            print(f"error: cannot acknowledge {ack}: {e}", file=sys.stderr)
+            return 2
+        if not released:
+            print(
+                f"error: no held transaction {ack!r} in this library",
+                file=sys.stderr,
+            )
+            return 2
+        print(f"acknowledged held transaction {ack}")
+
+    try:
+        records = recovery_plan(db_path)
+    except ModuleNotFoundError:
+        raise  # main()'s dispatch guard owns the missing-stack surface
+    except Exception as e:
+        print(f"error: cannot read the recovery journals: {e}", file=sys.stderr)
+        return 1
+    for rec in records:
+        reasons = rec.get("reasons") or []
+        reason = f"  {reasons[0]}" if reasons else ""
+        print(f"unresolved tx {rec.get('tx_id')}: {rec.get('verdict')}{reason}")
+    if records:
+        print(
+            f"{len(records)} unresolved journal(s) remain; a held record "
+            "needs `--acknowledge-held TX --apply` after a person has read it",
+            file=sys.stderr,
+        )
+        return 2
+    if not replayed and not ack:
+        print("no interrupted catalog-write journals")
+    return 0
+
+
 def run_library(args, *, phase1: bool = False, json_sink: dict | None = None) -> int:
     root = Path(args.path).expanduser()
+    if getattr(args, "receipts", None) and not args.install_to_calibre:
+        print(
+            "error: --receipts records catalog installs; it needs --install-to-calibre",
+            file=sys.stderr,
+        )
+        return 2
+    if getattr(args, "recover", False) or getattr(args, "acknowledge_held", None):
+        return _run_recovery_mode(args, root)
     if args.apply and args.install_to_calibre:
         rc = _require_closed_calibre("--apply --install-to-calibre")
         if rc:
@@ -1163,12 +1279,18 @@ def run_library(args, *, phase1: bool = False, json_sink: dict | None = None) ->
                     if args.install_to_calibre:
                         # The id comes from cquarry's metadata.db view — accurate
                         # even when the (id) directory was renamed.
+                        receipts_store = None
+                        if getattr(args, "receipts", None):
+                            from cquarry.preservation import PreservationStore
+
+                            receipts_store = PreservationStore(args.receipts)
                         install_format(
                             epub,
                             work / "repaired.epub",
                             id_resolver,
                             expected_target=o.source_sha256,
                             expected_source=o.candidate_sha256,
+                            receipts=receipts_store,
                         )
                     else:
                         atomic_replace(
@@ -3058,6 +3180,32 @@ def build_parser() -> argparse.ArgumentParser:
         help="Calibre must be closed for this door (the row write goes through metadata.db; refused with exit 1 while it runs). with --apply, re-register the format natively in metadata.db "
         "through cquarry's write module (remove + add in one transaction) "
         "instead of a bare filesystem replace",
+    )
+    rec = lib.add_argument_group("catalog recovery and evidence")
+    rec.add_argument(
+        "--recover",
+        action="store_true",
+        help="catalog-write recovery mode instead of the repair walk: list "
+        "the library's interrupted write journals with cquarry's verdict "
+        "(dry run); with --apply, replay the ones classified as converged. "
+        "Held records are never replayed: they stay for an explicit "
+        "--acknowledge-held. Exit 0 when no unresolved journal remains, "
+        "2 otherwise",
+    )
+    rec.add_argument(
+        "--acknowledge-held",
+        metavar="TX_ID",
+        help="with --apply, acknowledge ONE held journal by its transaction "
+        "id, releasing the books it names after a person has read it. "
+        "Unknown id: exit 2",
+    )
+    rec.add_argument(
+        "--receipts",
+        metavar="PATH",
+        help="append preservation receipts (cquarry.preservation JSONL) for "
+        "this run's catalog installs to the ledger at PATH; needs "
+        "--install-to-calibre. A ledger failure warns, it never fails the "
+        "install",
     )
     _add_repair_flags(lib)
     _add_oracle_option(lib)

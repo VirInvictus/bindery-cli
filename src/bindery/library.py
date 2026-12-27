@@ -12,7 +12,13 @@ import os
 import re
 import shutil
 import sqlite3
+from datetime import UTC, datetime
 from pathlib import Path
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from cquarry.preservation import PreservationStore
+    from cquarry.write import RecoveryReport
 
 
 class FormatInstallError(OSError):
@@ -336,6 +342,123 @@ def _verify_guess(
         )
 
 
+def recovery_plan(db_path: Path) -> list[dict[str, object]]:
+    """The interrupted catalog-write transactions a reader can see
+    (cquarry 3.6+): one JSON-ready record per unresolved journal,
+    oldest first. Read-only; nothing here blocks or changes anything."""
+    from cquarry.db import CalibreDB
+    from cquarry.recovery import interrupted_transactions
+
+    db = CalibreDB(str(db_path))
+    try:
+        return list(interrupted_transactions(db))
+    finally:
+        db.close()
+
+
+def recover_interrupted(db_path: Path) -> list[RecoveryReport]:
+    """Replay the journals cquarry classified as converged (write tier).
+
+    Held records are never replayed: an OPF sidecar showing new bytes
+    without its committed marker, or any marker-absent cover journal, is
+    a person's call, and stays until acknowledge_held() names it."""
+    from cquarry.write import WritableCalibreDB
+
+    with WritableCalibreDB(str(db_path)) as wdb:
+        return list(wdb.recover_interrupted())
+
+
+def acknowledge_held(db_path: Path, tx_id: str) -> bool:
+    """Acknowledge one held journal by its transaction id, releasing the
+    books it names. False when no held record carries that id."""
+    from cquarry.write import WritableCalibreDB
+
+    with WritableCalibreDB(str(db_path)) as wdb:
+        return wdb.acknowledge_held(tx_id)
+
+
+def _format_recovery_plan(records: list[dict[str, object]]) -> str:
+    """Compact one-line-per-journal text from interrupted_transactions
+    records. Pure and stack-free, so the CLI surface is testable without
+    a cquarry stack."""
+    lines: list[str] = []
+    for rec in records:
+        tx = rec.get("tx_id", "?")
+        verdict = rec.get("verdict", "?")
+        reasons = rec.get("reasons") or []
+        reason = f": {reasons[0]}" if reasons else ""
+        lines.append(f"tx {tx} {verdict}{reason}")
+    return "; ".join(lines)
+
+
+def _recovery_advice(db_path: Path | None) -> str:
+    """Best-effort diagnosis text for a write cquarry refused because an
+    unresolved journal names the book. Empty when nothing is pending or
+    the read side is unavailable: this is advice, never the error."""
+    if db_path is None:
+        return ""
+    try:
+        records = recovery_plan(db_path)
+    except Exception:
+        return ""
+    plan = _format_recovery_plan(records)
+    if not plan:
+        return ""
+    return (
+        f"Interrupted catalog write(s): {plan}. "
+        "`bindery library --recover` lists them (--apply replays the "
+        "converged ones); a held record needs "
+        "`bindery library --acknowledge-held TX --apply`."
+    )
+
+
+def _now_iso() -> str:
+    """The receipt timestamp: a timezone-aware ISO instant (the
+    preservation contract's completed-receipt requirement)."""
+    return datetime.now(UTC).isoformat()
+
+
+def _library_uuid(wdb) -> str | None:
+    """The library's identity uuid from the write handle's own connection
+    (the read tier's get_library_uuid lives on CalibreDB, which the write
+    handle is not). None on a schema without the library_id table."""
+    try:
+        row = wdb.conn.execute("SELECT uuid FROM library_id LIMIT 1").fetchone()
+    except sqlite3.OperationalError:
+        return None
+    return row[0] if row else None
+
+
+def _append_install_receipts(
+    store: PreservationStore, drafts: list[dict[str, object]]
+) -> None:
+    """Commit the collected install receipts into the caller's ledger.
+
+    Evidence trouble (a contract refusal, an unwritable ledger) is a
+    warning, never an install failure: the catalog write has already
+    committed, and failing the install over its receipt would misreport
+    a write that happened."""
+    import sys
+
+    from cquarry.preservation import make_receipt
+
+    from . import __version__
+
+    for draft in drafts:
+        try:
+            store.append(
+                make_receipt(
+                    tool={"name": "bindery-cli", "version": __version__},
+                    **draft,
+                )
+            )
+        except Exception as exc:
+            print(
+                f"WARNING: preservation receipt not recorded: {exc}",
+                file=sys.stderr,
+            )
+
+
 def install_format(
     target: Path,
     new_file: Path,
@@ -343,6 +466,7 @@ def install_format(
     *,
     expected_target: str | None = None,
     expected_source: str | None = None,
+    receipts: PreservationStore | None = None,
 ) -> None:
     """Install a repaired EPUB through cquarry's writer.
 
@@ -355,10 +479,26 @@ def install_format(
     falls back to the guarded add_format two-step, registering under the
     stray's own name.
 
+    A write cquarry refuses because an unresolved recovery journal names the
+    book (RecoveryPendingError, cquarry 3.6+) is a clean diagnosed refusal,
+    never a traceback and never a fallback write: a pending journal holds
+    deferred file operations for this book, and replacing bytes underneath
+    one could desync the replay.
+
     `expected_target` and `expected_source` are the SHA-256 digests of the book
     the run reviewed and of the candidate the gate accepted. Every route checks
     both before it replaces anything.
+
+    `receipts` (optional) is a cquarry.preservation PreservationStore: the
+    committed installs append a receipt apiece (repair for a replaced
+    catalogued EPUB, format_created for a registered stray), carrying the
+    source and candidate digests, the book and library UUIDs, and bindery's
+    tool identity. Receipts are evidence of commits only: a draft raised
+    inside a batch that later rolls back never becomes one, and a ledger
+    failure warns instead of failing the install.
     """
+    receipts_pending: list[dict[str, object]] = []
+    receipts_draft: list[dict[str, object]] = []
 
     def save_in_place() -> None:
         atomic_replace(
@@ -408,7 +548,10 @@ def install_format(
         return
 
     from cquarry.helpers import is_safe_file_name
-    from cquarry.write import WritableCalibreDB
+    from cquarry.write import RecoveryPendingError, WritableCalibreDB
+
+    if receipts is not None:
+        from cquarry.preservation import EventObject
 
     registering_new = False
     placed = False
@@ -442,7 +585,7 @@ def install_format(
             # needs the format row), and the guess verification below needs
             # books.path whether or not an EPUB is catalogued (issue #169).
             book = wdb.conn.execute(
-                "SELECT path FROM books WHERE id = ?", (int(calibre_id),)
+                "SELECT path, uuid FROM books WHERE id = ?", (int(calibre_id),)
             ).fetchone()
             # The catalogued path resolves through cquarry's write-side
             # reader inside the lock; its ValueError means no EPUB is
@@ -478,13 +621,47 @@ def install_format(
                         f"{target.name} is a distinct file from book {calibre_id}'s "
                         f"catalogued EPUB ({catalogued.name}); the row stands"
                     )
+                # The prior bytes' digest is pinned BEFORE the replace: the
+                # verb swaps the file in place, so reading it afterwards
+                # would digest the candidate and call it the original.
+                prior_digest = expected_target or file_sha256(catalogued)
                 wdb.replace_format_file(
                     int(calibre_id),
                     "EPUB",
                     new_file,
-                    expected_digest=expected_target or file_sha256(catalogued),
+                    expected_digest=prior_digest,
                     expected_source_digest=expected_source,
                 )
+                if receipts is not None and book["uuid"]:
+                    receipts_draft.append(
+                        {
+                            "action": "repair",
+                            "outcome": "completed",
+                            "completed": _now_iso(),
+                            "record_uuid": str(book["uuid"]),
+                            "library_uuid": _library_uuid(wdb),
+                            "objects": [
+                                EventObject(
+                                    object_id=f"EPUB:{book['uuid']}:prior",
+                                    digest=prior_digest,
+                                    provenance="verified",
+                                ),
+                                EventObject(
+                                    object_id=f"EPUB:{book['uuid']}:repaired",
+                                    digest=expected_source,
+                                    provenance="verified",
+                                ),
+                            ],
+                        }
+                    )
+                elif receipts is not None:
+                    import sys
+
+                    print(
+                        "WARNING: no preservation receipt recorded: book "
+                        f"{calibre_id} has no uuid in metadata.db",
+                        file=sys.stderr,
+                    )
             else:
                 registering_new = True
                 # Register the format under the name the file already carries
@@ -537,14 +714,40 @@ def install_format(
                 )
                 if not _same_catalogued_file(registered, target):
                     raise _ForeignRegistration(registered.name)
+                if receipts is not None and book["uuid"]:
+                    receipts_draft.append(
+                        {
+                            "action": "format_created",
+                            "outcome": "completed",
+                            "completed": _now_iso(),
+                            "record_uuid": str(book["uuid"]),
+                            "library_uuid": _library_uuid(wdb),
+                            "objects": [
+                                EventObject(
+                                    object_id=f"EPUB:{book['uuid']}:registered",
+                                    digest=expected_source,
+                                    provenance="verified",
+                                ),
+                            ],
+                        }
+                    )
+                elif receipts is not None:
+                    import sys
+
+                    print(
+                        "WARNING: no preservation receipt recorded: book "
+                        f"{calibre_id} has no uuid in metadata.db",
+                        file=sys.stderr,
+                    )
     except _ForeignRegistration:
+        receipts_draft.clear()
         # The aborted batch rolled the row and any staged file back; re-run
         # the two-step this branch served before the adopt mode existed, so
         # a divergent-name stray still registers under its own name.
         try:
             with WritableCalibreDB(str(db_path)) as wdb, wdb.batch():
                 book = wdb.conn.execute(
-                    "SELECT path FROM books WHERE id = ?", (int(calibre_id),)
+                    "SELECT path, uuid FROM books WHERE id = ?", (int(calibre_id),)
                 ).fetchone()
                 if book is None:
                     raise _UnverifiedBookId(
@@ -576,13 +779,72 @@ def install_format(
                 )
                 placed = True
                 wdb.add_format(int(calibre_id), "EPUB", name, new_file.stat().st_size)
+                if receipts is not None and book["uuid"]:
+                    receipts_draft.append(
+                        {
+                            "action": "format_created",
+                            "outcome": "completed",
+                            "completed": _now_iso(),
+                            "record_uuid": str(book["uuid"]),
+                            "library_uuid": _library_uuid(wdb),
+                            "objects": [
+                                EventObject(
+                                    object_id=f"EPUB:{book['uuid']}:registered",
+                                    digest=expected_source,
+                                    provenance="verified",
+                                ),
+                            ],
+                        }
+                    )
+                elif receipts is not None:
+                    import sys
+
+                    print(
+                        "WARNING: no preservation receipt recorded: book "
+                        f"{calibre_id} has no uuid in metadata.db",
+                        file=sys.stderr,
+                    )
+        except RecoveryPendingError as e:
+            # A journal naming the book appeared between the aborted adopt
+            # and the guarded two-step. The candidate bytes are already
+            # placed at the derived destination (placement precedes the row
+            # write by design), so the refusal names that state instead of
+            # keeping it silent: the row is absent, and a journal replay
+            # around the placed file needs a person first.
+            receipts_draft.clear()
+            raise FormatInstallError(
+                f"Calibre book {calibre_id}: {e} {_recovery_advice(db_path)}"
+                " (the repaired file was placed at the catalog destination "
+                "but not registered; resolve the journal, then re-run or "
+                "remove the placed file)".rstrip()
+            ) from e
         except (_UnverifiedBookId, ValueError, sqlite3.Error) as e:
+            receipts_draft.clear()
             keep_repair(e)
+        else:
+            receipts_pending.extend(receipts_draft)
+            receipts_draft.clear()
+    except RecoveryPendingError as e:
+        # A pending journal names this book: refuse cleanly with cquarry's
+        # diagnosis and the bindery recovery surface. No fallback write: the
+        # journal holds deferred file operations for this book, and saving
+        # the repair underneath one could desync the replay.
+        receipts_draft.clear()
+        raise FormatInstallError(
+            f"Calibre book {calibre_id}: {e} {_recovery_advice(db_path)}".rstrip()
+        ) from e
     except _UnverifiedBookId as e:
+        receipts_draft.clear()
         keep_repair(e)
     except (ValueError, sqlite3.Error, OSError) as e:
+        receipts_draft.clear()
         if not registering_new:
             raise FormatInstallError(f"Calibre book {calibre_id}: {e}") from e
         if isinstance(e, OSError):
             raise
         keep_repair(e)
+    else:
+        receipts_pending.extend(receipts_draft)
+        receipts_draft.clear()
+    if receipts is not None and receipts_pending:
+        _append_install_receipts(receipts, receipts_pending)

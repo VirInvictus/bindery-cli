@@ -50,9 +50,11 @@ epubcheck latency ruling defines; the shipped default is ungated).
 
 - **The restoration-workbench program** (planned 2026-12-27, from the
   2026-12-25/26 issue wave). The foundation shipped first: the shared inspection
-  graph (#312) and the chapter-structure census (#289) are v1.38.0. The signed-off
-  sequence after it: **v1.39.0 = #313 (bounded passage search) + #288 (the
-  profile-aware quality grade)**, both read-only consumers of the graph; **v1.40.0
+  graph (#312) and the chapter-structure census (#289) are v1.38.0, and the
+  cquarry write-recovery, preservation-receipt and OPF-identity adoption
+  (#348/#350/#351/#352/#211) landed as v1.39.0. The signed-off
+  sequence after it: **v1.40.0 = #313 (bounded passage search) + #288 (the
+  profile-aware quality grade)**, both read-only consumers of the graph; **v1.41.0
   = #290 (the reviewed split-plan schema) + #315 (per-rule validator deltas over
   the #254/#255/#275 seams)**; #323's typed mode descriptors ride any release
   from there, completing as the family's output contracts stabilize; #322

@@ -5,6 +5,7 @@ surface. The graph is pure evidence: unresolved and unparseable states
 are named, never guessed around, and nothing here writes."""
 
 import hashlib
+import importlib.util
 import json
 import tempfile
 import unittest
@@ -512,6 +513,54 @@ class TestInspectVerb(unittest.TestCase):
         self.assertIn("inspect", data["exit_contract"]["per_verb"])
         inspect = next(s for s in data["subcommands"] if s["name"] == "inspect")
         self.assertIn("--json", [f["flags"][0] for f in inspect["flags"] if f["flags"]])
+
+
+_HAS_CQUARRY = importlib.util.find_spec("cquarry") is not None
+
+
+class TestSidecarCalibreId(unittest.TestCase):
+    """The sidecar's declared Calibre book id (issue #211) rides the book
+    and the graph evidence, read through cquarry's OPF grammar."""
+
+    def _epub_with_id(self, td, identifier_xml):
+        opf = (
+            '<?xml version="1.0"?><package xmlns="http://www.idpf.org/2007/opf" '
+            'xmlns:dc="http://purl.org/dc/elements/1.1/" '
+            'xmlns:opf="http://www.idpf.org/2007/opf" '
+            'version="3.0" unique-identifier="id"><metadata>'
+            '<dc:identifier id="id">urn:isbn:0000000000000</dc:identifier>'
+            f"{identifier_xml}</metadata><manifest>"
+            + NAV_ITEM
+            + '<item id="c1" href="c1.xhtml" media-type="application/xhtml+xml"/>'
+            '</manifest><spine><itemref idref="c1"/></spine></package>'
+        )
+        return build_epub(
+            Path(td) / "t.epub",
+            opf,
+            {
+                "nav.xhtml": _nav('<li><a href="c1.xhtml">One</a></li>'),
+                "c1.xhtml": _doc("<p>x</p>"),
+            },
+        )
+
+    @unittest.skipIf(
+        _HAS_CQUARRY is False, "the identity signal needs the cquarry stack"
+    )
+    def test_declared_id_rides_the_book_and_graph(self):
+        with tempfile.TemporaryDirectory() as td:
+            path = self._epub_with_id(
+                td, '<dc:identifier opf:scheme="calibre">1234</dc:identifier>'
+            )
+            book = load_book(path)
+            self.assertEqual(book.calibre_book_id, "1234")
+            self.assertEqual(build_graph(book)["calibre_book_id"], "1234")
+
+    def test_undeclared_id_is_none(self):
+        with tempfile.TemporaryDirectory() as td:
+            path = self._epub_with_id(td, "")
+            book = load_book(path)
+            self.assertIsNone(book.calibre_book_id)
+            self.assertIsNone(build_graph(book)["calibre_book_id"])
 
 
 if __name__ == "__main__":

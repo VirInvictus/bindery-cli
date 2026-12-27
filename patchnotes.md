@@ -1,5 +1,42 @@
 # bindery-cli Patch Notes
 
+## v1.39.0 (2026-12-27): Adopt cquarry write recovery, preservation receipts and the OPF identity signal
+
+bindery-cli rides cquarry 3.6/3.7's write-journal and evidence surfaces
+natively now. The dependency floor rises to `cquarry>=3.6.0`, and the lock
+refreshes to cquarry 3.7.0 and vir-tui 2.10.0 (the control-neutralization
+rendering rides along).
+
+- **Catalog-write recovery.** A catalog install that cquarry refuses over an
+  unresolved write journal is a clean diagnosed refusal, never a traceback
+  and never a fallback write: a pending journal holds deferred file
+  operations for the book, and saving bytes underneath one could desync the
+  replay. The refusal carries cquarry's read-side plan and names the new
+  `bindery library --recover` / `--acknowledge-held TX` surface. The dry run
+  lists every interrupted journal with its verdict; `--recover --apply`
+  replays the journals classified as converged; a held record is never
+  replayed automatically and stays until `--acknowledge-held TX --apply`
+  releases exactly that record after a person has read it.
+- **Preservation receipts.** `--receipts LEDGER.jsonl` (with
+  `--install-to-calibre`) appends one `cquarry.preservation` receipt per
+  committed install: `repair` for a replaced catalogued EPUB with the prior
+  and repaired SHA-256 digests, `format_created` for a registered stray with
+  the accepted candidate's digest, each carrying the book and library UUIDs,
+  bindery's tool identity, and the completion instant. A batch that rolls
+  back never becomes a receipt, and ledger trouble warns without failing the
+  install it describes.
+- **The OPF identity signal.** `inspect`'s graph carries the sidecar's
+  declared Calibre book id, read through `cquarry.opf`'s grammar so the
+  ecosystem shares one parse: the identity signal cquarry's recovery scan
+  uses to detect copied sidecars. The key is always present; the value is
+  honest about absence (no declaration, an unparseable OPF, or the stack-free
+  3.12/3.13 leg).
+
+Spec: the native-install and metadata-db-doors sections carry the recovery
+contract, and the inspect section the identity evidence line.
+
+Suite: 1738 tests.
+
 ## v1.38.0 (2026-12-27): Add the shared EPUB inspection graph and chapter-boundary detection
 
 The first two read-only foundations of the restoration-workbench program: an
