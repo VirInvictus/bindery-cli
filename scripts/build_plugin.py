@@ -38,6 +38,7 @@ VENDOR_MODULES = (
     "_css_repairs.py",
     "_epub2_markup.py",
     "_markup_repairs.py",
+    "_text_uri_repairs.py",
     "epub.py",
     "pagination.py",
     "watermark.py",

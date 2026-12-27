@@ -777,6 +777,12 @@ class OpfHygienePromotionTests(_TempBook):
             "adept_meta_attrs_fixed",
             "epub2_wbr_removed",
             "legacy_body_link_attrs_removed",
+            "css_transcoded_utf8",
+            "xhtml_charset_reconciled",
+            "epub2_text_nfc_normalized",
+            "epub2_meta_nfc_normalized",
+            "uri_path_chars_encoded",
+            "external_links_recovered",
             "entries_renamed",
         ):
             with self.subTest(counter=counter):

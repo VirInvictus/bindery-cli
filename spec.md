@@ -37,7 +37,7 @@ sixty-five **structural repairs** (`--fix-opf-scheme`, `--fix-empty-body`, `--fi
 `--rewire-package-uid`, `--prune-package-self-refs`,
 `--normalize-zip-compression`, `--transcode-xml-utf8`, `--fix-svg-xlink`, `--prune-stale-scripted`,
 `--strip-presentational-attrs`, `--encode-ref-brackets`, `--encode-ref-delims`,
-`--prune-missing-css-imports`, `--fix-css-syntax`, `--fix-legacy-css`, `--fix-css-images`, `--fix-svg-casing`, `--fix-lang-dir`, `--fix-nested-lists`, `--fix-legacy-attrs`, `--rename-case-collisions`,
+`--prune-missing-css-imports`, `--fix-css-syntax`, `--fix-legacy-css`, `--fix-css-images`, `--fix-svg-casing`, `--fix-lang-dir`, `--fix-nested-lists`, `--fix-legacy-attrs`, `--fix-missing-scripts`, `--fix-charset-encoding`, `--fix-unterminated-entities`, `--normalize-epub2-nfc`, `--fix-uri-refs`, `--rename-case-collisions`,
 `--repoint-missing-paths`, `--repoint-moved-fragments`,
 `--strip-dead-font-faces`, `--prune-dead-spine`, `--recover-auxiliary-spine`,
 `--prune-orphaned-spine`) alter markup structure or fabricate
@@ -846,6 +846,39 @@ EPUB 2 declaration).
   `<body link/vlink/alink>` only when the document contains no links. Scripted
   documents, foreign namespaces, code elements, word-break-sensitive tokens,
   and CSS-selected attributes stay untouched.
+- **`--fix-missing-scripts`** recovers a local `<script src>` pointing to an
+  absent archive member by repointing when a unique `.js`/`.mjs` member shares
+  the basename elsewhere in the archive, or removes the element only when it is
+  strictly empty, executable JS/module, carries no `id`/`xml:id`/`role`/
+  `integrity`/`nonce`, no fallback content, no comments, and no remote or
+  ambiguous URL. On EPUB 3, re-evaluates `properties="scripted"` through
+  `prune_stale_scripted`.
+- **`--fix-charset-encoding`** (`no_worse` bar) transcodes standalone `.css`
+  files with verified UTF-16 BOMs or declared legacy single-byte `@charset`
+  encodings (`iso-8859-1`, `windows-1252`, `latin1`, `us-ascii`) to UTF-8 with
+  round-trip verification (refusing ambiguous non-ASCII UTF-8 bytes under
+  legacy labels and never emitting U+FFFD), and reconciles stale legacy
+  `<meta charset>` / `<meta http-equiv="Content-Type">` labels in verified
+  UTF-8 XHTML documents to `utf-8`.
+- **`--fix-unterminated-entities`** runs before bare-ampersand escaping to
+  recover unambiguous legacy HTML named entities missing a trailing `;` at safe
+  boundaries in text and non-URL attributes, converting them to XML-valid
+  numeric references or XML predefined entities. Refuses DTD internal subsets,
+  protected spans, word prefixes (`&nbspworld`), `=`-followed attribute
+  references, and URL query strings.
+- **`--normalize-epub2-nfc`** (EPUB 2 only, `no_worse` bar) applies Unicode NFC
+  canonical normalization strictly to verified XHTML prose text nodes, safe SVG
+  `<text>`/`<tspan>`/`<title>`/`<desc>` elements, and human-readable OPF Dublin
+  Core metadata (`dc:title`, `dc:creator`, `dc:subject`, `dc:description`,
+  `dc:publisher`, `dc:contributor`), preserving identifiers, hrefs, code/pre,
+  scripts, styles, comments, CDATA, entity syntax, and leading combining marks.
+- **`--fix-uri-refs`** (`no_worse` bar) percent-encodes disallowed literal RFC
+  3986 path characters (`{`, `}`, `|`, `^`, `` ` ``, `\`, `<`, `>`, `"`) in
+  local OPF, NCX, XHTML, SVG, and CSS references when the archive member
+  uniquely exists and decoding preserves the exact path, and recovers clearly
+  malformed external `<a href>` destinations when the visible label
+  independently corroborates the exact address (email-as-HTTP to `mailto:`, or
+  swept-up trailing sentence punctuation omitted by the visible URL label).
 - **`--rename-case-collisions`** separates case-colliding archive paths when each
   member and its exact-case reference routes are unambiguous. The new paths
   avoid existing names case-insensitively. Each payload, manifest ID and

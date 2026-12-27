@@ -121,13 +121,13 @@ conversions) trip over. Nothing else changes without an explicit flag:
 
 ### Opt-in repairs
 
-The remaining 89 fixes are opt-in: off until their flag is passed, or all at once via
+The remaining 94 fixes are opt-in: off until their flag is passed, or all at once via
 `--all`. They go further than well-formedness (altering structure or adding minimal
 content), so they never run by default. They group the way the CLI help groups them:
 
 - **Safe opt-ins** (6): `--fix-ids`, `--add-img-alt`, `--reserialize`,
   `--strip-bad-attrs`, `--escape-unknown-entities`, `--fix-double-colon-tags`.
-- **Structural repairs: markup and nesting** (30): from `--fix-empty-body`,
+- **Structural repairs: markup and nesting** (32): from `--fix-empty-body`,
   `--fix-missing-title` (which prefers the book's own titles), and `--fix-id-colons`
   to the mis-nest, unclosed-tag, stray-close, and
   unterminated-attribute family, `--wrap-bare-xhtml` for a page that is only a fragment, the EPUB 2 downgrades that preserve caption paragraphs and remove
@@ -144,14 +144,18 @@ content), so they never run by default. They group the way the CLI help groups t
   normalize equivalent legacy EPUB 2 CSS. `--fix-svg-casing`, `--fix-lang-dir`,
   `--fix-nested-lists`, and `--fix-legacy-attrs` restore SVG and fixed-layout
   viewport casing, fix language/direction attributes, attach malformed nested
-  lists, and clean narrowly invalid legacy attributes.
-- **Structural repairs: references and resources** (16): the prune, declare, and
+  lists, and clean narrowly invalid legacy attributes. `--fix-unterminated-entities`
+  recovers unambiguous named entities missing a semicolon, and
+  `--normalize-epub2-nfc` applies Unicode NFC normalization to verified EPUB 2
+  prose and metadata surfaces.
+- **Structural repairs: references and resources** (18): the prune, declare, and
   encode family, from `--prune-missing-resources` and `--encode-url-spaces` to
-  `--prune-missing-css-imports`, `--fix-css-images`, `--rename-case-collisions`,
+  `--prune-missing-css-imports`, `--fix-css-images`, `--fix-missing-scripts`,
+  `--fix-uri-refs`, `--rename-case-collisions`,
   `--strip-dead-font-faces` and the `--prune-dead-spine` shell repair.
   Use `--repoint-missing-paths` and `--repoint-moved-fragments` to recover
   links with a unique target before pruning.
-- **Structural repairs: package wiring** (33): `--fix-container` (the gateway
+- **Structural repairs: package wiring** (34): `--fix-container` (the gateway
   defect), `--fix-media-types`, `--declare-missing-items`, `--fix-cover`,
   `--fix-unique-identifier`, the OPF version, doctype, and guide family, and
   `--fix-opf-scheme` (the EPUB 2 identifier attribute on an EPUB 3 package).
@@ -584,10 +588,10 @@ is applied unless the gate accepts it.
 | RSC-005: empty optional EPUB 3 `nav` or empty OPF `guide` | `--prune-empty-nav` |
 | RSC-005: invalid `role` on an EPUB 3 `body` | `--fix-body-role` |
 | RSC-005: EPUB 3 markup in an EPUB 2 book | `--strip-epub3-attrs`, `--downgrade-epub3-tags` |
-| RSC-007: referenced resource not found | `--repoint-missing-paths`, `--prune-missing-resources`, `--prune-dangling-ncx-targets`, `--strip-dead-font-faces`, `--fix-css-images` |
+| RSC-007: referenced resource not found | `--repoint-missing-paths`, `--prune-missing-resources`, `--prune-dangling-ncx-targets`, `--strip-dead-font-faces`, `--fix-css-images`, `--fix-missing-scripts` |
 | RSC-008: resource not declared in the manifest | `--declare-missing-items` |
 | RSC-001: file not found (a `#` or `?` inside the file name) | `--encode-ref-delims` |
-| RSC-020 / PKG-010: invalid URL (spaces, brackets) | `--encode-url-spaces`, `--encode-ref-brackets` |
+| RSC-020 / PKG-010: invalid URL (spaces, brackets, braces) | `--encode-url-spaces`, `--encode-ref-brackets`, `--fix-uri-refs` |
 | RSC-020 / RSC-012: broken fragment link | `--repoint-moved-fragments`, `--strip-broken-anchors` |
 | OPF-053 / OPF-054: a space between a date and its time | `--fix-opf-dates` |
 | OPF-092: underscore locale separator in `dc:language` | `--fix-opf-metadata` |
@@ -607,6 +611,8 @@ is applied unless the gate accepts it.
 | OPF-031 with RSC-007: guide reference to a file the book does not have | `--prune-invalid-guide-refs` |
 | HTM-004: irregular DOCTYPE | `--fix-doctype` |
 | CSS-008: premature end of file in a stylesheet | `--fix-cdata-terminator`, `--fix-css-syntax` |
+| CSS-004: non-UTF-8 CSS stylesheet | `--fix-charset-encoding` |
+| RSC-016: missing semicolon on a named entity | `--fix-unterminated-entities` |
 | NCX-001: `dtb:uid` mismatch | none: the default pass syncs it |
 
 Three shapes are not repair errors. A **shell book** (half or more of the manifest names

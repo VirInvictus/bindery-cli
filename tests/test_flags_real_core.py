@@ -276,6 +276,49 @@ def _fixtures() -> dict:
             },
             "invalid_is_attrs_removed",
         ),
+        "--fix-missing-scripts": (
+            {
+                "OEBPS/content.opf": _opf([c1], [r1]),
+                "OEBPS/c1.xhtml": _doc('<script src="missing.js"></script><p>hi</p>'),
+            },
+            "missing_scripts_removed",
+        ),
+        "--fix-charset-encoding": (
+            {
+                "OEBPS/content.opf": _opf(
+                    [c1, _item("css", "s.css", "text/css")], [r1]
+                ),
+                "OEBPS/c1.xhtml": plain,
+                "OEBPS/s.css": '@charset "iso-8859-1";\n/* caf\xe9 */\n'.encode(
+                    "latin-1"
+                ),
+            },
+            "css_transcoded_utf8",
+        ),
+        "--fix-unterminated-entities": (
+            {
+                "OEBPS/content.opf": _opf([c1], [r1]),
+                "OEBPS/c1.xhtml": _doc("<p>a&nbsp b</p>"),
+            },
+            "unterminated_entities_recovered",
+        ),
+        "--normalize-epub2-nfc": (
+            {
+                "OEBPS/content.opf": _opf([c1], [r1]),
+                "OEBPS/c1.xhtml": _doc("<p>cafe\u0301</p>"),
+            },
+            "epub2_text_nfc_normalized",
+        ),
+        "--fix-uri-refs": (
+            {
+                "OEBPS/content.opf": _opf(
+                    [c1, _item("c2", "ch{1}.xhtml")], [r1, _ref("c2")]
+                ),
+                "OEBPS/c1.xhtml": _doc('<p><a href="ch{1}.xhtml">next</a></p>'),
+                "OEBPS/ch{1}.xhtml": plain,
+            },
+            "uri_path_chars_encoded",
+        ),
         "--prune-package-self-refs": (
             {
                 "OEBPS/content.opf": _opf(

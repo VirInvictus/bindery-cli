@@ -477,6 +477,37 @@ _REPAIR_SPECS: dict[str, list[RepairSpec]] = {
             codes=("RSC-005",),
         ),
         RepairSpec(
+            "fix_unterminated_entities",
+            "recover unambiguous named entity references missing a trailing semicolon",
+            "Before bare-ampersand escaping runs, recover recognized legacy HTML "
+            "named entity references missing their trailing `;` (such as `&nbsp `, "
+            "`&mdash `, `&copy `) at safe boundaries in text and non-URL attributes, "
+            "converting them to XML-valid numeric character references or XML "
+            "predefined entities."
+            "\n\n"
+            "Refuses documents with DTD internal subsets, protected spans, prefixes "
+            "of longer words (`&nbspworld`), attribute references followed by `=`, "
+            "URL query parameters, and unknown or ambiguous entity names.",
+            counters=("unterminated_entities_recovered",),
+            codes=("RSC-016",),
+        ),
+        RepairSpec(
+            "normalize_epub2_nfc",
+            "normalize non-NFC visible prose and safe OPF metadata on EPUB 2",
+            "On EPUB 2 packages (inert on EPUB 3), apply Unicode NFC canonical "
+            "normalization strictly to verified prose text nodes in XHTML, safe SVG "
+            "`<text>`/`<tspan>`/`<title>`/`<desc>` elements, and human-readable OPF "
+            "Dublin Core metadata (`dc:title`, `dc:creator`, `dc:subject`, "
+            "`dc:description`, `dc:publisher`, `dc:contributor`)."
+            "\n\n"
+            "Never normalizes whole documents blindly: tags, attributes, IDs, hrefs, "
+            "fragments, CSS selectors, `<code>`/`<pre>`/`<script>`/`<style>`, "
+            "entity syntax, comments, CDATA, and leading combining marks stay "
+            "untouched. Accepted under the no-worse bar.",
+            counters=("epub2_text_nfc_normalized", "epub2_meta_nfc_normalized"),
+            acceptance="no_worse",
+        ),
+        RepairSpec(
             "convert_legacy_markup",
             "replace HTML 4 markup an EPUB 2 book cannot carry with the same look in CSS",
             "Replace HTML 4 markup that EPUB 2 XHTML rejects with its equivalent. "
@@ -855,6 +886,39 @@ _REPAIR_SPECS: dict[str, list[RepairSpec]] = {
             flag_field="prune_ncx_targets",
             counters=("ncx_dangling_targets_pruned",),
             codes=("RSC-007",),
+        ),
+        RepairSpec(
+            "fix_missing_scripts",
+            "recover or remove provably unavailable local <script src> elements",
+            "For a local `<script src>` pointing to an absent archive member, first "
+            "repoint it if a unique `.js`/`.mjs` member shares the basename elsewhere "
+            "in the archive. Otherwise remove the element only when it is strictly "
+            "empty, executable JS/module, carries no `id`/`xml:id`/`role`/"
+            "`integrity`/`nonce`, no fallback content, no comments, and no remote or "
+            'ambiguous URL. On EPUB 3, re-evaluates `properties="scripted"` via '
+            "`prune_stale_scripted` so live scripts, forms, or event handlers keep "
+            "the declaration while now-inert documents drop it.",
+            counters=("missing_scripts_repointed", "missing_scripts_removed"),
+            codes=("RSC-007", "OPF-015"),
+        ),
+        RepairSpec(
+            "fix_uri_refs",
+            "encode disallowed RFC 3986 path chars and recover corroborated external links",
+            "Percent-encode disallowed literal RFC 3986 path characters (`{`, `}`, "
+            '`|`, `^`, `` ` ``, `\\`, `<`, `>`, `"`) in local OPF, NCX, XHTML, SVG, '
+            "and CSS references when the archive member uniquely exists and decoding "
+            "preserves the exact path, keeping existing escapes, queries, and "
+            "fragments intact."
+            "\n\n"
+            "Also recovers clearly malformed external `<a href>` destinations when "
+            "the anchor's visible label independently corroborates the exact address "
+            "(an email rendered as `http(s)://user@example.com` -> `mailto:...`, or "
+            "trailing sentence punctuation omitted by the visible URL label). Never "
+            "fetches remote URLs or alters contradictory or valid links. Accepted "
+            "under the no-worse bar.",
+            counters=("uri_path_chars_encoded", "external_links_recovered"),
+            acceptance="no_worse",
+            codes=("RSC-020",),
         ),
         RepairSpec(
             "encode_url_spaces",
@@ -1302,6 +1366,24 @@ _REPAIR_SPECS: dict[str, list[RepairSpec]] = {
             codes=("OPF-053", "OPF-092", "RSC-005"),
         ),
         RepairSpec(
+            "fix_charset_encoding",
+            "transcode byte-verified non-UTF-8 CSS and reconcile stale XHTML charset meta",
+            "Transcode standalone `.css` files with verified UTF-16 BOMs or declared "
+            "legacy single-byte `@charset` encodings (`iso-8859-1`, `windows-1252`, "
+            "`latin1`, `us-ascii`) to UTF-8 with round-trip verification (updating "
+            "stale labels on ASCII or UTF-8 BOM stylesheets while refusing ambiguous "
+            "non-ASCII UTF-8 bytes under legacy labels and never emitting U+FFFD)."
+            "\n\n"
+            "Also reconciles stale legacy `<meta charset>` and "
+            '`<meta http-equiv="Content-Type">` labels in verified UTF-8 XHTML '
+            "documents to `utf-8`, refusing contradictory charset declarations and "
+            "leaving non-UTF-8 XML declarations untouched. Accepted under the "
+            "no-worse bar.",
+            counters=("css_transcoded_utf8", "xhtml_charset_reconciled"),
+            acceptance="no_worse",
+            codes=("CSS-004", "RSC-005"),
+        ),
+        RepairSpec(
             "normalize_media_types",
             "normalize OPF manifest media types from verified resource bytes",
             "Verify manifest member bytes and correct mismatched `media-type` "
@@ -1647,7 +1729,9 @@ _REPAIRS_DOC_ACCEPTED: tuple[tuple[str, str], ...] = (
         "`no_worse`",
         "`--fix-cover`, `--encode-url-spaces`, `--fix-media-types`, "
         "`--normalize-media-types`, `--fix-ocf-hygiene`, `--fix-legacy-css`, "
-        "`--fix-svg-casing`, `--fix-lang-dir`, `--fix-legacy-attrs`, the four "
+        "`--fix-svg-casing`, `--fix-lang-dir`, `--fix-legacy-attrs`, "
+        "`--normalize-epub2-nfc`, `--fix-uri-refs`, `--fix-charset-encoding`, "
+        "the four "
         "lossy strips, and the OPF-hygiene flags (`--fix-ncx-ref`, "
         "`--dedupe-opf-entries`, `--strip-empty-identifiers`, "
         "`--fix-spine-mimes`) are accepted when the result is not worse (no "
