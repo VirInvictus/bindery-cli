@@ -39,15 +39,16 @@ to a library, and no repair form writes it: the probe never writes, and a DST
 run reports the measurement and stops.
 
 - **`no_worse`**: `--fix-cover`, `--encode-url-spaces`, `--fix-media-types`,
-the four lossy strips, and the OPF-hygiene flags (`--fix-ncx-ref`,
-`--dedupe-opf-entries`, `--strip-empty-identifiers`, `--fix-spine-mimes`) are
-accepted when the result is not worse (no net-new fatals, and no new errors
-unless fatals were already masking them), because their gains sit on axes
-epubcheck's counts do not measure: cover wiring is not a schema finding, the
-rename half's PKG-010 gain sits on the warning axis, the font half's CSS-007
-gain on the INFO axis, a lossy strip's gain is invisible to epubcheck, and the
-OPF-hygiene repairs (ToC wiring, dedupes, an empty shell gone, a corrected
-media-type) are not schema findings either.
+`--normalize-media-types`, `--fix-ocf-hygiene`, the four lossy strips, and the
+OPF-hygiene flags (`--fix-ncx-ref`, `--dedupe-opf-entries`,
+`--strip-empty-identifiers`, `--fix-spine-mimes`) are accepted when the result
+is not worse (no net-new fatals, and no new errors unless fatals were already
+masking them), because their gains sit on axes epubcheck's counts do not
+measure: cover wiring is not a schema finding, the rename half's PKG-010 gain
+sits on the warning axis, the font half's CSS-007 gain on the INFO axis, a
+lossy strip's gain is invisible to epubcheck, and the OPF-hygiene repairs (ToC
+wiring, dedupes, an empty shell gone, a corrected media-type) are not schema
+findings either.
 
 - **the delimiter bar**: `--encode-ref-delims` is accepted by a bar keyed on
 its fix having fired (the missing-file mask): net-new fatals reject, a
@@ -1000,6 +1001,59 @@ Chapters are never reordered, ToC labels are never synthesized, and conflicting
 `dtb:uid` declarations or ambiguous multiple NCX items are left for human
 review.
 
+### `--fix-opf-metadata`
+
+remove empty optional dc:* elements and normalize UTC/locale metadata lexemes.
+
+Remove truly empty optional Dublin Core elements in package metadata (never
+`dc:title`, `dc:language`, or `dc:identifier`, never Unicode whitespace such as
+NBSP, and never elements carrying an `id`, semantic `opf:*` attributes,
+children, or comments).
+
+Normalize equivalent UTC suffixes (`+00:00`, `-00:00`, `+0000`, `-0000`, `z`)
+to `Z` on EPUB 3 `dcterms:modified` without altering non-zero offsets, and
+normalize `_` to `-` in `dc:language` when the result is valid BCP 47 syntax.
+
+### `--normalize-media-types`
+
+normalize OPF manifest media types from verified resource bytes.
+
+Verify manifest member bytes and correct mismatched `media-type` declarations:
+content-proven well-formed XHTML (including extensionless and non-spine items)
+declared as `text/html` or generic XML/text/binary, conclusive raster
+PNG/JPEG/GIF images even when the file extension is stale (without renaming the
+file), and nonpreferred legacy font MIME types for unobfuscated fonts.
+
+Fallback-chained items, external URLs, obfuscated or encrypted fonts, and
+malformed HTML are left untouched.
+
+### `--fix-ocf-hygiene`
+
+prune reserved manifest rows, empty ZIP directories, and leading-slash rootfiles.
+
+Remove unreferenced manifest items pointing to reserved OCF paths (`mimetype`
+or `META-INF/*`) while keeping the archive members intact, omit genuinely empty
+optional ZIP directory entries (`PKG-014`), and strip an erroneous leading `/`
+from `META-INF/container.xml` `rootfile` `full-path` attributes when the
+relative path uniquely names an existing archive entry.
+
+Non-empty directories, path traversal, colliding names, and referenced manifest
+rows are left untouched.
+
+### `--fix-version-grammar`
+
+strip redundant cross-version OPF attrs and infer version with structural proof.
+
+On EPUB 2 packages, remove redundant EPUB 3 OPF attributes when an equivalent
+EPUB 2 representation already exists: `properties="cover-image"` on an item
+already named by `<meta name="cover">`, and
+`page-progression-direction="default"` on `<spine>`. Non-default progression
+directions (`rtl`/`ltr`) and sole cover properties stay.
+
+When `<package>` has a missing or unrecognized version (never OEB 1.x), set
+`2.0` or `3.0` only when package structure unanimously proves that single
+version.
+
 ### `--prune-package-self-refs`
 
 remove unused manifest items that point to the EPUB package.
@@ -1176,31 +1230,33 @@ the validator does not report.
 
 | Code | Repairs |
 |---|---|
-| CSS-007 | `--fix-media-types` |
+| CSS-007 | `--fix-media-types`, `--normalize-media-types` |
 | CSS-008 | `--fix-cdata-terminator` |
 | HTM-004 | `--fix-doctype` |
 | NCX-001 | `--fix-ncx-structure` |
-| OPF-001 | `--fix-package-version` |
+| OPF-001 | `--fix-version-grammar`, `--fix-package-version` |
 | OPF-002 | `--fix-container` |
 | OPF-014 | `--fix-item-properties` |
 | OPF-015 | `--prune-stale-scripted` |
-| OPF-029 | `--fix-media-types` |
+| OPF-029 | `--fix-media-types`, `--normalize-media-types` |
 | OPF-030 | `--fix-unique-identifier`, `--rewire-package-uid`, `--recover-uid-from-ncx` |
 | OPF-031 | `--prune-invalid-guide-refs` |
 | OPF-032 | `--prune-invalid-guide-refs` |
 | OPF-035 | `--fix-spine-mimes` |
 | OPF-049 | `--prune-orphaned-spine`, `--fix-ncx-structure` |
 | OPF-050 | `--fix-ncx-structure` |
-| OPF-053 | `--fix-opf-dates` |
+| OPF-053 | `--fix-opf-dates`, `--fix-opf-metadata` |
 | OPF-054 | `--fix-opf-dates` |
 | OPF-060 | `--rename-case-collisions` |
 | OPF-063 | `--fix-page-map` |
 | OPF-074 | `--dedupe-opf-entries` |
-| OPF-099 | `--prune-package-self-refs` |
+| OPF-092 | `--fix-opf-metadata` |
+| OPF-099 | `--fix-ocf-hygiene`, `--prune-package-self-refs` |
 | PKG-010 | `--encode-url-spaces` |
+| PKG-014 | `--fix-ocf-hygiene` |
 | PKG-027 | `--normalize-zip-compression` |
 | RSC-001 | `--prune-dead-spine`, `--encode-ref-delims`, `--prune-missing-resources` |
-| RSC-005 | `--fix-ids`, `--add-img-alt`, `--strip-presentational-attrs`, `--fix-empty-body`, `--fix-missing-title`, `--fix-id-colons`, `--unwrap-block-in-inline`, `--strip-invalid-value`, `--unwrap-illegal-tags`, `--strip-epub3-attrs`, `--wrap-blockquote-inline`, `--relocate-table-filepos`, `--wrap-body-inline`, `--strip-empty-body-anchors`, `--fix-nested-anchors`, `--dedupe-landmarks`, `--prune-empty-nav`, `--fix-body-role`, `--convert-legacy-markup`, `--downgrade-epub3-tags`, `--wrap-bare-xhtml`, `--fix-page-map`, `--fix-svg-dup-ids`, `--fix-duplicate-ids`, `--fix-opf-scheme`, `--fix-container-version`, `--dedupe-guides`, `--fix-ncx-ref`, `--strip-empty-identifiers`, `--recover-uid-from-ncx`, `--fix-ncx-structure` |
+| RSC-005 | `--fix-ids`, `--add-img-alt`, `--strip-presentational-attrs`, `--fix-empty-body`, `--fix-missing-title`, `--fix-id-colons`, `--unwrap-block-in-inline`, `--strip-invalid-value`, `--unwrap-illegal-tags`, `--strip-epub3-attrs`, `--wrap-blockquote-inline`, `--relocate-table-filepos`, `--wrap-body-inline`, `--strip-empty-body-anchors`, `--fix-nested-anchors`, `--dedupe-landmarks`, `--prune-empty-nav`, `--fix-body-role`, `--convert-legacy-markup`, `--downgrade-epub3-tags`, `--wrap-bare-xhtml`, `--fix-page-map`, `--fix-svg-dup-ids`, `--fix-duplicate-ids`, `--fix-opf-scheme`, `--fix-container-version`, `--dedupe-guides`, `--fix-ncx-ref`, `--strip-empty-identifiers`, `--recover-uid-from-ncx`, `--fix-ncx-structure`, `--fix-opf-metadata`, `--fix-version-grammar` |
 | RSC-007 | `--repoint-missing-paths`, `--prune-missing-css-imports`, `--strip-dead-font-faces`, `--prune-missing-resources`, `--prune-dangling-ncx-targets`, `--prune-invalid-guide-refs` |
 | RSC-008 | `--declare-missing-items` |
 | RSC-011 | `--recover-auxiliary-spine` |
@@ -1208,5 +1264,6 @@ the validator does not report.
 | RSC-016 | `--reserialize`, `--strip-bad-attrs`, `--escape-unknown-entities`, `--fix-double-colon-tags`, `--fix-misnested-inline`, `--fix-stray-close`, `--fix-unterminated-attr`, `--fix-unclosed-inline`, `--wrap-bare-xhtml`, `--fix-comment-double-hyphen`, `--fix-unbound-prefix`, `--fix-svg-xlink` |
 | RSC-017 | `--dedupe-guides` |
 | RSC-020 | `--encode-ref-brackets`, `--strip-broken-anchors`, `--encode-url-spaces` |
+| RSC-026 | `--fix-ocf-hygiene` |
 | RSC-028 | `--transcode-xml-utf8` |
 | RSC-032 | `--fix-media-types` |

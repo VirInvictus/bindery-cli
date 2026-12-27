@@ -354,13 +354,14 @@ class PruneEmptyNavTests(unittest.TestCase):
             '<nav epub:type="toc"><ol></ol></nav>'
             '<nav epub:type="landmarks"><ol></ol></nav>'
             '<nav epub:type="page-list"><ol/></nav>'
+            '<nav epub:type="loi"/>'
             '<nav epub:type="landmarks"><h2>Landmarks</h2><ol></ol></nav>'
             '<nav id="keep-id" epub:type="landmarks"><ol></ol></nav>'
             '<nav epub:type="landmarks"><ol><li><a epub:type="bodymatter" href="c1.xhtml">Start</a></li></ol></nav>'
             "</body></html>"
         )
         out, n = _epub2_markup.prune_empty_nav(nav)
-        self.assertEqual(n, 2)
+        self.assertEqual(n, 3)
         self.assertIn('epub:type="toc"', out)
         self.assertIn("<h2>Landmarks</h2>", out)
         self.assertIn('id="keep-id"', out)

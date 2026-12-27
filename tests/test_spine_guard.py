@@ -761,6 +761,10 @@ class OpfHygienePromotionTests(_TempBook):
             "empty_identifiers_stripped",
             "spine_mimes_normalized",
             "media_types_normalized",
+            "verified_media_types_normalized",
+            "reserved_manifest_items_pruned",
+            "empty_zip_dirs_removed",
+            "container_rootfile_paths_fixed",
             "entries_renamed",
         ):
             with self.subTest(counter=counter):

@@ -37,7 +37,7 @@ runs `python -m oceanstrip` is dead.
   core is exactly five well-formedness fixes (prolog junk, duplicate `xmlns`, bare
   `&`, named entities, void self-closing), the NCX pipeline, and the mimetype fix.
   Every core fix must render identically to the author's intent: never add, remove,
-  or reorder visible content. Everything else is opt-in (68 structural repairs, four
+  or reorder visible content. Everything else is opt-in (72 structural repairs, four
   lossy strips, six safe opt-ins; the inventory is `_REPAIR_FLAG_TABLE`
   and spec.md). A new fix never touches content without its own flag. If a candidate
   repair cannot be made deterministically safe, it does not belong here: report it
@@ -90,6 +90,7 @@ house convention for live-library-free testing across the Calibre CLI repos
 | `test_observe.py` | The `.observe` artifact schema and trend blocks |
 | `test_opf_hygiene.py` | The OPF-hygiene transforms (issue #70 item 4): toc= wiring, the dedupe, the empty-identifier strip, the spine mimes, the Nook reorder |
 | `test_nav_uid_repairs.py` | NCX structure completion (`#297`), OPF UID recovery from NCX (`#298`), and empty optional nav/guide pruning (`#303`), including real EPUBCheck verification |
+| `test_ocf_metadata_repairs.py` | OPF metadata lexemes/empty optional DC (`#299`), byte-verified media types (`#309`), OCF hygiene (`#310`), and version grammar (`#311`), including real EPUBCheck verification |
 | `test_protection.py` | The signed and encrypted refusals at every entry point, and the font exceptions |
 | `test_a11y.py` | The advisory a11y analyzer: the alt census, the root-language check, the metadata absence, the link-hygiene shapes |
 | `test_upgrade.py` | The 2.0-C readiness ports: the guide-to-landmark map and the root `xml:lang` to `lang` sync |

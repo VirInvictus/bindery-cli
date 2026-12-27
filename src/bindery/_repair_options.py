@@ -1143,6 +1143,76 @@ _REPAIR_SPECS: dict[str, list[RepairSpec]] = {
             codes=("NCX-001", "OPF-049", "OPF-050", "RSC-005"),
         ),
         RepairSpec(
+            "fix_opf_metadata",
+            "remove empty optional dc:* elements and normalize UTC/locale metadata lexemes",
+            "Remove truly empty optional Dublin Core elements in package metadata "
+            "(never `dc:title`, `dc:language`, or `dc:identifier`, never Unicode "
+            "whitespace such as NBSP, and never elements carrying an `id`, semantic "
+            "`opf:*` attributes, children, or comments)."
+            "\n\n"
+            "Normalize equivalent UTC suffixes (`+00:00`, `-00:00`, `+0000`, `-0000`, "
+            "`z`) to `Z` on EPUB 3 `dcterms:modified` without altering non-zero "
+            "offsets, and normalize `_` to `-` in `dc:language` when the result is "
+            "valid BCP 47 syntax.",
+            counters=(
+                "empty_dc_elements_removed",
+                "opf_modified_utc_normalized",
+                "opf_language_separators_fixed",
+            ),
+            codes=("OPF-053", "OPF-092", "RSC-005"),
+        ),
+        RepairSpec(
+            "normalize_media_types",
+            "normalize OPF manifest media types from verified resource bytes",
+            "Verify manifest member bytes and correct mismatched `media-type` "
+            "declarations: content-proven well-formed XHTML (including extensionless "
+            "and non-spine items) declared as `text/html` or generic XML/text/binary, "
+            "conclusive raster PNG/JPEG/GIF images even when the file extension is "
+            "stale (without renaming the file), and nonpreferred legacy font MIME "
+            "types for unobfuscated fonts."
+            "\n\n"
+            "Fallback-chained items, external URLs, obfuscated or encrypted fonts, "
+            "and malformed HTML are left untouched.",
+            counters=("verified_media_types_normalized",),
+            acceptance="no_worse",
+            codes=("CSS-007", "OPF-029"),
+        ),
+        RepairSpec(
+            "fix_ocf_hygiene",
+            "prune reserved manifest rows, empty ZIP directories, and leading-slash rootfiles",
+            "Remove unreferenced manifest items pointing to reserved OCF paths "
+            "(`mimetype` or `META-INF/*`) while keeping the archive members intact, "
+            "omit genuinely empty optional ZIP directory entries (`PKG-014`), and "
+            "strip an erroneous leading `/` from `META-INF/container.xml` `rootfile` "
+            "`full-path` attributes when the relative path uniquely names an existing "
+            "archive entry."
+            "\n\n"
+            "Non-empty directories, path traversal, colliding names, and referenced "
+            "manifest rows are left untouched.",
+            counters=(
+                "reserved_manifest_items_pruned",
+                "empty_zip_dirs_removed",
+                "container_rootfile_paths_fixed",
+            ),
+            acceptance="no_worse",
+            codes=("OPF-099", "PKG-014", "RSC-026"),
+        ),
+        RepairSpec(
+            "fix_version_grammar",
+            "strip redundant cross-version OPF attrs and infer version with structural proof",
+            "On EPUB 2 packages, remove redundant EPUB 3 OPF attributes when an "
+            'equivalent EPUB 2 representation already exists: `properties="cover-image"` '
+            'on an item already named by `<meta name="cover">`, and '
+            '`page-progression-direction="default"` on `<spine>`. Non-default '
+            "progression directions (`rtl`/`ltr`) and sole cover properties stay."
+            "\n\n"
+            "When `<package>` has a missing or unrecognized version (never OEB 1.x), "
+            "set `2.0` or `3.0` only when package structure unanimously proves that "
+            "single version.",
+            counters=("package_version_inferred", "redundant_opf_attrs_stripped"),
+            codes=("OPF-001", "RSC-005"),
+        ),
+        RepairSpec(
             "prune_package_self_refs",
             "remove unused manifest items that point to the EPUB package",
             "Remove a manifest row whose href is empty, fragment-only, or points "
@@ -1435,7 +1505,8 @@ _REPAIRS_DOC_ACCEPTED: tuple[tuple[str, str], ...] = (
     ),
     (
         "`no_worse`",
-        "`--fix-cover`, `--encode-url-spaces`, `--fix-media-types`, the four "
+        "`--fix-cover`, `--encode-url-spaces`, `--fix-media-types`, "
+        "`--normalize-media-types`, `--fix-ocf-hygiene`, the four "
         "lossy strips, and the OPF-hygiene flags (`--fix-ncx-ref`, "
         "`--dedupe-opf-entries`, `--strip-empty-identifiers`, "
         "`--fix-spine-mimes`) are accepted when the result is not worse (no "

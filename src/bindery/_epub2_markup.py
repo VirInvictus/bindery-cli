@@ -779,7 +779,12 @@ def prune_empty_nav(text: str) -> tuple[str, int]:
             continue
         if any(s <= node.start and node.start < e for s, e in removed_spans):
             continue
-        end = raw.index(b">", node.close) + 1
+        open_end = raw.index(b">", node.start) + 1
+        end = (
+            open_end
+            if raw[open_end - 2 : open_end] == b"/>"
+            else raw.index(b">", node.close) + 1
+        )
         span = raw[node.start : end]
         if b"<!--" in span or b"<![CDATA[" in span:
             continue

@@ -362,10 +362,13 @@ patchnotes entry that shipped it.
   one-line dispatch guard. `minimum_calibre_version` is `(7, 0, 0)`.
 - **The metadata-validity carve-out (2026-09-12).** Invalid dc: metadata (OPF-085
   and the thin date/language tail) routes to cquarry and CalibreQuarry. bindery's
-  side is closed, and dc: metadata stays a non-goal. One exception was approved on
-  2026-12-26 (issue #287): `--fix-opf-dates` corrects the separator between a `dc:date`'s
-  date and time. It never changes the date, the time, or the offset, and it leaves any
-  other date alone.
+  side is closed, and dc: metadata stays a non-goal. Two narrow opt-in exceptions were
+  approved on 2026-12-26: `--fix-opf-dates` (issue #287) corrects the separator
+  between a `dc:date`'s date and time without changing date, time, or offset; and
+  `--fix-opf-metadata` (issue #299) removes truly empty optional `dc:*` elements
+  (preserving Unicode whitespace, required elements, and IDs/attributes), normalizes
+  equivalent UTC suffixes to `Z` on EPUB 3 `dcterms:modified`, and normalizes `_` to
+  `-` in `dc:language` when the result matches strict BCP 47 syntax.
 - **Privacy record.** `testing_facility/top500candidates/REPORT.md` is untracked,
   forward-only. The local book collections never enter git: `testing_facility/` is
   gitignored and `test_facility/` is untracked, because most of their contents are
