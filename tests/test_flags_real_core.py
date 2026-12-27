@@ -170,6 +170,51 @@ def _fixtures() -> dict:
             },
             "empty_guides_pruned",
         ),
+        "--fix-opf-metadata": (
+            {
+                "OEBPS/content.opf": _opf(
+                    [c1],
+                    [r1],
+                    meta="<dc:language>en_US</dc:language><dc:source></dc:source>",
+                ),
+                "OEBPS/c1.xhtml": plain,
+            },
+            "empty_dc_elements_removed",
+        ),
+        "--normalize-media-types": (
+            {
+                "OEBPS/content.opf": _opf(
+                    [c1, _item("img", "pic.jpg", "image/jpeg")],
+                    [r1],
+                ),
+                "OEBPS/c1.xhtml": plain,
+                "OEBPS/pic.jpg": PNG_BYTES,
+            },
+            "verified_media_types_normalized",
+        ),
+        "--fix-ocf-hygiene": (
+            {
+                "OEBPS/content.opf": _opf(
+                    [
+                        c1,
+                        _item("res", "../META-INF/container.xml", "application/xml"),
+                    ],
+                    [r1],
+                ),
+                "OEBPS/c1.xhtml": plain,
+            },
+            "reserved_manifest_items_pruned",
+        ),
+        "--fix-version-grammar": (
+            {
+                "OEBPS/content.opf": _opf(
+                    [c1],
+                    [r1],
+                ).replace("<spine>", '<spine page-progression-direction="default">'),
+                "OEBPS/c1.xhtml": plain,
+            },
+            "redundant_opf_attrs_stripped",
+        ),
         "--prune-package-self-refs": (
             {
                 "OEBPS/content.opf": _opf(

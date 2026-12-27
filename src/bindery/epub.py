@@ -437,6 +437,10 @@ class RepairFlags:
     fix_ncx_structure: bool = False
     recover_uid_from_ncx: bool = False
     prune_empty_nav: bool = False
+    fix_opf_metadata: bool = False
+    normalize_media_types: bool = False
+    fix_ocf_hygiene: bool = False
+    fix_version_grammar: bool = False
     dedupe_opf_entries: bool = False
     strip_empty_identifiers: bool = False
     fix_spine_mimes: bool = False
@@ -1667,7 +1671,12 @@ def prune_empty_guide(opf_text: str) -> tuple[str, int]:
             continue
         if node["attrs"].get("id") or node["attrs"].get(xml_id_key):
             continue
-        end_pos = raw.index(b">", node["close"]) + 1
+        open_end = raw.index(b">", node["start"]) + 1
+        end_pos = (
+            open_end
+            if raw[open_end - 2 : open_end] == b"/>"
+            else raw.index(b">", node["close"]) + 1
+        )
         span = raw[node["start"] : end_pos]
         if b"<!--" in span or b"<![CDATA[" in span:
             continue
@@ -2188,6 +2197,553 @@ def recover_uid_from_ncx(opf_text: str, ncx_uid: str | None) -> tuple[str, int]:
     if read_back is None or not _uid_text_eq(read_back, uid_val):
         return opf_text, 0
     return candidate, 1
+
+
+_UTC_MODIFIED_RE = re.compile(
+    r"^(\d{4}-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12]\d|3[01])"
+    r"T(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d)(?:\+00:00|-00:00|\+0000|-0000|z)$"
+)
+_BCP47_STRICT_RE = re.compile(
+    r"^[A-Za-z]{2,3}(?:-[A-Za-z]{4})?(?:-(?:[A-Za-z]{2}|\d{3}))?"
+    r"(?:-(?:[A-Za-z0-9]{5,8}|\d[A-Za-z0-9]{3}))*$"
+)
+_REQUIRED_DC_ELEMENTS = frozenset({"title", "language", "identifier"})
+_LEGACY_FONT_MIMES = frozenset(
+    {
+        "application/octet-stream",
+        "text/plain",
+        "application/x-font-ttf",
+        "application/x-font-truetype",
+        "application/font-sfnt",
+        "application/vnd.ms-opentype",
+        "application/x-font-opentype",
+        "application/font-woff",
+        "application/x-font-woff",
+        "application/font-woff2",
+        "application/x-font-woff2",
+    }
+)
+_XHTML_MISMATCH_MIMES = frozenset(
+    {
+        "text/html",
+        "application/xml",
+        "text/xml",
+        "application/octet-stream",
+        "text/plain",
+    }
+)
+
+
+def fix_opf_metadata(opf_text: str) -> tuple[str, dict[str, int]]:
+    """Normalize unambiguous OPF metadata lexemes and remove truly empty
+    optional Dublin Core elements (issue #299).
+
+    - Removes empty optional ``dc:*`` elements (never ``dc:title``,
+      ``dc:language``, or ``dc:identifier``; never Unicode whitespace such as
+      NBSP; never elements carrying an ``id``/``xml:id``, semantic ``opf:*``
+      attributes, children, or comments/CDATA).
+    - Normalizes equivalent UTC suffixes (``+00:00``, ``-00:00``, ``+0000``,
+      ``-0000``, ``z``) to ``Z`` on EPUB 3 ``dcterms:modified`` without
+      changing the instant or touching non-zero offsets.
+    - Normalizes ``_`` locale separators to ``-`` in ``dc:language`` only when
+      the normalized tag matches strict BCP 47 syntax.
+    """
+    if re.search(r"<!\s*(?:DOCTYPE|ENTITY)\b", opf_text, re.IGNORECASE):
+        return opf_text, {}
+    root = _structural_package(opf_text)
+    if root is None:
+        return opf_text, {}
+    metadatas = root.findall(f"./{_OPF_XML}metadata")
+    if len(metadatas) != 1:
+        return opf_text, {}
+    pkg_major = package_version(opf_text)
+
+    raw = opf_text.encode("utf-8")
+    parser = expat.ParserCreate(namespace_separator="\x1f")
+    parser.namespace_prefixes = True
+    elements: list[dict] = []
+    stack: list[dict] = []
+
+    def start(name: str, attrs: dict[str, str]) -> None:
+        parts = name.split("\x1f")
+        uri, local = parts[:2] if len(parts) > 1 else ("", name)
+        node = {
+            "uri": uri,
+            "local": local,
+            "attrs": attrs,
+            "start": parser.CurrentByteIndex,
+            "close": -1,
+            "parent": stack[-1] if stack else None,
+            "has_child": False,
+            "chunks": [],
+        }
+        if stack:
+            stack[-1]["has_child"] = True
+        stack.append(node)
+        elements.append(node)
+
+    def end(_name: str) -> None:
+        stack.pop()["close"] = parser.CurrentByteIndex
+
+    def data(value: str) -> None:
+        if stack:
+            stack[-1]["chunks"].append(value)
+
+    parser.StartElementHandler = start
+    parser.EndElementHandler = end
+    parser.CharacterDataHandler = data
+    try:
+        parser.Parse(raw, True)
+    except (expat.ExpatError, ValueError):
+        return opf_text, {}
+
+    meta_el = next(
+        (
+            n
+            for n in elements
+            if n["local"] == "metadata"
+            and n["uri"] == "http://www.idpf.org/2007/opf"
+            and n["parent"] is elements[0]
+        ),
+        None,
+    )
+    if meta_el is None:
+        return opf_text, {}
+
+    xml_id_key = "http://www.w3.org/XML/1998/namespace\x1fid"
+    edits: list[tuple[int, int, bytes]] = []
+    counts: dict[str, int] = {}
+
+    for node in elements:
+        if node["parent"] is not meta_el or node["has_child"]:
+            continue
+        open_end = raw.index(b">", node["start"]) + 1
+        self_closed = raw[open_end - 2 : open_end] == b"/>"
+        end_pos = open_end if self_closed else raw.index(b">", node["close"]) + 1
+        span = raw[node["start"] : end_pos]
+        if b"<!--" in span or b"<![CDATA[" in span:
+            continue
+        text_val = "".join(node["chunks"])
+
+        if (
+            node["uri"] == "http://purl.org/dc/elements/1.1/"
+            and node["local"] not in _REQUIRED_DC_ELEMENTS
+        ):
+            # Only ASCII XML whitespace counts as empty; Unicode NBSP stays.
+            if text_val.strip(" \t\r\n") != "":
+                continue
+            has_id = bool(node["attrs"].get("id") or node["attrs"].get(xml_id_key))
+            has_opf_attr = any(
+                k.startswith("http://www.idpf.org/2007/opf\x1f") for k in node["attrs"]
+            )
+            if has_id or has_opf_attr:
+                continue
+            s = node["start"]
+            while s > 0 and raw[s - 1 : s] in (b" ", b"\t"):
+                s -= 1
+            if s > 0 and raw[s - 1 : s] == b"\n":
+                s -= 1
+                if s > 0 and raw[s - 1 : s] == b"\r":
+                    s -= 1
+            edits.append((s, end_pos, b""))
+            counts["empty_dc_elements_removed"] = (
+                counts.get("empty_dc_elements_removed", 0) + 1
+            )
+        elif (
+            pkg_major == 3
+            and node["uri"] == "http://www.idpf.org/2007/opf"
+            and node["local"] == "meta"
+            and node["attrs"].get("property") == "dcterms:modified"
+            and not self_closed
+        ):
+            stripped = text_val.strip(" \t\r\n")
+            m = _UTC_MODIFIED_RE.match(stripped)
+            if m is not None:
+                fixed = m.group(1) + "Z"
+                edits.append((open_end, node["close"], fixed.encode("utf-8")))
+                counts["opf_modified_utc_normalized"] = (
+                    counts.get("opf_modified_utc_normalized", 0) + 1
+                )
+        elif (
+            node["uri"] == "http://purl.org/dc/elements/1.1/"
+            and node["local"] == "language"
+            and not self_closed
+        ):
+            stripped = text_val.strip(" \t\r\n")
+            if "_" in stripped:
+                cand = stripped.replace("_", "-")
+                if _BCP47_STRICT_RE.fullmatch(cand):
+                    edits.append((open_end, node["close"], cand.encode("utf-8")))
+                    counts["opf_language_separators_fixed"] = (
+                        counts.get("opf_language_separators_fixed", 0) + 1
+                    )
+
+    if not edits:
+        return opf_text, {}
+    out = raw
+    for s, e, rep in sorted(edits, key=lambda x: (x[0], x[1]), reverse=True):
+        out = out[:s] + rep + out[e:]
+    candidate = out.decode("utf-8")
+    if _structural_package(candidate) is None:
+        return opf_text, {}
+    return candidate, counts
+
+
+def _peek_member_n(
+    archive: zipfile.ZipFile, name: str, limit: int = 16
+) -> bytes | None:
+    try:
+        with archive.open(name) as entry:
+            return entry.read(limit)
+    except (KeyError, zipfile.BadZipFile, OSError, RuntimeError, zlib.error, EOFError):
+        return None
+
+
+def normalize_verified_media_types(
+    opf_text: str,
+    opf_dir: str,
+    zin: EpubArchive,
+    pkg_major: int | None,
+    protected_fonts: frozenset[str],
+) -> tuple[str, int]:
+    """Normalize OPF manifest ``media-type`` attributes from verified member
+    bytes (issue #309).
+
+    Covers:
+    - content-proven well-formed XHTML (including extensionless and non-spine
+      resources) declared as ``text/html`` or another wrong generic type,
+    - conclusive core raster image bytes (PNG, JPEG, GIF) even when the file
+      extension is stale, without renaming files,
+    - legacy/nonpreferred font media types when magic bytes are conclusive
+      and the font is not encrypted/obfuscated.
+    Items with a ``fallback`` attribute, external URLs, encrypted/obfuscated
+    entries, and malformed HTML are left untouched.
+    """
+    root = _structural_package(opf_text)
+    if root is None or any(_XML_BASE in el.attrib for el in root.iter()):
+        return opf_text, 0
+    changed = 0
+
+    def _detect_verified(raw_name: str, current_low: str) -> str | None:
+        head = _peek_member_n(zin, raw_name, 16)
+        if head is None:
+            return None
+        if head.startswith(b"\x89PNG\r\n\x1a\n"):
+            return "image/png" if current_low != "image/png" else None
+        if head.startswith(b"\xff\xd8\xff"):
+            return "image/jpeg" if current_low != "image/jpeg" else None
+        if head.startswith((b"GIF87a", b"GIF89a")):
+            return "image/gif" if current_low != "image/gif" else None
+        if current_low in _LEGACY_FONT_MIMES:
+            if pkg_major == 2 and current_low == "application/vnd.ms-opentype":
+                return None
+            if head.startswith((b"\x00\x01\x00\x00", b"true")):
+                return "font/ttf"
+            if head.startswith(b"OTTO"):
+                return "font/otf"
+            if head.startswith(b"wOFF"):
+                return "font/woff"
+            if head.startswith(b"wOF2"):
+                return "font/woff2"
+            return None
+        if current_low in _XHTML_MISMATCH_MIMES:
+            try:
+                info = zin.getinfo(raw_name)
+            except KeyError:
+                return None
+            if info.file_size > 8 * 1024 * 1024:
+                return None
+            try:
+                doc_text = zin.read_text(raw_name)
+            except _ARCHIVE_TEXT_ERRORS:
+                return None
+            parsed = _parse_static_xml(doc_text)
+            if parsed is not None and parsed.tag == _XHTML_XML + "html":
+                return "application/xhtml+xml"
+        return None
+
+    def repl(m: re.Match) -> str:
+        nonlocal changed
+        tag = m.group(0)
+        attrs = {
+            name.lower(): (value, start, end)
+            for name, quote, value, _, _, start, end in walk_attrs(tag, 1)
+            if quote
+        }
+        if "href" not in attrs or "media-type" not in attrs or "fallback" in attrs:
+            return tag
+        href = attrs["href"][0]
+        decoded_href = _decode_numeric_refs(_xml_unescape(href, _XML_ATTR_ENTITIES))
+        if _URL_SCHEME_RE.match(decoded_href):
+            return tag
+        resolved = _resolve_href(opf_dir, href)
+        if resolved is None:
+            return tag
+        raw_name = zin.raw_names.get(resolved)
+        if raw_name is None or raw_name in protected_fonts:
+            return tag
+        current, start, end = attrs["media-type"]
+        verified = _detect_verified(raw_name, current.strip().lower())
+        if verified is None or verified == current:
+            return tag
+        changed += 1
+        return tag[:start] + verified + tag[end:]
+
+    def rewrite(segment: str) -> tuple[str, int]:
+        before = changed
+        return _ITEM_TAG_RE.sub(repl, segment), changed - before
+
+    return outside_protected_map(opf_text, rewrite)
+
+
+def prune_reserved_manifest_entries(opf_text: str, opf_name: str) -> tuple[str, int]:
+    """Remove unreferenced manifest rows pointing to ``mimetype`` or
+    ``META-INF/*`` (issue #310). The archive members themselves stay intact."""
+    root = _structural_package(opf_text)
+    if root is None or any(_XML_BASE in el.attrib for el in root.iter()):
+        return opf_text, 0
+    manifests = root.findall(f"./{_OPF_XML}manifest")
+    if len(manifests) != 1:
+        return opf_text, 0
+    counts = _package_ids(root)
+    if any(c > 1 for c in counts.values()):
+        return opf_text, 0
+
+    opf_dir = posixpath.dirname(opf_name)
+    referenced_ids: set[str] = set()
+    for ref in root.findall(f"./{_OPF_XML}spine/{_OPF_XML}itemref"):
+        if val := ref.get("idref"):
+            referenced_ids.add(val)
+    for spine in root.findall(f"./{_OPF_XML}spine"):
+        if val := spine.get("toc"):
+            referenced_ids.add(val)
+    for item in manifests[0].findall(f"./{_OPF_XML}item"):
+        for attr in ("fallback", "media-overlay"):
+            if val := item.get(attr):
+                referenced_ids.add(val)
+    for meta in root.findall(f"./{_OPF_XML}metadata/{_OPF_XML}meta"):
+        if (meta.get("name") or "").lower() == "cover" and meta.get("content"):
+            referenced_ids.add(meta.get("content", ""))
+        refines = (meta.get("refines") or "").strip()
+        if refines.startswith("#"):
+            referenced_ids.add(refines[1:])
+    guide_paths: set[str] = set()
+    for ref in root.findall(f"./{_OPF_XML}guide/{_OPF_XML}reference"):
+        href = ref.get("href", "")
+        if href:
+            res = _resolve_href(opf_dir, href.replace("&", "&amp;"))
+            if res is not None:
+                guide_paths.add(res)
+
+    drop_ids: set[str] = set()
+    for item in manifests[0].findall(f"./{_OPF_XML}item"):
+        item_id = item.get("id", "")
+        href = item.get("href", "")
+        if (
+            not item_id
+            or not href
+            or item_id in referenced_ids
+            or len(item)
+            or item.get("properties")
+            or item.get("fallback")
+            or item.get("media-overlay")
+        ):
+            continue
+        decoded = _decode_numeric_refs(_xml_unescape(href, _XML_ATTR_ENTITIES))
+        if _URL_SCHEME_RE.match(decoded):
+            continue
+        path_part = decoded.partition("#")[0].partition("?")[0]
+        if not path_part:
+            continue
+        resolved = _norm_path(posixpath.join(opf_dir, path_part))
+        low = resolved.casefold()
+        if (low == "mimetype" or low.startswith("meta-inf/")) and (
+            resolved not in guide_paths
+        ):
+            drop_ids.add(item_id)
+
+    if not drop_ids:
+        return opf_text, 0
+    patches: list[tuple[int, int]] = []
+    masked = _mask_protected(opf_text)
+    for item in _ITEM_TAG_RE.finditer(masked):
+        if _quoted_attrs(item[0]).get("id") not in drop_ids:
+            continue
+        end = item.end()
+        if not item[0].endswith("/>"):
+            name = re.match(r"<([\w:.-]+)", item[0])[1]
+            closing = re.compile(rf"\s*</{re.escape(name)}\s*>").match(masked, end)
+            if closing is None:
+                continue
+            end = closing.end()
+        if re.search(r"<!--|<!\[CDATA\[", opf_text[item.start() : end]):
+            continue
+        patches.append((item.start(), end))
+    if not patches:
+        return opf_text, 0
+    pieces: list[str] = []
+    cursor = 0
+    for start, end in patches:
+        pieces.append(opf_text[cursor:start])
+        cursor = end
+    pieces.append(opf_text[cursor:])
+    return "".join(pieces), len(patches)
+
+
+def fix_container_rootfile_leading_slash(
+    container_text: str, archive_names: set[str]
+) -> tuple[str, int]:
+    """Strip an erroneous leading ``/`` from a ``<rootfile full-path>`` when
+    the relative path uniquely names an existing archive member (issue #310)."""
+    if _parse_static_xml(container_text) is None:
+        return container_text, 0
+    case_counts = Counter(n.casefold() for n in archive_names)
+    edits: list[tuple[int, int, str]] = []
+    for match in _START_TAG_RE.finditer(_mask_protected(container_text)):
+        tag = match[0]
+        marker = _ROOTFILE_TAG_RE.match(tag)
+        if marker is None:
+            continue
+        for name, quote, value, _, _, start, end in walk_attrs(tag, marker.end()):
+            if name != "full-path" or not quote:
+                continue
+            decoded = _decode_numeric_refs(_xml_unescape(value, _XML_ATTR_ENTITIES))
+            if not decoded.startswith("/") or decoded in archive_names:
+                continue
+            stripped = decoded.lstrip("/")
+            if not stripped or ".." in stripped.split("/") or "//" in stripped:
+                continue
+            if stripped in archive_names and case_counts[stripped.casefold()] == 1:
+                edits.append(
+                    (
+                        match.start() + start,
+                        match.start() + end,
+                        _attr_escape(stripped, quote),
+                    )
+                )
+    if not edits:
+        return container_text, 0
+    out = container_text
+    for s, e, rep in reversed(edits):
+        out = out[:s] + rep + out[e:]
+    return out, len(edits)
+
+
+def fix_version_grammar(opf_text: str) -> tuple[str, dict[str, int]]:
+    """Repair redundant cross-version OPF attributes on EPUB 2 packages and
+    recover missing or unrecognized package versions only when structural
+    evidence unanimously proves a single version (issue #311)."""
+    root = _structural_package(opf_text)
+    if root is None:
+        return opf_text, {}
+    counts: dict[str, int] = {}
+    text = opf_text
+
+    # 1. Evidence-backed version recovery for missing or unrecognized version
+    ver = (root.get("version") or "").strip()
+    if ver not in ("2.0", "3.0") and not ver.startswith("1."):
+        manifests = root.findall(f"./{_OPF_XML}manifest")
+        metadatas = root.findall(f"./{_OPF_XML}metadata")
+        spines = root.findall(f"./{_OPF_XML}spine")
+        if len(manifests) == 1 and len(metadatas) == 1 and len(spines) == 1:
+            items = manifests[0].findall(f"./{_OPF_XML}item")
+            metas = metadatas[0].findall(f"./{_OPF_XML}meta")
+            spine = spines[0]
+            has_nav = any("nav" in (it.get("properties") or "").split() for it in items)
+            has_any_props = any(it.get("properties") for it in items)
+            has_modified = any(m.get("property") == "dcterms:modified" for m in metas)
+            has_any_meta_prop = any(m.get("property") for m in metas)
+            has_prefix = bool(root.get("prefix"))
+            has_ncx = any(
+                (it.get("media-type") or "").strip().lower()
+                == "application/x-dtbncx+xml"
+                for it in items
+            )
+            spine_toc = (spine.get("toc") or "").strip()
+            has_epub3 = (
+                has_nav
+                or has_any_props
+                or has_modified
+                or has_any_meta_prop
+                or has_prefix
+            )
+            inferred: str | None = None
+            if has_nav and has_modified:
+                inferred = "3.0"
+            elif not has_epub3 and has_ncx and spine_toc:
+                inferred = "2.0"
+            if inferred is not None:
+                opening = _root_markup(text, "package")
+                if opening is not None:
+                    versions = _root_version_attrs(opening)
+                    if not versions:
+                        pos = opening.end("name")
+                        text = text[:pos] + f' version="{inferred}"' + text[pos:]
+                        counts["package_version_inferred"] = 1
+                    elif len(versions) == 1 and versions[0][0]:
+                        _, _, s, e = versions[0]
+                        text = (
+                            text[: opening.start() + s]
+                            + inferred
+                            + text[opening.start() + e :]
+                        )
+                        counts["package_version_inferred"] = 1
+
+    # 2. Redundant EPUB 3 attributes on an EPUB 2 package
+    root = _structural_package(text)
+    if root is not None and (root.get("version") or "").strip() == "2.0":
+        cover_meta_ids = {
+            (m.get("content") or "").strip()
+            for m in root.findall(f"./{_OPF_XML}metadata/{_OPF_XML}meta")
+            if (m.get("name") or "").strip().lower() == "cover"
+            and (m.get("content") or "").strip()
+        }
+        removed = 0
+
+        def _strip_attr(tag: str, target_attr: str) -> str | None:
+            for name, quote, _, a_start, a_end, _, _ in walk_attrs(tag, 1):
+                if quote and name.lower() == target_attr:
+                    ws = a_start
+                    while ws > 1 and tag[ws - 1].isspace():
+                        ws -= 1
+                    return tag[:ws] + tag[a_end:]
+            return None
+
+        def item_repl(m: re.Match) -> str:
+            nonlocal removed
+            tag = m[0]
+            attrs = _quoted_attrs(tag)
+            props = attrs.get("properties", "").split()
+            item_id = attrs.get("id", "")
+            if props == ["cover-image"] and item_id in cover_meta_ids:
+                updated = _strip_attr(tag, "properties")
+                if updated is not None:
+                    removed += 1
+                    return updated
+            return tag
+
+        def spine_repl(m: re.Match) -> str:
+            nonlocal removed
+            tag = m[0]
+            attrs = _quoted_attrs(tag)
+            ppd = attrs.get("page-progression-direction", "").strip().lower()
+            if ppd == "default":
+                updated = _strip_attr(tag, "page-progression-direction")
+                if updated is not None:
+                    removed += 1
+                    return updated
+            return tag
+
+        text, _ = outside_protected_map(
+            text, lambda seg: (_ITEM_TAG_RE.sub(item_repl, seg), 0)
+        )
+        text, _ = outside_protected_map(
+            text, lambda seg: (_SPINE_TAG_RE.sub(spine_repl, seg), 0)
+        )
+        if removed:
+            counts["redundant_opf_attrs_stripped"] = removed
+
+    return text, counts
 
 
 def fix_spine_toc_ref(opf_text: str) -> tuple[str, int]:
@@ -5695,6 +6251,8 @@ def _read_repair_profile(zin: EpubArchive, flags: RepairFlags) -> _RepairProfile
             probe_opf, _ = fix_unbound_prefixes(probe_opf)
         if flags.package_version:
             probe_opf, _ = fix_package_version(probe_opf)
+        if flags.fix_version_grammar:
+            probe_opf, _ = fix_version_grammar(probe_opf)
     # The EPUB2-targeted structural fixes are licensed by the package
     # version: on an EPUB3 book they strip legal epub:type/aria attributes
     # and downgrade legal semantic elements (under --all, every EPUB3 book
@@ -6446,6 +7004,7 @@ def _rewrite_opf(
     census: _PackageCensus,
     ids_by_doc: dict[str, frozenset[str]],
     report: RepairReport,
+    protected_fonts: frozenset[str] = frozenset(),
 ) -> str | None:
     """Repair package structure, reconcile source edges, then encode output edges."""
     opf_changed = False
@@ -6472,6 +7031,11 @@ def _rewrite_opf(
         if n:
             report.add({"package_version_fixed": n})
             opf_changed = True
+    if census.flags.fix_version_grammar:
+        text, vcounts = fix_version_grammar(text)
+        if vcounts:
+            report.add(vcounts)
+            opf_changed = True
     if census.flags.recover_uid_from_ncx and profile.recovered_ncx_uid is not None:
         text, n = recover_uid_from_ncx(text, profile.recovered_ncx_uid)
         if n:
@@ -6497,6 +7061,11 @@ def _rewrite_opf(
         if n:
             report.add({"package_self_refs_pruned": n})
             opf_changed = True
+    if census.flags.fix_ocf_hygiene:
+        text, n = prune_reserved_manifest_entries(text, name)
+        if n:
+            report.add({"reserved_manifest_items_pruned": n})
+            opf_changed = True
     # The OPF-hygiene block runs next: the dedupe drops
     # doomed duplicates before the id renames can spend edits
     # on them, and the toc= wiring reads the deduped
@@ -6515,6 +7084,11 @@ def _rewrite_opf(
         text, n = fix_opf_dates(text)
         if n:
             report.add({"opf_dates_joined": n})
+            opf_changed = True
+    if census.flags.fix_opf_metadata:
+        text, mcounts = fix_opf_metadata(text)
+        if mcounts:
+            report.add(mcounts)
             opf_changed = True
     if census.flags.fix_spine_mimes:
         text, n = fix_spine_mimes(text)
@@ -6683,6 +7257,13 @@ def _rewrite_opf(
         )
         if n:
             report.add({"media_types_normalized": n})
+            opf_changed = True
+    if census.flags.normalize_media_types:
+        text, n = normalize_verified_media_types(
+            text, profile.directory, zin, profile.major, protected_fonts
+        )
+        if n:
+            report.add({"verified_media_types_normalized": n})
             opf_changed = True
     if census.flags.fix_cover:
 
@@ -7223,15 +7804,31 @@ def repair_epub(
         container_bytes: bytes | None = None
         rootfile_renames = 0
         normalized_version = 0
+        rootfile_paths_fixed = 0
         rebuilt_container = False
+        names = set(zin.namelist())
+        if flags.fix_ocf_hygiene and "META-INF/container.xml" in names:
+            try:
+                orig_container = zin.read_text("META-INF/container.xml")
+            except UnicodeDecodeError:
+                pass
+            else:
+                fixed_container, rootfile_paths_fixed = (
+                    fix_container_rootfile_leading_slash(orig_container, names)
+                )
+                if rootfile_paths_fixed:
+                    container_bytes = fixed_container.encode("utf-8")
         if profile.name and (
             flags.fix_container or flags.fix_container_version or layout.renames
         ):
-            names = set(zin.namelist())
             container = (
-                zin.read_text("META-INF/container.xml", errors="replace")
-                if "META-INF/container.xml" in names
-                else ""
+                container_bytes.decode("utf-8")
+                if container_bytes is not None
+                else (
+                    zin.read_text("META-INF/container.xml", errors="replace")
+                    if "META-INF/container.xml" in names
+                    else ""
+                )
             )
             rootfiles = list(_container_rootfiles(container, names))
             package_rootfile = _package_rootfile(rootfiles)
@@ -7240,14 +7837,21 @@ def repair_epub(
                     layout.renames.get(profile.name, profile.name)
                 ).encode("utf-8")
                 rebuilt_container = True
+                rootfile_paths_fixed = 0
             else:
-                container_bytes = _rewrite_rootfile_paths(
+                rewritten = _rewrite_rootfile_paths(
                     container, rootfiles, layout.renames
                 )
+                if rewritten is not None:
+                    container_bytes = rewritten
                 rootfile_renames = sum(
                     rootfile.path in layout.renames for rootfile in rootfiles
                 )
-                rebuilt_container = flags.fix_container and container_bytes is not None
+                rebuilt_container = (
+                    flags.fix_container
+                    and rewritten is not None
+                    and not rootfile_paths_fixed
+                )
                 if flags.fix_container_version and package_rootfile is not None:
                     try:
                         original = zin.read_text("META-INF/container.xml")
@@ -7286,10 +7890,29 @@ def repair_epub(
                 files_before=files_before,
             )
 
+        non_empty_dirs: set[str] = set()
+        if flags.fix_ocf_hygiene:
+            for member_name in zin.namelist():
+                if member_name.endswith("/"):
+                    continue
+                parent = posixpath.dirname(member_name)
+                while parent:
+                    non_empty_dirs.add(parent + "/")
+                    parent = posixpath.dirname(parent)
+
         for item in zin.infolist():
             name = item.filename
             files_before = report.files_changed
             if name == "mimetype":
+                continue
+            if (
+                flags.fix_ocf_hygiene
+                and item.is_dir()
+                and item.file_size == 0
+                and name not in non_empty_dirs
+            ):
+                report.files_changed += 1
+                report.add({"empty_zip_dirs_removed": 1})
                 continue
             has_prepared_text = prepared is not None and item in prepared
             if not has_prepared_text and (
@@ -7313,6 +7936,8 @@ def repair_epub(
                     report.add({"container_generated": 1})
                 elif rootfile_renames:
                     report.add({"renamed_refs_rewritten": rootfile_renames})
+                if rootfile_paths_fixed:
+                    report.add({"container_rootfile_paths_fixed": rootfile_paths_fixed})
                 if normalized_version:
                     report.add({"container_version_fixed": normalized_version})
                 report.files_changed += 1
@@ -7412,6 +8037,7 @@ def repair_epub(
                     census,
                     ids_by_doc,
                     report,
+                    protected_fonts=fonts,
                 )
                 if changed is not None:
                     data = changed.encode("utf-8")

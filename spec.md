@@ -31,7 +31,7 @@ sixty-five **structural repairs** (`--fix-opf-scheme`, `--fix-empty-body`, `--fi
 `--wrap-body-inline`, `--strip-empty-body-anchors`, `--fix-nested-anchors`, `--convert-legacy-markup`, `--dedupe-landmarks`, `--prune-empty-nav`, `--fix-body-role`, `--fix-opf-dates`,
 `--fix-unbound-prefix`,
 `--fix-unique-identifier`, `--fix-package-version`, `--fix-doctype`,
-`--fix-ncx-ref`, `--fix-ncx-structure`, `--recover-uid-from-ncx`, `--dedupe-opf-entries`, `--strip-empty-identifiers`,
+`--fix-ncx-ref`, `--fix-ncx-structure`, `--recover-uid-from-ncx`, `--fix-opf-metadata`, `--normalize-media-types`, `--fix-ocf-hygiene`, `--fix-version-grammar`, `--dedupe-opf-entries`, `--strip-empty-identifiers`,
 `--fix-spine-mimes`,
 `--prune-invalid-guide-refs`, `--fix-item-properties`, `--fix-container-version`, `--dedupe-guides`,
 `--rewire-package-uid`, `--prune-package-self-refs`,
@@ -391,8 +391,15 @@ default values do not count.
   the RSC-005 stays as a known validator finding and no flag clears it.
 - **`--fix-opf-dates`** replaces the spaces between the date and the time of a `dc:date`
   with `T` when the value is otherwise a complete W3CDTF timestamp. The date, time, and
-  offset never change. A value without an offset is left alone. This is the one
-  exception to the rule that bindery does not correct Dublin Core values.
+  offset never change. A value without an offset is left alone.
+- **`--fix-opf-metadata`** removes truly empty optional `<dc:*>` elements (never
+  `dc:title`, `dc:language`, or `dc:identifier`, never Unicode whitespace such as NBSP,
+  and never elements carrying an `id`, semantic `opf:*` attributes, children, or
+  comments), normalizes equivalent UTC suffixes (`+00:00`, `-00:00`, `+0000`, `-0000`,
+  `z`) to `Z` on EPUB 3 `dcterms:modified` without altering non-zero offsets, and
+  normalizes `_` to `-` in `dc:language` when the result matches strict BCP 47 syntax.
+  Together with `--fix-opf-dates`, these are the approved narrow exceptions to the rule
+  that bindery does not edit Dublin Core metadata.
 
 The attribute scrub and tag downgrade are gated on the package version carried in the OPF: they
 fire on EPUB 2 packages (major version 2 or 1) and are inert on EPUB 3 packages and
@@ -761,6 +768,23 @@ EPUB 2 declaration).
   `dtb:uid` metas), and repairs a missing, dangling, or non-NCX `<spine toc>` attribute
   when the manifest declares exactly one NCX item. Chapters are never reordered and
   ToC labels are never synthesized.
+- **`--normalize-media-types`** verifies manifest member bytes and updates mismatched
+  `media-type` declarations for content-proven well-formed XHTML (including
+  extensionless and non-spine items declared as `text/html` or generic XML/text/binary),
+  conclusive PNG/JPEG/GIF raster bytes even when the file extension is stale (without
+  renaming files), and nonpreferred legacy font MIME types on unobfuscated fonts.
+  Fallback-chained items, external URLs, obfuscated/encrypted fonts, and malformed HTML
+  stay untouched. Runs under the `no_worse` bar.
+- **`--fix-ocf-hygiene`** removes unreferenced manifest items targeting reserved OCF
+  paths (`mimetype`, `META-INF/*`) while keeping archive entries intact, omits genuinely
+  empty optional ZIP directory entries (`PKG-014`), and strips an erroneous leading `/`
+  from `META-INF/container.xml` `rootfile full-path` attributes when the relative path
+  uniquely names an existing archive entry. Runs under the `no_worse` bar.
+- **`--fix-version-grammar`** removes redundant EPUB 3 OPF attributes on EPUB 2
+  packages (`properties="cover-image"` when `<meta name="cover">` already names that
+  item, and `page-progression-direction="default"` on `<spine>` while preserving
+  non-default `rtl`/`ltr`), and recovers a missing or unrecognized `<package version>`
+  (never OEB 1.x) only when package structure unanimously proves `2.0` or `3.0`.
 - **`--prune-package-self-refs`** removes manifest items whose empty, fragment-only,
   or explicit href leads back to the OPF. The item must carry no references or
   role attributes. The actual package entry and container rootfile remain intact.
@@ -1945,7 +1969,7 @@ Behavior contract:
 - Wholesale structural rewrites without a root to anchor on stay out of
   scope, and anything the opt-ins cannot make deterministically safe is detected
   as `partial`/`nochange` and reported.
-- Editing human-facing dc: metadata (the `--fix-opf-dates` separator aside) or creating content.
+- Editing human-facing dc: metadata (the approved `--fix-opf-dates` and `--fix-opf-metadata` narrow lexeme/empty-optional exceptions aside) or creating content.
 - Conversion between formats (the Calibre conversion engine and ebook-polish's
   content-improving actions are other tools' territory). The planned EPUB 2 to
   EPUB 3 upgrade lane (roadmap.md, the 2.0 program) is a charter amendment that

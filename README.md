@@ -121,7 +121,7 @@ conversions) trip over. Nothing else changes without an explicit flag:
 
 ### Opt-in repairs
 
-The remaining 78 fixes are opt-in: off until their flag is passed, or all at once via
+The remaining 82 fixes are opt-in: off until their flag is passed, or all at once via
 `--all`. They go further than well-formedness (altering structure or adding minimal
 content), so they never run by default. They group the way the CLI help groups them:
 
@@ -146,7 +146,7 @@ content), so they never run by default. They group the way the CLI help groups t
   `--strip-dead-font-faces` and the `--prune-dead-spine` shell repair.
   Use `--repoint-missing-paths` and `--repoint-moved-fragments` to recover
   links with a unique target before pruning.
-- **Structural repairs: package wiring** (29): `--fix-container` (the gateway
+- **Structural repairs: package wiring** (33): `--fix-container` (the gateway
   defect), `--fix-media-types`, `--declare-missing-items`, `--fix-cover`,
   `--fix-unique-identifier`, the OPF version, doctype, and guide family, and
   `--fix-opf-scheme` (the EPUB 2 identifier attribute on an EPUB 3 package).
@@ -155,7 +155,11 @@ content), so they never run by default. They group the way the CLI help groups t
   `--strip-empty-identifiers`, and `--fix-spine-mimes`. `--fix-opf-dates` corrects the
   separator in a package date. `--fix-ncx-structure` completes missing NCX version,
   IDs, UID, and stale spine `toc` wiring, and `--recover-uid-from-ncx` restores a
-  missing package identifier from a single NCX.
+  missing package identifier from a single NCX. `--fix-opf-metadata`,
+  `--normalize-media-types`, `--fix-ocf-hygiene`, and `--fix-version-grammar` cover
+  empty optional DC elements and UTC/locale lexemes, byte-verified media types,
+  reserved manifest rows, empty ZIP directories, leading-slash rootfiles, and
+  redundant cross-version OPF attributes.
 - **Lossy strips** (4), which stand apart because they delete converter-injected
   content rather than correct XML:
 
@@ -579,11 +583,13 @@ is applied unless the gate accepts it.
 | RSC-020 / PKG-010: invalid URL (spaces, brackets) | `--encode-url-spaces`, `--encode-ref-brackets` |
 | RSC-020 / RSC-012: broken fragment link | `--repoint-moved-fragments`, `--strip-broken-anchors` |
 | OPF-053 / OPF-054: a space between a date and its time | `--fix-opf-dates` |
-| OPF-001: unparsable EPUB version | `--fix-package-version` |
+| OPF-092: underscore locale separator in `dc:language` | `--fix-opf-metadata` |
+| OPF-001: unparsable EPUB version | `--fix-package-version`, `--fix-version-grammar` |
 | OPF-049: extra spine reference without a possible target | `--prune-orphaned-spine` |
 | RSC-011: linked XHTML missing from the spine | `--recover-auxiliary-spine` |
 | OPF-060: case-colliding archive paths | `--rename-case-collisions` |
-| OPF-029: wrong media type | `--fix-media-types` |
+| OPF-029: wrong media type | `--fix-media-types`, `--normalize-media-types` |
+| PKG-014 / RSC-026: empty ZIP directories or leading-slash container rootfile | `--fix-ocf-hygiene` |
 | RSC-032: JPEG, PNG, or GIF stored as an unknown binary | `--fix-media-types` |
 | OPF-030: unique identifier not found | `--fix-unique-identifier`, `--rewire-package-uid`, `--recover-uid-from-ncx` |
 | OPF-050: spine `toc` references a non-NCX item | `--fix-ncx-structure` |

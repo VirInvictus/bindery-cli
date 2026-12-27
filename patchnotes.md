@@ -1,5 +1,37 @@
 # bindery-cli Patch Notes
 
+## v1.34.0 (2026-12-26): Expand OCF, OPF metadata, media type, and version-grammar repairs
+
+Four opt-in package and container repairs covering Dublin Core lexemes and
+empty optional elements, byte-verified media types, OCF archive hygiene, and
+cross-version OPF grammar.
+
+- `--fix-opf-metadata` removes truly empty optional `<dc:*>` elements while
+  preserving required fields, Unicode whitespace such as NBSP, and elements
+  carrying IDs or semantic attributes, normalizes equivalent UTC suffixes
+  (`+00:00`, `-00:00`, `+0000`, `-0000`, `z`) to `Z` on EPUB 3
+  `dcterms:modified`, and normalizes `_` to `-` in `dc:language` when the
+  result is valid BCP 47 syntax (issue #299).
+- `--normalize-media-types` verifies manifest member bytes and updates
+  mismatched `media-type` declarations for well-formed XHTML (including
+  extensionless and non-spine resources), conclusive raster PNG/JPEG/GIF
+  images with stale extensions (without renaming files), and nonpreferred
+  legacy font MIME types on unobfuscated fonts. Fallback chains, external
+  URLs, obfuscated fonts, and malformed HTML stay untouched (issue #309).
+- `--fix-ocf-hygiene` removes unreferenced manifest items pointing to
+  `mimetype` or `META-INF/*`, omits genuinely empty optional ZIP directory
+  entries (`PKG-014`), and strips an erroneous leading `/` on
+  `META-INF/container.xml` `rootfile full-path` attributes when the relative
+  path uniquely names an archive member (issue #310).
+- `--fix-version-grammar` strips redundant EPUB 3 attributes from EPUB 2 OPF
+  packages (`properties="cover-image"` when `<meta name="cover">` already
+  names the item, and `page-progression-direction="default"` on `<spine>`
+  while keeping `rtl`/`ltr`), and recovers missing or unrecognized package
+  versions (never OEB 1.x) only when package structure unanimously proves
+  `2.0` or `3.0` (issue #311).
+
+Suite: 1648 tests.
+
 ## v1.33.0 (2026-12-26): Complete NCX, package identifier, and empty navigation repairs
 
 Three opt-in repairs for deterministic NCX wiring, missing package identifier
