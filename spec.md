@@ -1584,7 +1584,7 @@ accept the `default` preset.
 
 ## Audit subcommand (read-only)
 
-`bindery audit {content,pagenumbers,emptytext,ocr,monolithic,completeness,cover,tocdrift,contamination,shell,imagescan,a11y,all} [PATH] [--min-chars N] [--thin-chars N] [--max-doc-chars N] [--tag TAG] [--id IDs] [--json FILE]` (`audit.py`) inspects
+`bindery audit {content,pagenumbers,emptytext,ocr,monolithic,completeness,cover,tocdrift,contamination,chapters,shell,imagescan,a11y,all} [PATH] [--min-chars N] [--thin-chars N] [--max-doc-chars N] [--tag TAG] [--id IDs] [--json FILE]` (`audit.py`) inspects
 EPUB body text for flaws epubcheck cannot see: non-English script blocks, baked-in page-number
 layers (sliding-window density heuristics), empty or thin books, systemic OCR damage, and
 single oversized content documents (one spine doc at or above 300k characters: readers refuse
@@ -1691,6 +1691,37 @@ matter, and the verdict becomes ADVISORY (as it does at an unreadable fraction o
 more). Like emptytext it is skipped wholesale when the archive verdict owns the body-text
 story.
 
+The `chapters` analyzer is the chapter-structure census (#289), advisory by contract: it
+never flags a book and never moves the exit code. Built on the shared inspection graph
+(see [Inspect subcommand](#inspect-subcommand-read-only)), never on a second nav/spine
+parser, it dedupes the nav and NCX tables of contents into one logical-anchor census (an
+EPUB 3 book describes its chapters twice; one anchor counts once) and reports the
+mappings the evidence shows: documents carrying multiple nav targets, sections whose
+subtree spans multiple documents, the maximum ToC depth, and the size evidence for the
+largest document with the count of nav targets landing in it (the size verdict stays the
+`monolithic` analyzer's). Its boundary evidence is the derived part, marked as such: an
+h1 or h2 heading whose text matches the chapter-name grammar
+(chapter/part/book/volume/section markers; prologue, epilogue, interlude,
+foreword, afterword, preface, introduction, acknowledgements and
+acknowledgments, appendix; and bare page-number values, arabic or roman,
+under pagination's canonical grammar with its year exclusion, so
+roman-shaped prose words like "mix" and year numbers like "1850" are not
+chapter evidence) that no nav or NCX target addresses. A
+no-fragment target names the top of its document by convention, so such a target lists
+the document's first heading; every later grammar heading in that document is boundary
+evidence. Candidates carry the document path, spine index, heading level, snippet, and
+anchor id; the section is capped at 200 records with a truthful count past it. An
+id-less grammar heading in a document whose navigation addresses fragments is not
+reported: it cannot prove itself unaddressed, and manufacturing candidates is worse
+than missing an ambiguous one. The derived sections (multi-chapter documents, spanning
+sections, candidates) are `{records, count, truncated}` with truthful counts, and
+sections spanning documents count once even when both ToC sides describe them. Splitting is never
+automatic: the census is review material for a human or the split-plan workflow, and
+like completeness it is skipped when the archive verdict owns the body-text story. In
+the audit JSON record the `chapters` verdict carries the full census under `result`
+(the one verdict with structured records; every other verdict keeps its existing
+shape).
+
 In library mode, the book census (ids, titles, tags, declared languages) comes from
 `cquarry.db.CalibreDB.get_all_books()` in ascending book-id order, and EPUB files are resolved
 through `cquarry.db.CalibreDB.get_format_path()`: the schema joins and the
@@ -1712,8 +1743,9 @@ whole-library and `--id` modes only.
 
 `--json FILE` writes the same verdicts machine-readably, in the `library --json`
 shape: one record per file with a `status` (`clean`, `problem`, or `error`) and per-analyzer
-verdicts (`problem`, `status`, `details`); the always-on archive/spine verdicts appear OK when
-they were silent, emptytext and completeness are omitted when the archive verdict owns the
+verdicts (`problem`, `status`, `details`, and, for the `chapters`
+analyzer only, the structured census under `result`); the always-on archive/spine verdicts appear OK when
+they were silent, emptytext, completeness, and chapters are omitted when the archive verdict owns the
 book's body-text story (a corrupt entry decompresses to nothing and DRM-encrypted spine
 docs read as empty text, so an EMPTY verdict there would be the wrong disease),
 and a scan error becomes its own record (`status: "error"`, an `error` message, no verdicts).
@@ -1728,6 +1760,46 @@ errors or a failed `--json` or `--tag` write, and 3 when findings or scan errors
 coexist with a failed write. Argparse-level misuse exits 2 before validation.
 Usage errors are reported before the closed-Calibre check, repeated `--id` values are
 audited once, and every `ERROR:` line goes to stderr.
+
+## Inspect subcommand (read-only)
+
+`bindery inspect PATH [--json] [--doc ARCHIVE_PATH]` (`_graph.py` over the audit loader)
+reports one EPUB's authoritative structure as pure evidence: every container rootfile
+(the loader still reads only the first), every manifest item with its declared href,
+resolved archive path, media type, properties, and archive presence; every spine
+itemref with its position, linear flag, and resolution; the EPUB 3 nav and the NCX
+hierarchies as nested label/target trees resolved against their own directories; every
+readable document's outline (h1-h6 with levels, text, and anchor ids) with its decoded
+character count (the visible count is spine-only: the loader renders the spine's visible
+text once and shares it); and every outbound reference (content-doc links, images and
+SVG image/use references, stylesheet links, nav and NCX targets, OPF guide entries)
+with its resolution state: external (a URL scheme or protocol-relative target), an
+in-page anchor (a fragment-only target, checked against the referencing document's own
+ids and never counted as an unresolved archive target), or an archive target with its
+resolution and, for fragmented targets, whether the fragment id exists in the target
+document (unknown when the target is not readable). The graph names orphans (readable content documents off
+the spine), archive entries the manifest never declares (the mimetype, `META-INF/`,
+and the package itself excluded), duplicate archive entry names, duplicate manifest
+ids, and duplicate html ids, and carries a coverage block (parse failures, corrupt and
+encrypted entries, unresolved itemrefs with the delim-recoverable slice).
+
+Nothing here is a verdict: a damaged book is inspected like any other and its damage is
+evidence, so exit 0 covers every book the loader can open, exit 1 is a file that
+cannot be inspected at all (a non-zip), and exit 2 is usage (a missing path, or
+`--doc` naming no inspected document). It is a stack-free verb: the 3.12/3.13 core
+install runs it (no vir-tui, no cquarry, plain-text tree). The human tree is the
+default; `--json` prints one digest-bound envelope (source path, sha256, byte size,
+tool version, the graph). The spine itemrefs and the per-document rows stay
+complete (one small row each); every other list section is capped and
+shaped `{records, count, truncated}` with a truthful count: manifest
+1000 rows, references 2000, orphans, unlisted entries, and each
+duplicates and coverage entry list 1000, navigation trees 5000 nodes at
+nesting depth at most 100 (the depth bound keeps the tree walkers inside
+the interpreter's recursion limit, so a hostile chain truncates instead
+of crashing), heading outlines 5000 per document. The verb never writes, never
+prompts, and never infers content: judgment layers (chapter candidates, split plans,
+passage search) build on the graph in later releases; this module is the one parser
+they share.
 
 ## Observe subcommand (read-only census)
 

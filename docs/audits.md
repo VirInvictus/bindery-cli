@@ -52,6 +52,32 @@ The analyzers above can contribute flagged books to `--tag`. So can `imagescan`
 and the archive and spine checks that run with every audit. Consult the tagging section
 for the supported audit modes.
 
+## Chapter structure (`chapters`)
+
+The chapter census is advisory: it never flags a book. It reads the
+book's two tables of contents (EPUB 3 nav and the EPUB 2 NCX) through the
+same inspection graph `bindery inspect` uses, dedupes them into one
+logical-chapter census, and reports the mappings the evidence shows:
+documents that carry multiple nav targets (several chapters in one XHTML),
+sections whose subtree spans several documents, the ToC depth, and the
+largest document with the count of nav targets landing in it. The size
+verdict stays `monolithic`'s; the census adds the structure around it.
+
+The boundary evidence is the derived part: an h1/h2 heading whose text
+matches the chapter-name grammar (`Chapter 12`, `XII`, `Prologue`,
+`12. Title`) that no nav or NCX target addresses. A no-fragment target
+names the top of its document by convention, so it lists that document's
+first heading; every later chapter-grammar heading there is boundary
+evidence for a split plan. Candidates carry the document, spine position,
+level, snippet, and anchor id; the section is capped at 200 records with
+a truthful count past it. An id-less grammar heading in a document whose
+navigation addresses fragments is not reported: it cannot prove itself
+unaddressed, and manufacturing candidates is worse than missing an
+ambiguous one. Review them by hand or in the split-plan workflow; nothing ever
+splits automatically, and ToC synthesis stays out of repair scope
+permanently. In `audit --json` the `chapters` verdict carries the full
+census under `result`.
+
 ## Completeness spot-check
 
 The `completeness` audit answers the pre-import question "does this book reach its end?" It reports, per book: the prose-document count against the spine (docs with 400+ visible characters), the opening and closing text of the first/middle/last prose doc, a trailing-ToC classification of the final spine doc (a link-dense chapter list after the real back matter), and the fraction of unreadable docs. A trailing ToC is reported as an advisory, never a failure: the closing excerpt always comes from the real back matter, so a human can confirm the book ends where the author ended it.

@@ -186,10 +186,19 @@ The rules that bite. Each states the rule and the one reason behind it.
   argument is captured as `audit_tag` at function entry. Do not collapse them.
 - `run_directory` and `run_single` dispatch analyzers through `_ANALYZERS`,
   `_selected_analyzers`, and `_book_verdicts`, one entry per analyzer in `ALL`
-  (twelve as of the a11y analyzer, issue #70 item 5). `tests/test_contamination.py`
+  (thirteen as of the chapters census, issue #289). `tests/test_contamination.py`
   pins the key set.
-- Advisory analyzers (`completeness`, `cover`, `tocdrift`, `contamination`, `shell`,
-  `a11y`) never flag a book and never move the exit code.
+- Advisory analyzers (`completeness`, `cover`, `tocdrift`, `contamination`, `chapters`,
+  `shell`, `a11y`) never flag a book and never move the exit code.
+- **One structural parser.** `_graph.py` (#312) is the only reader of
+  container/manifest/spine/nav/NCX/XHTML-outline structure beyond the audit
+  loader itself; the `inspect` verb and the chapters census (#289) consume it,
+  and every future inspection, evidence, or split-plan issue (#313, #314,
+  #290/#291) builds on it too. It reports evidence only -- unresolved,
+  unparseable, and truncated states are named with truthful counts, never
+  guessed around -- and judgment layers live above it, never inside. This is
+  the same discipline as the fast-sweep/observe fold: a second nav/spine
+  parser is the drift that ruling exists to prevent.
 - Untrusted metadata XML goes through `_safe_xml_parse`: DOCTYPE and ENTITY
   declarations are refused before `xml.etree` sees them (the scan covers the whole
   blob in ASCII and both UTF-16 spellings, not a prefix), and a refused metadata file

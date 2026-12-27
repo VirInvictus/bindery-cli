@@ -209,6 +209,7 @@ class TestHelpJson(unittest.TestCase):
                 "doctor",
                 "config",
                 "audit",
+                "inspect",
                 "library",
                 "observe",
                 "run",

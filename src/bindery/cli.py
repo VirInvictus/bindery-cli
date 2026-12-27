@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import csv
 import difflib
+import hashlib
 import importlib.util
 import json
 import os
@@ -25,6 +26,7 @@ from pathlib import Path
 from . import __version__, fastsweep
 from ._archive import norm_path
 from ._config import ORACLES, ConfigError, config_path, configured_oracle, save_oracle
+from ._graph import build_graph
 from ._iterative import MAX_ATTEMPTS, MAX_SECONDS, repair_iteratively
 from ._oracle_launcher import (
     MIN_EPUBVERI_VERSION_TEXT,
@@ -68,6 +70,7 @@ from .audit import (
     DEFAULT_MAX_DOC_CHARS,
     DEFAULT_MIN_CHARS,
     DEFAULT_THIN_CHARS,
+    load_book,
     resolve_library_root,
     run_directory,
     run_single,
@@ -649,6 +652,10 @@ class _HelpJsonAction(argparse.Action):
                     "stderr; the books stay candidates; missing optional epubveri "
                     "warns and falls back to epubcheck); 1 invocation problem "
                     "(including a failed epubveri version probe)",
+                    "inspect": "0 inspected (a damaged book reports as "
+                    "evidence, not a failure); 1 could not inspect "
+                    "(unreadable archive); 2 usage (missing path, --doc "
+                    "naming no inspected document)",
                 },
             },
             "calibre_gates": [
@@ -2450,6 +2457,144 @@ def run_audit_cmd(args: argparse.Namespace) -> int:
     )
 
 
+def run_inspect(args: argparse.Namespace) -> int:
+    """The read-only structural inspection (#312): one digest-bound
+    evidence graph per book, human tree or --json. Floor-clean: no
+    vir-tui, no cquarry, nothing here writes. A damaged book is
+    inspected like any other -- its damage is evidence, not a refusal --
+    so exit 1 is reserved for files that cannot be opened at all."""
+    path = Path(args.path).expanduser()
+    if not path.is_file():
+        print(f"error: {path} is not a file.", file=sys.stderr)
+        return 2
+    digest = hashlib.sha256()
+    size = 0
+    with path.open("rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            digest.update(chunk)
+            size += len(chunk)
+    try:
+        book = load_book(path)
+    except Exception as e:
+        print(
+            f"error: cannot inspect {path.name}: {type(e).__name__}: {e}",
+            file=sys.stderr,
+        )
+        return 1
+    graph = build_graph(book)
+    if args.doc is not None:
+        rows = [row for row in graph["documents"] if row["path"] == args.doc]
+        if not rows:
+            print(
+                f"error: --doc {args.doc!r} names no inspected document.",
+                file=sys.stderr,
+            )
+            return 2
+    envelope = {
+        "tool": "bindery",
+        "version": __version__,
+        "source": {"path": str(path), "sha256": digest.hexdigest(), "bytes": size},
+        "graph": graph,
+    }
+    if args.json:
+        print(json.dumps(envelope, indent=1))
+        return 0
+    _render_inspect_tree(envelope, doc=args.doc)
+    return 0
+
+
+def _render_inspect_tree(envelope: dict, doc: str | None) -> None:
+    """The human view of the evidence graph: a compact tree, plain text
+    (floor-clean, so no _ui palette here)."""
+    graph = envelope["graph"]
+    source = envelope["source"]
+    print(f"{source['path']}  sha256 {source['sha256'][:16]}  {source['bytes']} bytes")
+    print(f"rootfiles: {', '.join(graph['rootfiles']) or '(none)'}")
+    if not graph["opf_parsed"]:
+        print("package: PARSE FAILED (see coverage)")
+    spine = graph["spine"]
+    resolved = sum(1 for row in spine if row["resolved"])
+    print(f"spine: {len(spine)} itemref(s), {resolved} resolved")
+    for side in ("nav", "ncx"):
+        entry = graph[side]
+        if entry["path"] is None:
+            continue
+        if entry["parsed"] is False:
+            print(f"{side}: {entry['path']}  PARSE FAILED")
+            continue
+        if entry["parsed"] is None:
+            print(f"{side}: {entry['path']}  (unreadable)")
+            continue
+        entries = _count_toc_entries(entry["toc"])
+        depth = _toc_depth(entry["toc"])
+        print(
+            f"{side}: {entry['path']}  ({entries} entr{'y' if entries == 1 else 'ies'}, "
+            f"depth {depth})"
+        )
+    docs = graph["documents"]
+    print(
+        f"documents: {sum(1 for d in docs if d['source'] == 'spine')} spine, "
+        f"{sum(1 for d in docs if d['source'] == 'extra')} off-spine readable"
+    )
+    orphans = graph["orphans"]
+    if orphans["count"]:
+        shown = ", ".join(orphans["records"][:3])
+        more = f" (+{orphans['count'] - 3})" if orphans["count"] > 3 else ""
+        print(f"orphans: {orphans['count']}: {shown}{more}")
+    unlisted = graph["unlisted"]
+    if unlisted["count"]:
+        shown = ", ".join(unlisted["records"][:3])
+        more = f" (+{unlisted['count'] - 3})" if unlisted["count"] > 3 else ""
+        print(f"unlisted entries: {unlisted['count']}: {shown}{more}")
+    dups = graph["duplicates"]
+    print(
+        f"duplicates: archive {dups['archive_names']['count']}, "
+        f"manifest ids {dups['manifest_ids']['count']}, "
+        f"html ids {dups['html_ids']['count']}"
+    )
+    refs = graph["references"]
+    print(
+        f"references: {refs['count']} (unresolved {refs['unresolved']}, "
+        f"external {refs['external']}, in-page {refs['in_page']})"
+    )
+    for row in refs["records"]:
+        if row.get("in_page"):
+            continue
+        if not row.get("external") and not row.get("resolves"):
+            print(f"  unresolved: {row['target']}  <- {row['from']} ({row['kind']})")
+    if doc is not None:
+        row = next(d for d in docs if d["path"] == doc)
+        print(f"document {doc} ({row['source']}):")
+        print(
+            f"  decoded {row['decoded_chars']} chars"
+            + (
+                f", visible {row['visible_chars']}"
+                if row["visible_chars"] is not None
+                else ""
+            )
+        )
+        for heading in row["outline"][:100]:
+            print(
+                f"  {'  ' * (heading['level'] - 1)}h{heading['level']}: {heading['text']}"
+            )
+
+
+def _count_toc_entries(tree: list) -> int:
+    count = 0
+    for node in tree:
+        if node.get("href"):
+            count += 1
+        count += _count_toc_entries(node.get("children") or [])
+    return count
+
+
+def _toc_depth(tree: list) -> int:
+    depth = 0
+    for node in tree:
+        depth = max(depth, 1 + _toc_depth(node.get("children") or []))
+    return depth
+
+
 def run_fast_sweep(args) -> int:
     """The multi-core JVM sweep (#67): one warm JVM over every EPUB under
     root, printing the audit CSV or the extract profile. Trouble here is
@@ -2775,6 +2920,37 @@ def build_parser() -> argparse.ArgumentParser:
         "library --json shape; with --id, exactly one book id",
     )
     audit.set_defaults(func=run_audit_cmd)
+
+    inspect = sub.add_parser(
+        "inspect",
+        help="read-only structural inspection: container, manifest, spine, navigation, references as a digest-bound evidence graph",
+        description="Report one EPUB's authoritative structure: rootfiles, "
+        "manifest items, spine resolution, nav/NCX hierarchies, document "
+        "outlines, and every outbound reference with its resolution state. "
+        "Pure evidence: a damaged book is reported, not refused, and "
+        "nothing here writes. Human tree by default; --json prints the "
+        "digest-bound machine graph. Exit codes: 0 inspected, 1 the file "
+        "could not be inspected, 2 usage errors. Never prompts.",
+    )
+    inspect.add_argument(
+        "path",
+        help="the EPUB file to inspect",
+    )
+    inspect.add_argument(
+        "--json",
+        action="store_true",
+        help="print the machine-readable evidence graph as JSON instead of "
+        "the human tree (source sha256-bound; list sections carry explicit "
+        "truncation flags)",
+    )
+    inspect.add_argument(
+        "--doc",
+        metavar="ARCHIVE_PATH",
+        default=None,
+        help="print one document's detail (outline and outbound references) "
+        "instead of the whole-book summary",
+    )
+    inspect.set_defaults(func=run_inspect)
 
     lib = sub.add_parser(
         "library",

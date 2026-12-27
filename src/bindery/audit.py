@@ -41,6 +41,10 @@ metadata and structural validators cannot see. The analyzer inventory:
                the book is a shell of a series-wide manifest and needs a
                re-source, never a repair (advisory)
   imagescan    image-page books and fixed layouts, including scan resolution
+  chapters     the chapter-structure census over the shared inspection graph:
+               deduped nav/NCX anchors, document mappings, and unlisted
+               chapter-grammar boundary candidates (advisory: split planning
+               is human or agent work, it never flags the book)
   a11y         advisory checks for alt text, language, metadata, and link targets
   all          run the available analyzers in one archive read per book
 
@@ -97,6 +101,7 @@ from ._audit_book import Book as Book
 from ._audit_book import _image_dimensions as _image_dimensions
 from ._audit_book import _safe_xml_parse as _safe_xml_parse
 from ._audit_book import load_book as load_book
+from ._audit_chapters import analyze_chapters as analyze_chapters
 from ._audit_contamination import CONTAM_MARKER_PREFIX as CONTAM_MARKER_PREFIX
 from ._audit_contamination import CONTAM_REVIEW_DOCS as CONTAM_REVIEW_DOCS
 from ._audit_contamination import CONTAM_RUNHEAD_REPEAT as CONTAM_RUNHEAD_REPEAT
@@ -136,6 +141,7 @@ from ._audit_prose import scan_ocr as scan_ocr
 from ._audit_prose import scan_pagenumbers as scan_pagenumbers
 from ._audit_report import _a11y_dir as _a11y_dir
 from ._audit_report import _archive_owns_body as _archive_owns_body
+from ._audit_report import _chapters_dir as _chapters_dir
 from ._audit_report import _completeness_dir as _completeness_dir
 from ._audit_report import _contamination_dir as _contamination_dir
 from ._audit_report import _content_verdict as _content_verdict
@@ -154,6 +160,7 @@ from ._audit_report import _tocdrift_dir as _tocdrift_dir
 from ._audit_report import write_audit_json as write_audit_json
 from ._audit_sections import _a11y_sections as _a11y_sections
 from ._audit_sections import _archive_advisory_sections as _archive_advisory_sections
+from ._audit_sections import _chapters_sections as _chapters_sections
 from ._audit_sections import _completeness_sections as _completeness_sections
 from ._audit_sections import _contamination_sections as _contamination_sections
 from ._audit_sections import _content_sections as _content_sections
@@ -379,7 +386,9 @@ def run_library(
                 continue
             result = analyzer.analyze(book)
             verdict = analyzer.format_verdict(result, options)
-            _record_verdict(record, key, verdict)
+            _record_verdict(
+                record, key, verdict, result=result if analyzer.json_result else None
+            )
             if verdict[1] != "OK":
                 analyzer_hits[key].append(
                     _AuditHit(
@@ -530,6 +539,7 @@ class AnalyzerSpec:
     format_verdict: Callable[[dict, _AuditOptions], _Verdict]
     render_section: Callable[[list[_AuditHit]], int]
     skip_when_archive_owns: bool = False
+    json_result: bool = False
 
     def verdict(self, book: Book, options: _AuditOptions) -> _Verdict:
         return self.format_verdict(self.analyze(book), options)
@@ -578,12 +588,14 @@ def _standard_analyzer(
     render_section: Callable[[list[_AuditRow]], int],
     *,
     skip_when_archive_owns: bool = False,
+    json_result: bool = False,
 ) -> AnalyzerSpec:
     return AnalyzerSpec(
         analyze,
         lambda result, _: format_verdict(result),
         lambda hits: render_section([hit.row() for hit in hits]),
         skip_when_archive_owns=skip_when_archive_owns,
+        json_result=json_result,
     )
 
 
@@ -623,6 +635,13 @@ _ANALYZERS: dict[str, AnalyzerSpec] = {
     "contamination": _standard_analyzer(
         analyze_contamination, _contamination_dir, _contamination_sections
     ),
+    "chapters": _standard_analyzer(
+        analyze_chapters,
+        _chapters_dir,
+        _chapters_sections,
+        skip_when_archive_owns=True,
+        json_result=True,
+    ),
     "shell": _standard_analyzer(analyze_shell, _shell_dir, _shell_sections),
     "imagescan": AnalyzerSpec(
         analyze_imagescan,
@@ -645,11 +664,19 @@ def _book_verdicts(
     analyzers: list[tuple[str, AnalyzerSpec]],
     options: _AuditOptions,
     corrupt: dict,
+    results: dict[str, dict] | None = None,
 ) -> Iterator[tuple[str, bool, str, list[str]]]:
     archive_owns_body = _archive_owns_body(corrupt)
     for key, analyzer in analyzers:
-        if not (analyzer.skip_when_archive_owns and archive_owns_body):
-            yield key, *analyzer.verdict(book, options)
+        if analyzer.skip_when_archive_owns and archive_owns_body:
+            continue
+        result = analyzer.analyze(book)
+        if results is not None and analyzer.json_result:
+            # the structured records an opted-in analyzer rides into the
+            # audit --json record (chapters' census + candidates, #289);
+            # every other verdict keeps its exact existing shape
+            results[key] = result
+        yield (key, *analyzer.format_verdict(result, options))
 
 
 def _taggable_verdict(problem: bool, status: str) -> bool:
@@ -701,7 +728,8 @@ def run_directory(
             continue
 
         corrupt_r = analyze_corrupt(book)
-        verdicts = list(_book_verdicts(book, analyzers, options, corrupt_r))
+        results: dict[str, dict] = {}
+        verdicts = list(_book_verdicts(book, analyzers, options, corrupt_r, results))
         book_problems = any(problem for _, problem, _, _ in verdicts)
 
         if corrupt_r["n"]:
@@ -721,7 +749,9 @@ def run_directory(
         # when it was silent (the archive verdict is always present now).
         # emptytext stays absent when the archive verdict owns the story.
         for key, problem, status, lines in verdicts:
-            _record_verdict(record, key, (problem, status, lines))
+            _record_verdict(
+                record, key, (problem, status, lines), result=results.get(key)
+            )
         if "spine" not in record["verdicts"]:
             _record_verdict(record, "spine", (False, "OK", []))
         if book_problems:
@@ -861,9 +891,12 @@ def run_single(
     problems = 0
     multi = len(selected) > 1
     corrupt_r = analyze_corrupt(book)
+    single_results: dict[str, dict] = {}
     options = _AuditOptions(min_chars, thin_chars, max_doc_chars, expected)
     verdicts = list(
-        _book_verdicts(book, _selected_analyzers(selected), options, corrupt_r)
+        _book_verdicts(
+            book, _selected_analyzers(selected), options, corrupt_r, single_results
+        )
     )
     problems = sum(problem for _, problem, _, _ in verdicts)
 
@@ -886,7 +919,9 @@ def run_single(
         "verdicts": {},
     }
     for key, problem, status, lines in verdicts:
-        _record_verdict(record, key, (problem, status, lines))
+        _record_verdict(
+            record, key, (problem, status, lines), result=single_results.get(key)
+        )
     if "spine" not in record["verdicts"]:
         _record_verdict(record, "spine", (False, "OK", []))
     json_ok = True

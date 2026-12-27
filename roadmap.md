@@ -48,6 +48,30 @@ epubcheck latency ruling defines; the shipped default is ungated).
 
 ## Open work
 
+- **The restoration-workbench program** (planned 2026-12-27, from the
+  2026-12-25/26 issue wave). The foundation shipped first: the shared inspection
+  graph (#312) and the chapter-structure census (#289) are v1.38.0. The signed-off
+  sequence after it: **v1.39.0 = #313 (bounded passage search) + #288 (the
+  profile-aware quality grade)**, both read-only consumers of the graph; **v1.40.0
+  = #290 (the reviewed split-plan schema) + #315 (per-rule validator deltas over
+  the #254/#255/#275 seams)**; #323's typed mode descriptors ride any release
+  from there, completing as the family's output contracts stabilize; #322
+  (code-listing inventory) joins the first inspection release after #313's
+  locators exist. One parser rule (programmer contracts): everything above builds
+  on `_graph.py`, never a second spine/nav parser.
+- **Parked pending #318 (planned 2026-12-27):** #291 (reviewed split execution),
+  #292 (monolith restructuring), #316 (deep spine surgery), #317 (the review
+  console), #321 (differential rendering) are write-path surgery, rendering
+  comparison, or the UI over them. #318's own ordering line gates them: proof
+  and safe install land before expanded surgery, so #314 (the preservation
+  proof) sequences with or immediately before #291, not after it. #318 itself
+  (the architectural contract, capability matrix, and conformance fixture
+  corpus) is its own docs-and-corpus lane, authored in parallel; its in-repo
+  preconditions (#319, #320) are already shipped.
+- **#278 (plugin discovery index)** stays the external adoption lane: the
+  in-repo artifacts are ready (docs/plugin.md), and the MobileRead listing
+  (below) is the maintainer's manual step after a real-Calibre GUI smoke test.
+
 - **The 2.0 program: the library updater** (planned 2026-11-20; the plan is the next
   section). Status: 2.0-A is partly done. epubcheck 5.4.0 is the default oracle and
   its baseline re-run is complete. Remaining in 2.0-A: the version census as a

@@ -20,8 +20,8 @@ runs `python -m oceanstrip` is dead.
   (shared TUI rendering, `>=2.8.0`) and `cquarry` (read-only Calibre `metadata.db`
   access and opt-in writes, `>=2.21.0`). The last two carry `; python_version >= '3.14'` markers because
   every release they publish requires 3.14. The package floor is 3.12: a 3.12/3.13
-  install supports repair, directory sweeps, observe, fast-sweep, doctor, and
-  config. Audit, phase1, phase3, Calibre ID resolution via `library --id`, and
+  install supports repair, directory sweeps, observe, fast-sweep, doctor,
+  config, and the `inspect` verb. Audit, phase1, phase3, Calibre ID resolution via `library --id`, and
   native format installation use the full stack. `cli.py` reports missing stack
   modules through its dispatch guard. `html5lib`
   is the one approved heavy-parsing exception, imported lazily and used only by
@@ -96,6 +96,8 @@ house convention for live-library-free testing across the Calibre CLI repos
 | `test_text_uri_repairs.py` | Missing local scripts (`#304`), CSS/XHTML charset encoding (`#305`), unterminated entities (`#306`), EPUB 2 NFC (`#307`), and extended URI / external links (`#308`), including real EPUBCheck verification |
 | `test_protection.py` | The signed and encrypted refusals at every entry point, and the font exceptions |
 | `test_a11y.py` | The advisory a11y analyzer: the alt census, the root-language check, the metadata absence, the link-hygiene shapes |
+| `test_inspect.py` | The inspection graph and `inspect` verb: manifest/spine/nav trees, references, orphans and duplicates, the digest-bound JSON, the exit contract; runs on the 3.12/3.13 core-compat leg |
+| `test_chapters.py` | The chapters census: the grammar, the nav+NCX dedupe, multi-chapter and spanned mappings, the unlisted-heading candidates, the advisory contract and JSON `result` records |
 | `test_upgrade.py` | The 2.0-C readiness ports: the guide-to-landmark map and the root `xml:lang` to `lang` sync |
 | `test_fastsweep.py` | The fast-sweep module: the `.caltrash` exclusion, the classpath, the summary aggregation, and the JEP 330 run (skipped without a Java toolchain) |
 | `test_audit.py`, `test_contamination.py`, `test_cover_tocdrift.py`, `test_comment_hyphens.py`, `test_space_renames.py`, `test_xml_hardening.py` | The analyzers, the comment fix, the space renames, the XML hardening |
@@ -213,6 +215,8 @@ implement.
 | `src/bindery/_audit_book.py` | `Book`, `load_book`, and the bounded XML and image-header reads |
 | `src/bindery/_audit_language.py`, `_audit_prose.py`, `_audit_shape.py` | The content analyzer; page numbers and OCR; empty, monolithic, completeness, shell, and image-page checks |
 | `src/bindery/_audit_navigation.py`, `_audit_contamination.py`, `_audit_analyzers.py` | Cover and ToC drift; fan-bundle contamination; accessibility, archive, and spine checks |
+| `src/bindery/_graph.py` | The authoritative inspection graph (#312): manifest, spine, nav/NCX trees, outlines, references, orphans, duplicates; pure evidence over one loaded `Book`, stack-free |
+| `src/bindery/_audit_chapters.py` | The chapter-structure census (#289) built on the graph: the deduped nav/NCX anchor census, the document mappings, and the unlisted chapter-grammar boundary candidates; advisory |
 | `src/bindery/_audit_report.py`, `_audit_sections.py` | Verdict lines and the JSON report; the library console sections and the `_LazyUI` proxy |
 | `src/bindery/observe.py` | The whole-library census harness and the `.observe` artifact |
 | `src/bindery/cli.py` | The parser, exit contracts, `process_book`, and the run verbs |
