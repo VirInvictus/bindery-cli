@@ -276,6 +276,10 @@ def build_graph(book: Book) -> dict:
         "rootfiles": list(book.rootfiles),
         "opf_path": book.opf_path,
         "opf_parsed": book.opf is not None,
+        # The sidecar's declared Calibre book id (issue #211), computed at
+        # load time through cquarry's OPF grammar; None when undeclared or
+        # when the cquarry stack is absent (the core-compat legs).
+        "calibre_book_id": getattr(book, "calibre_book_id", None),
         "manifest": {"records": [], "count": 0, "truncated": False},
         "spine": [],
         "documents": [],

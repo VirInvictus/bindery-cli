@@ -18,12 +18,13 @@ runs `python -m oceanstrip` is dead.
 
 - **Minimal dependencies.** Runtime deps are exactly `tqdm` (progress), `vir-tui`
   (shared TUI rendering, `>=2.8.0`) and `cquarry` (read-only Calibre `metadata.db`
-  access and opt-in writes, `>=2.21.0`). The last two carry `; python_version >= '3.14'` markers because
+  access and opt-in writes, `>=3.6.0`). The last two carry `; python_version >= '3.14'` markers because
   every release they publish requires 3.14. The package floor is 3.12: a 3.12/3.13
   install supports repair, directory sweeps, observe, fast-sweep, doctor,
-  config, and the `inspect` verb. Audit, phase1, phase3, Calibre ID resolution via `library --id`, and
-  native format installation use the full stack. `cli.py` reports missing stack
-  modules through its dispatch guard. `html5lib`
+  config, and the `inspect` verb. Audit, phase1, phase3, Calibre ID resolution via `library --id`,
+  native format installation, and catalog-write recovery
+  (`library --recover` / `--acknowledge-held`) use the full stack. `cli.py`
+  reports missing stack modules through its dispatch guard. `html5lib`
   is the one approved heavy-parsing exception, imported lazily and used only by
   `--reserialize`. Tests use `unittest`. epubcheck is an external CLI expected on
   `PATH`. `--install-to-calibre` needs no external binary; it goes through cquarry's
@@ -84,7 +85,7 @@ house convention for live-library-free testing across the Calibre CLI repos
 | `test_validate.py` | `gate`, `no_worse`, the oracle budget, retry then `OracleTimeout` |
 | `test_pagination.py`, `test_watermark.py`, `test_reserialize.py` | The lossy strips' nets and refusals; the html5lib rebuild |
 | `test_iterative.py` | `--iterative`: what it keeps, retries, and refuses, its budgets, and library installs |
-| `test_library.py` | Atomic replace, backups, `CalibreIdResolver` |
+| `test_library.py` | Atomic replace, backups, `CalibreIdResolver`, the recovery refusal and receipt emission |
 | `test_cli.py` | The parser surface, the two help levels, the JSON records, exit codes |
 | `test_help.py` | The closed-Calibre doors and `--help-json` |
 | `test_observe.py` | The `.observe` artifact schema and trend blocks |

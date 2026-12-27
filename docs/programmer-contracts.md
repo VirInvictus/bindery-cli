@@ -412,3 +412,24 @@ patchnotes entry that shipped it.
 - **A documented caveat is kept, not hidden (2026-11-04).** `--strip-presentational-attrs`
   changes rendering in readers that honor presentational hints. The flag ships with
   that caveat stated in its reference text, by the maintainer's decision.
+
+## Catalog installs: recovery, receipts and identity (v1.39.0)
+
+- A write cquarry refuses over an unresolved recovery journal
+  (`RecoveryPendingError`, a `RuntimeError`) never falls back to the
+  in-place save and never escapes `install_format` raw: every handler
+  path, including the nested guarded two-step (where file placement
+  precedes the row write), converts it into a `FormatInstallError`
+  carrying cquarry's read-side plan and the recovery surface's name.
+  Saving bytes underneath a pending journal could desync its replay.
+- Preservation receipts are evidence of commits only. A receipt draft is
+  built inside the write batch and promoted in the try/else that follows
+  it; every handler clears the draft list, so a batch that rolls back can
+  never become a receipt. A committed install whose identity is missing
+  (no book uuid, no library_id row) warns and records nothing; a ledger
+  failure after a commit warns without failing the install.
+- `install_format` catches `RecoveryPendingError` explicitly beside the
+  existing handlers because it is a `RuntimeError`: the
+  `ValueError`/`sqlite3.Error`/`OSError` tuples do not admit it, and an
+  exception raised inside one except handler's suite never reaches a
+  sibling handler.

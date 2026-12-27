@@ -4993,3 +4993,107 @@ class TestDiffPreview(unittest.TestCase):
             self.assertIn("--- a/OEBPS/c1.xhtml", text)
             self.assertIn("+++ b/OEBPS/c1.xhtml", text)
             self.assertIn("block", text)
+
+
+class TestLibraryRecoveryMode(unittest.TestCase):
+    """The catalog-write recovery surface's CLI guards (#350/#352): usage
+    problems are clean stderr lines, the mode dispatches before the walk,
+    and the dry run answers over a real fixture library."""
+
+    def _run(self, *argv):
+        args = cli.build_parser().parse_args(["library", *argv])
+        return args, cli.run_library(args)
+
+    def test_acknowledge_requires_apply(self):
+        buf = io.StringIO()
+        with redirect_stderr(buf):
+            _args, rc = self._run("/tmp/no-such-library", "--acknowledge-held", "abc")
+        self.assertEqual(rc, 2)
+        self.assertIn("--acknowledge-held needs --apply", buf.getvalue())
+
+    def test_recover_and_acknowledge_are_exclusive(self):
+        buf = io.StringIO()
+        with redirect_stderr(buf):
+            _args, rc = self._run(
+                "/tmp/no-such-library", "--recover", "--acknowledge-held", "abc"
+            )
+        self.assertEqual(rc, 2)
+        self.assertIn("mutually exclusive", buf.getvalue())
+
+    def test_json_is_refused_in_recovery_mode(self):
+        buf = io.StringIO()
+        with redirect_stderr(buf):
+            _args, rc = self._run(
+                "/tmp/no-such-library", "--recover", "--json", "o.json"
+            )
+        self.assertEqual(rc, 2)
+        self.assertIn("--json cannot be combined", buf.getvalue())
+
+    def test_recovery_needs_metadata_db(self):
+        with tempfile.TemporaryDirectory() as td:
+            buf = io.StringIO()
+            with redirect_stderr(buf):
+                _args, rc = self._run(td, "--recover")
+            self.assertEqual(rc, 1)
+            self.assertIn("needs metadata.db", buf.getvalue())
+
+    def test_dry_run_over_a_clean_library_is_exit_zero(self):
+        from test_library import make_library
+
+        with tempfile.TemporaryDirectory() as td:
+            root = make_library(Path(td))
+            buf = io.StringIO()
+            with redirect_stdout(buf):
+                _args, rc = self._run(str(root), "--recover")
+            self.assertEqual(rc, 0)
+            self.assertIn("no interrupted catalog-write journals", buf.getvalue())
+
+    def test_apply_labels_replayed_and_held_journals(self):
+        # recover_interrupted's verdict is the OUTCOME: only "recovered"
+        # was replayed; a held report is labeled "not replayed" and the
+        # leftovers listing carries it (exit 2).
+        from types import SimpleNamespace
+
+        from test_library import make_library
+
+        with tempfile.TemporaryDirectory() as td:
+            root = make_library(Path(td))
+            reports = [
+                SimpleNamespace(tx_id="a", verdict="recovered", ops=(1, 2)),
+                SimpleNamespace(tx_id="b", verdict="held", ops=()),
+            ]
+            plan = [{"tx_id": "b", "verdict": "held", "reasons": ["no marker"]}]
+            out, err = io.StringIO(), io.StringIO()
+            with (
+                mock.patch("bindery.library.recover_interrupted", return_value=reports),
+                mock.patch("bindery.library.recovery_plan", return_value=plan),
+                redirect_stdout(out),
+                redirect_stderr(err),
+            ):
+                _args, rc = self._run(str(root), "--recover", "--apply")
+            self.assertEqual(rc, 2)
+            self.assertIn("replayed tx a (2 op(s))", out.getvalue())
+            self.assertIn("not replayed: tx b held (0 op(s))", out.getvalue())
+            self.assertIn("1 unresolved journal(s) remain", err.getvalue())
+
+    def test_parser_accepts_the_new_flags(self):
+        args = cli.build_parser().parse_args(
+            [
+                "library",
+                "/tmp/l",
+                "--receipts",
+                "/tmp/r.jsonl",
+                "--install-to-calibre",
+                "--apply",
+            ]
+        )
+        self.assertEqual(args.receipts, "/tmp/r.jsonl")
+        self.assertFalse(args.recover)
+        self.assertIsNone(args.acknowledge_held)
+
+    def test_receipts_requires_install_to_calibre(self):
+        buf = io.StringIO()
+        with redirect_stderr(buf):
+            _args, rc = self._run("/tmp/no-such-library", "--receipts", "/tmp/r.jsonl")
+        self.assertEqual(rc, 2)
+        self.assertIn("--receipts records catalog installs", buf.getvalue())

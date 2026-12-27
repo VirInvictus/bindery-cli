@@ -333,12 +333,15 @@ def make_library(root: Path, dir_id: int = 1) -> Path:
             name TEXT, uncompressed_size INT);
         CREATE TABLE identifiers (book INT, type TEXT, val TEXT);
         CREATE TABLE metadata_dirtied (book INTEGER UNIQUE);
+        CREATE TABLE library_id (id INTEGER PRIMARY KEY, uuid TEXT NOT NULL);
         """
     )
     conn.execute(
-        "INSERT INTO books (id,title,sort,path) VALUES (1,'Title','Title',?)",
+        "INSERT INTO books (id,title,sort,path,uuid) "
+        "VALUES (1,'Title','Title',?,'book-uuid-1')",
         (f"Author/Title ({dir_id})",),
     )
+    conn.execute("INSERT INTO library_id (uuid) VALUES ('library-uuid')")
     conn.execute("INSERT INTO authors (id,name,sort) VALUES (1,'Author','Author')")
     conn.execute("INSERT INTO books_authors_link (book,author) VALUES (1,1)")
     conn.execute(
@@ -1172,6 +1175,402 @@ class TestInstallToCalibreWiring(unittest.TestCase):
         self.assertFalse(args.install_to_calibre)
         args = build_parser().parse_args(["library", "/tmp", "--install-to-calibre"])
         self.assertTrue(args.install_to_calibre)
+
+
+class TestRecoveryRefusal(unittest.TestCase):
+    """A write cquarry refuses over an unresolved recovery journal is a
+    diagnosed FormatInstallError, never a traceback and never a fallback
+    write (#352): the journal holds deferred file operations for the book,
+    and saving bytes underneath one could desync the replay."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = make_library(Path(self.tmp.name))
+        self.epub = self.root / "Author" / "Title (1)" / "Title - Author.epub"
+        self.new = self.root / "repaired.epub"
+        self.new.write_bytes(b"REPAIRED")
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def _rows(self, root=None):
+        con = sqlite3.connect((root or self.root) / "metadata.db")
+        try:
+            return con.execute(
+                "SELECT format, name, uncompressed_size FROM data"
+            ).fetchall()
+        finally:
+            con.close()
+
+    def _plan(self):
+        return [
+            {
+                "tx_id": "abc123",
+                "verdict": "held",
+                "reasons": ["no committed marker"],
+            }
+        ]
+
+    def test_replace_path_refuses_with_diagnosis(self):
+        from cquarry import write as cq_write
+        from cquarry.write import RecoveryPendingError
+
+        def refuse(*a, **k):
+            raise RecoveryPendingError(
+                "unresolved write journal names book 1 "
+                "(recover_interrupted() first, or acknowledge_held() for a "
+                "held record)"
+            )
+
+        with (
+            mock.patch.object(
+                cq_write.WritableCalibreDB, "replace_format_file", refuse
+            ),
+            mock.patch("bindery.library.recovery_plan", return_value=self._plan()),
+            self.assertRaises(FormatInstallError) as ctx,
+        ):
+            install_format(self.epub, self.new, CalibreIdResolver(self.root))
+        message = str(ctx.exception)
+        self.assertIn("unresolved write journal", message)
+        self.assertIn("tx abc123 held: no committed marker", message)
+        self.assertIn("bindery library --recover", message)
+        self.assertIn("--acknowledge-held", message)
+        # No fallback write: the catalogued file and its row are untouched.
+        self.assertEqual(self.epub.read_bytes(), b"EPUB")
+        self.assertEqual(self._rows(), [("EPUB", "Title - Author", 10)])
+        # The candidate stays with the caller.
+        self.assertEqual(self.new.read_bytes(), b"REPAIRED")
+
+    def test_registering_path_refuses(self):
+        from cquarry import write as cq_write
+        from cquarry.write import RecoveryPendingError
+
+        # The book row lives at id 1 (the directory fragment is decoration),
+        # so after the EPUB row is deleted the guess resolves book 1 and the
+        # install reaches the registering branch.
+        con = sqlite3.connect(self.root / "metadata.db")
+        con.execute("DELETE FROM data")
+        con.commit()
+        con.close()
+
+        def refuse(*a, **k):
+            raise RecoveryPendingError("unresolved write journal names book 1")
+
+        with (
+            mock.patch.object(cq_write.WritableCalibreDB, "add_format_file", refuse),
+            mock.patch("bindery.library.recovery_plan", return_value=self._plan()),
+            self.assertRaises(FormatInstallError) as ctx,
+        ):
+            install_format(self.epub, self.new, CalibreIdResolver(self.root))
+        self.assertIn("unresolved write journal", str(ctx.exception))
+        self.assertIn("--recover", str(ctx.exception))
+        self.assertEqual(self.epub.read_bytes(), b"EPUB")
+        self.assertEqual(self._rows(), [])
+
+    def test_two_step_refuses(self):
+        # A journal refusing the guarded two-step's row write refuses the
+        # install loudly: silent continuation could collide with the
+        # journal's replay around the placed file. add_format is called
+        # once INSIDE the first batch (cquarry's add_format_file rides it),
+        # so the refusal must key on the second, direct call to reach the
+        # nested two-step handler.
+        from cquarry import write as cq_write
+        from cquarry.write import RecoveryPendingError
+
+        root = make_library(Path(self.tmp.name) / "twostep")
+        con = sqlite3.connect(root / "metadata.db")
+        con.execute("DELETE FROM data")
+        con.commit()
+        con.close()
+        book_dir = root / "Author" / "Title (1)"
+        stray = book_dir / "Odd name.epub"
+        (book_dir / "Title - Author.epub").rename(stray)
+        stray.write_bytes(b"EPUB")
+        new = root / "repaired.epub"
+        new.write_bytes(b"REPAIRED")
+
+        calls = []
+        real_add_format = cq_write.WritableCalibreDB.add_format
+
+        def refuse_on_second(db_self, *a, **k):
+            calls.append(1)
+            if len(calls) >= 2:
+                raise RecoveryPendingError("unresolved write journal names book 1")
+            return real_add_format(db_self, *a, **k)
+
+        with (
+            mock.patch.object(
+                cq_write.WritableCalibreDB, "add_format", refuse_on_second
+            ),
+            mock.patch("bindery.library.recovery_plan", return_value=self._plan()),
+            self.assertRaises(FormatInstallError) as ctx,
+        ):
+            install_format(stray, new, CalibreIdResolver(root))
+        self.assertEqual(len(calls), 2)
+        message = str(ctx.exception)
+        self.assertIn("unresolved write journal", message)
+        # The placement precedes the row write in the two-step: the
+        # refusal names the placed-but-unregistered state.
+        self.assertIn("placed at the catalog destination", message)
+        self.assertIn("--recover", message)
+        con = sqlite3.connect(root / "metadata.db")
+        try:
+            self.assertEqual(con.execute("SELECT format FROM data").fetchall(), [])
+        finally:
+            con.close()
+
+    def test_without_a_pending_plan_the_refusal_keeps_cquarrys_message(self):
+        from cquarry import write as cq_write
+        from cquarry.write import RecoveryPendingError
+
+        def refuse(*a, **k):
+            raise RecoveryPendingError("unresolved write journal names book 1")
+
+        with (
+            mock.patch.object(
+                cq_write.WritableCalibreDB, "replace_format_file", refuse
+            ),
+            self.assertRaises(FormatInstallError) as ctx,
+        ):
+            install_format(self.epub, self.new, CalibreIdResolver(self.root))
+        # The real read side runs over the fixture (no journals planted):
+        # the advice section is absent, the refusal is not.
+        self.assertNotIn("--recover", str(ctx.exception))
+        self.assertIn("unresolved write journal", str(ctx.exception))
+        self.assertEqual(self.epub.read_bytes(), b"EPUB")
+
+
+class TestRecoveryHelpers(unittest.TestCase):
+    """The recovery surface helpers: the pure plan formatter and the
+    advice text's shape (the cquarry verbs' own behavior is cquarry's
+    suite's to pin)."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_plan_formatting(self):
+        from bindery.library import _format_recovery_plan
+
+        self.assertEqual(_format_recovery_plan([]), "")
+        self.assertEqual(
+            _format_recovery_plan(
+                [{"tx_id": "a", "verdict": "converged_after", "reasons": []}]
+            ),
+            "tx a converged_after",
+        )
+        self.assertEqual(
+            _format_recovery_plan(
+                [
+                    {"tx_id": "a", "verdict": "held", "reasons": ["r1"]},
+                    {"tx_id": "b", "verdict": "held", "reasons": ["r2", "r3"]},
+                ]
+            ),
+            "tx a held: r1; tx b held: r2",
+        )
+
+    def test_advice_text_names_the_surface(self):
+        from bindery.library import _recovery_advice
+
+        with mock.patch(
+            "bindery.library.recovery_plan",
+            return_value=[{"tx_id": "t", "verdict": "held", "reasons": []}],
+        ):
+            text = _recovery_advice(Path(self.tmp.name) / "metadata.db")
+        self.assertIn("tx t held", text)
+        self.assertIn("bindery library --recover", text)
+        self.assertIn("--acknowledge-held", text)
+
+    def test_advice_is_empty_when_the_read_side_fails(self):
+        from bindery.library import _recovery_advice
+
+        with mock.patch(
+            "bindery.library.recovery_plan", side_effect=RuntimeError("boom")
+        ):
+            self.assertEqual(_recovery_advice(Path(self.tmp.name) / "m.db"), "")
+        self.assertEqual(_recovery_advice(None), "")
+
+    def test_recovery_plan_reads_a_real_library(self):
+        # Read-side integration over the real fixture: an empty journal
+        # directory answers an empty plan.
+        from bindery.library import recovery_plan
+
+        root = make_library(Path(self.tmp.name) / "plan")
+        self.assertEqual(recovery_plan(root / "metadata.db"), [])
+
+
+class TestInstallReceipts(unittest.TestCase):
+    """Receipt emission (issue #351, with #350's recovery_ref seam kept for
+    the replay lane): only committed installs become receipts, the real
+    PreservationStore validates them against the pinned contract, and
+    ledger trouble warns instead of failing the install."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = make_library(Path(self.tmp.name), dir_id=9)
+        self.epub = self.root / "Author" / "Title (9)" / "Title - Author.epub"
+        self.new = self.root / "repaired.epub"
+        self.new.write_bytes(b"REPAIRED")
+        from cquarry.preservation import PreservationStore
+
+        self.ledger = Path(self.tmp.name) / "receipts.jsonl"
+        self.store = PreservationStore(str(self.ledger))
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def _rows(self, root=None):
+        con = sqlite3.connect((root or self.root) / "metadata.db")
+        try:
+            return con.execute(
+                "SELECT format, name, uncompressed_size FROM data"
+            ).fetchall()
+        finally:
+            con.close()
+
+    def _uuids(self, root=None):
+        con = sqlite3.connect((root or self.root) / "metadata.db")
+        try:
+            book_uuid = con.execute("SELECT uuid FROM books WHERE id = 1").fetchone()[0]
+            row = con.execute("SELECT uuid FROM library_id LIMIT 1").fetchone()
+            return book_uuid, row[0] if row else None
+        finally:
+            con.close()
+
+    def _receipts(self, ledger=None):
+        import json
+
+        text = (ledger or self.ledger).read_text()
+        return [json.loads(line) for line in text.splitlines()]
+
+    def test_replace_emits_a_repair_receipt(self):
+        from bindery import __version__
+
+        install_format(
+            self.epub,
+            self.new,
+            CalibreIdResolver(self.root),
+            expected_target=hashlib.sha256(b"EPUB").hexdigest(),
+            expected_source=hashlib.sha256(b"REPAIRED").hexdigest(),
+            receipts=self.store,
+        )
+        self.assertEqual(self.epub.read_bytes(), b"REPAIRED")
+        receipts = self._receipts()
+        self.assertEqual(len(receipts), 1)
+        rec = receipts[0]
+        book_uuid, library_uuid = self._uuids()
+        self.assertEqual(rec["action"], "repair")
+        self.assertEqual(rec["outcome"], "completed")
+        self.assertEqual(rec["record_uuid"], book_uuid)
+        self.assertEqual(rec["library_uuid"], library_uuid)
+        self.assertEqual(rec["tool"], {"name": "bindery-cli", "version": __version__})
+        digests = {o["object_id"]: o["digest"] for o in rec["objects"]}
+        self.assertEqual(
+            digests,
+            {
+                f"EPUB:{book_uuid}:prior": hashlib.sha256(b"EPUB").hexdigest(),
+                f"EPUB:{book_uuid}:repaired": hashlib.sha256(b"REPAIRED").hexdigest(),
+            },
+        )
+
+    def test_registration_emits_format_created(self):
+        root = make_library(Path(self.tmp.name) / "adopt")
+        con = sqlite3.connect(root / "metadata.db")
+        con.execute("DELETE FROM data")
+        con.commit()
+        con.close()
+        book_dir = root / "Author" / "Title (1)"
+        stray = book_dir / "Title - Author.epub"  # the derived name agrees
+        new = root / "repaired.epub"
+        new.write_bytes(b"REPAIRED")
+        from cquarry.preservation import PreservationStore
+
+        ledger = Path(self.tmp.name) / "adopt.jsonl"
+        install_format(
+            stray,
+            new,
+            CalibreIdResolver(root),
+            expected_target=hashlib.sha256(b"EPUB").hexdigest(),
+            expected_source=hashlib.sha256(b"REPAIRED").hexdigest(),
+            receipts=PreservationStore(str(ledger)),
+        )
+        receipts = self._receipts(ledger)
+        self.assertEqual(len(receipts), 1)
+        self.assertEqual(receipts[0]["action"], "format_created")
+        self.assertEqual(receipts[0]["outcome"], "completed")
+        self.assertEqual(
+            receipts[0]["objects"][0]["digest"], hashlib.sha256(b"REPAIRED").hexdigest()
+        )
+        self.assertEqual(
+            self._rows(root), [("EPUB", "Title - Author", len(b"REPAIRED"))]
+        )
+
+    def test_rolled_back_batches_leave_no_receipt(self):
+        # Divergent name: the adopt aborts (no evidence), and the guarded
+        # two-step's row write fails after the placement, so nothing
+        # commits and the ledger must stay empty.
+        from cquarry import write as cq_write
+
+        root = make_library(Path(self.tmp.name) / "rollback")
+        con = sqlite3.connect(root / "metadata.db")
+        con.execute("DELETE FROM data")
+        con.commit()
+        con.close()
+        book_dir = root / "Author" / "Title (1)"
+        stray = book_dir / "Odd name.epub"
+        (book_dir / "Title - Author.epub").rename(stray)
+        stray.write_bytes(b"EPUB")
+        new = root / "repaired.epub"
+        new.write_bytes(b"REPAIRED")
+        from cquarry.preservation import PreservationStore
+
+        ledger = Path(self.tmp.name) / "rollback.jsonl"
+
+        calls = []
+        real_add_format = cq_write.WritableCalibreDB.add_format
+
+        def deny_on_second(db_self, *a, **k):
+            calls.append(1)
+            if len(calls) >= 2:
+                raise ValueError("row write refused")
+            return real_add_format(db_self, *a, **k)
+
+        with (
+            mock.patch.object(cq_write.WritableCalibreDB, "add_format", deny_on_second),
+            contextlib.redirect_stderr(io.StringIO()),
+        ):
+            install_format(
+                stray,
+                new,
+                CalibreIdResolver(root),
+                receipts=PreservationStore(str(ledger)),
+            )
+        self.assertEqual(len(calls), 2)
+        self.assertFalse(ledger.exists())
+        con = sqlite3.connect(root / "metadata.db")
+        try:
+            self.assertEqual(con.execute("SELECT format FROM data").fetchall(), [])
+        finally:
+            con.close()
+
+    def test_ledger_failure_warns_and_installs(self):
+        from cquarry.preservation import PreservationStore
+
+        with (
+            mock.patch.object(PreservationStore, "append", side_effect=OSError("gone")),
+            contextlib.redirect_stderr(io.StringIO()) as err,
+        ):
+            install_format(
+                self.epub,
+                self.new,
+                CalibreIdResolver(self.root),
+                receipts=self.store,
+            )
+        self.assertEqual(self.epub.read_bytes(), b"REPAIRED")
+        self.assertIn("preservation receipt not recorded", err.getvalue())
+        self.assertEqual(self._rows(), [("EPUB", "Title - Author", len(b"REPAIRED"))])
 
 
 if __name__ == "__main__":

@@ -1559,6 +1559,27 @@ derivation differs from the stray's own name, the batch aborts and
 registration re-runs as a guarded `add_format()` after atomic file placement,
 so the stray registers under its own name.
 
+A catalog write refuses cleanly (a `FormatInstallError` carrying the
+diagnosis, never a traceback) when cquarry's write-journal refusal wave
+(3.6+) blocks it: an unresolved recovery journal naming the book is exactly
+the state where replacing bytes underneath a pending deferred operation could
+desync the replay, so no in-place fallback fires either. The refusal carries
+cquarry's read-side plan (the interrupted transactions and their verdicts)
+and names the recovery surface below. In the guarded re-registration
+two-step, where file placement precedes the row write, a journal arriving
+between the two batches refuses with the placed-but-unregistered state
+named, so the half-installed book is never silent.
+
+With `--receipts PATH` (requires `--install-to-calibre`), each committed
+catalog install appends one preservation receipt to the JSONL ledger
+(`cquarry.preservation`, issue #351): `repair` for a replaced catalogued EPUB
+(the prior and repaired SHA-256 digests), `format_created` for a registered
+stray (the accepted candidate's digest), each carrying the book and library
+UUIDs, bindery's name and version as the tool identity, and the completion
+instant. Receipts record commits only: a draft built inside a batch that
+later rolls back never becomes one, and a ledger refusal or write failure
+warns on stderr without failing the install it describes.
+
 The Calibre ID is resolved through one read-only path-to-ID map per run.
 Without a catalogue match, a directory name ending in `(N)` supplies a
 candidate ID. Catalogue writes require a matching book directory and, for an
@@ -1574,6 +1595,25 @@ Two doors write through `metadata.db` and are lock-class: REFUSED with exit 1 wh
 
 - `audit --tag`
 - `library --apply --install-to-calibre` (`run phase3` reaches it transitively)
+- `library --apply --recover` and `library --acknowledge-held TX --apply` (the catalog-write recovery below)
+
+### Catalog-write recovery (`--recover`, `--acknowledge-held`)
+
+`library --recover` switches the verb from the repair walk to cquarry's
+write-journal recovery surface (cquarry 3.6+, issues #350/#352). The dry run
+(read-only) lists every interrupted journal with its transaction id,
+cquarry's verdict (`converged_before` / `converged_after` / `held`), and
+first reason; `--recover --apply` replays the journals classified as
+converged through the write tier. Held records (an OPF sidecar showing new
+bytes without its committed marker, or a marker-absent cover journal) are
+never replayed and never guessed around: they stay until
+`--acknowledge-held TX --apply` releases exactly the named record after a
+person has read it; an unknown id is a refused acknowledge (exit 2). Exit 0
+only when no unresolved journal remains, 2 when some do (or a guard
+refused), 1 when the environment blocks the door (missing `metadata.db`,
+Calibre running over an apply). `--json` is refused in recovery mode. The
+install path surfaces the same state from the other side: a refused write
+carries cquarry's diagnosis and names this surface instead of a traceback.
 
 ## Terminal styling
 
@@ -1796,7 +1836,14 @@ shaped `{records, count, truncated}` with a truthful count: manifest
 duplicates and coverage entry list 1000, navigation trees 5000 nodes at
 nesting depth at most 100 (the depth bound keeps the tree walkers inside
 the interpreter's recursion limit, so a hostile chain truncates instead
-of crashing), heading outlines 5000 per document. The verb never writes, never
+of crashing), heading outlines 5000 per document. The graph also carries the
+sidecar's declared Calibre book id (`calibre_book_id`), read through
+cquarry's OPF grammar so the ecosystem shares one parse (issue #211): the
+identity signal cquarry's recovery scan uses to detect copied sidecars. The
+key is always present; the value is `null` when the sidecar declares no such
+identifier, the OPF does not parse, or the cquarry stack is absent (the
+3.12/3.13 core-compat leg), and nothing infers identity beyond what the book
+itself declares. The verb never writes, never
 prompts, and never infers content: judgment layers (chapter candidates, split plans,
 passage search) build on the graph in later releases; this module is the one parser
 they share.

@@ -42,6 +42,7 @@ class Book:
         "extra_docs_truncated",
         "opf",
         "opf_path",
+        "calibre_book_id",
         "rootfiles",
         "spine",
         "spine_missing",
@@ -77,6 +78,7 @@ class Book:
         rootfiles=None,
         opf_path="",
         image_dims=None,
+        calibre_book_id=None,
     ):
         self.spine = spine  # resolved, in-order, in-archive spine doc paths
         self.nav = nav  # the nav document path, or None
@@ -129,6 +131,11 @@ class Book:
         # Both are None on a shell book.
         self.opf = opf
         self.opf_path = opf_path  # archive-relative package path for manifest hrefs
+        # The sidecar's declared Calibre book id (issue #211), read through
+        # cquarry's OPF grammar so the ecosystem shares one parse. None when
+        # the sidecar declares none, the OPF does not parse, or the cquarry
+        # stack is absent (the 3.12/3.13 core-compat leg).
+        self.calibre_book_id = calibre_book_id
         # Every container rootfile full-path, in declaration order (the
         # inspect graph's evidence; load_book itself reads only the first
         # one, exactly as before).
@@ -221,6 +228,25 @@ def _safe_xml_parse(blob: bytes | None):
     try:
         return ET.fromstring(blob)
     except Exception:
+        return None
+
+
+def _sidecar_calibre_id(opf_text: bytes | None) -> str | None:
+    """The sidecar's declared Calibre book id, read through cquarry's OPF
+    grammar (issue #211) so the ecosystem shares one parse and the audit
+    gains the identity signal cquarry's recovery scan uses to detect
+    copied sidecars. Read-only evidence: an absent stack (the 3.12/3.13
+    core-compat leg), a pre-3.6 cquarry, or a parser refusal yields None,
+    never an audit failure."""
+    if not opf_text:
+        return None
+    try:
+        from cquarry.opf import parse_opf
+    except ImportError:
+        return None
+    try:
+        return parse_opf(opf_text).get("calibre_book_id") or None
+    except ValueError:
         return None
 
 
@@ -478,7 +504,8 @@ def load_book(path: Path) -> Book:
         ]
         if not opf_path:
             raise ValueError("container.xml has no rootfile")
-        opf = _safe_xml_parse(_read(opf_path))
+        opf_text = _read(opf_path)
+        opf = _safe_xml_parse(opf_text)
         if opf is None:
             # same shell-book outcome for a refused/unparseable OPF
             obfuscated = _readable_obfuscated()
@@ -502,6 +529,7 @@ def load_book(path: Path) -> Book:
                 nav_html="",
                 rootfiles=rootfiles,
             )
+        calibre_book_id = _sidecar_calibre_id(opf_text)
         base = os.path.dirname(opf_path)
 
         manifest: dict[str, str] = {}
@@ -685,6 +713,7 @@ def load_book(path: Path) -> Book:
         conflicts=conflicts,
         opf=opf,
         opf_path=opf_path,
+        calibre_book_id=calibre_book_id,
         ncx=ncx_text,
         ncx_path=ncx_path,
         nav_html=nav_html or "",

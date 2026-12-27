@@ -418,6 +418,18 @@ bindery library ~/MyLibrary --id 5071,5072 --sweep --only all --apply --all --in
 - A per-book progress line goes to stderr (stdout stays a clean report); `--quiet`
   suppresses it. A corrupt or unreadable book is reported and skipped, never aborting
   the sweep.
+- If a catalog write to this library was interrupted (a crash or power cut
+  mid-write leaves a journal beside `metadata.db`), the affected installs refuse
+  with a diagnosis instead of writing over the pending state. `--recover` lists every interrupted write with its
+  verdict (dry run); `--recover --apply` finishes the ones that safely replay (close
+  Calibre first). A journal held for a human decision is never replayed
+  automatically: read it, then `--acknowledge-held TX --apply` releases that one
+  record.
+- `--receipts LEDGER.jsonl` (with `--install-to-calibre`) appends one
+  preservation receipt per committed install to the ledger: which bytes were there
+  before, which bytes were installed, and which book and library they belong to.
+  The ledger is plain JSON lines and appends only; a ledger problem warns, it never
+  fails the install it describes.
 
 ## Auditing
 

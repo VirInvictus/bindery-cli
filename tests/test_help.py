@@ -235,8 +235,12 @@ class TestHelpJson(unittest.TestCase):
         )
         # the third door is phase3, guarded transitively through library
         self.assertIn("run phase3", data["calibre_gates"][2])
+        # the recovery doors are lock-class too (v1.39.0)
+        self.assertIn("library --apply --recover", data["calibre_gates"][3])
+        self.assertIn("library --acknowledge-held TX --apply", data["calibre_gates"][4])
         # the contract now carries the per-verb truth
         self.assertEqual(data["exit_contract"]["per_verb"]["repair"][-7:], "never 2")
+        self.assertIn("recovery mode", data["exit_contract"]["per_verb"]["library"])
         self.assertIn("1 findings", data["exit_contract"]["per_verb"]["audit"])
         self.assertIn("3", data["exit_contract"])
         self.assertEqual(payload_text, self._dump())
