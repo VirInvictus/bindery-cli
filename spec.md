@@ -37,7 +37,7 @@ sixty-five **structural repairs** (`--fix-opf-scheme`, `--fix-empty-body`, `--fi
 `--rewire-package-uid`, `--prune-package-self-refs`,
 `--normalize-zip-compression`, `--transcode-xml-utf8`, `--fix-svg-xlink`, `--prune-stale-scripted`,
 `--strip-presentational-attrs`, `--encode-ref-brackets`, `--encode-ref-delims`,
-`--prune-missing-css-imports`, `--rename-case-collisions`,
+`--prune-missing-css-imports`, `--fix-css-syntax`, `--fix-legacy-css`, `--fix-css-images`, `--rename-case-collisions`,
 `--repoint-missing-paths`, `--repoint-moved-fragments`,
 `--strip-dead-font-faces`, `--prune-dead-spine`, `--recover-auxiliary-spine`,
 `--prune-orphaned-spine`) alter markup structure or fabricate
@@ -792,6 +792,28 @@ EPUB 2 declaration).
   in standalone CSS when their relative target is absent. Quoted and `url()`
   targets resolve with CSS and URL escapes decoded. Working imports, external
   URLs, comments, imports that may establish layers, and following bytes stay.
+- **`--fix-css-syntax`** closes provably unterminated CSS blocks at EOF (in
+  standalone `.css` files and inline `<style>` blocks) when tokenization is
+  otherwise clean and the trailing declaration is complete, and normalizes
+  malformed initial UTF-8 `@charset` declarations in standalone stylesheets to
+  `@charset "utf-8";`. Unterminated strings, comments, or `url()` tokens, stray
+  closing braces, non-UTF-8 charsets, and truncated declarations stay untouched.
+- **`--fix-legacy-css`** (EPUB 2 only, `no_worse` bar) normalizes provably
+  equivalent legacy EPUB 2 CSS constructs in standalone stylesheets, inline
+  `<style>` blocks, and inline `style` attributes:
+  `::before`/`::after`/`::first-line`/`::first-letter` to
+  single-colon, CSS3 named colors outside CSS 2.1's 17-color table to exact hex
+  in color properties, redundant `currentColor` in `border`/`outline`
+  shorthands, unreferenced prefixed `@namespace` rules, and obsolete CSS Fonts
+  Level 4 descriptors inside `@font-face`.
+- **`--fix-css-images`** recovers missing local image URLs in `background`,
+  `background-image`, `list-style`, and `list-style-image` (standalone CSS,
+  inline `<style>`, and `style` attributes) when a unique archive image shares
+  the basename, or replaces only the absent `url(...)` with `none` so
+  multi-layer alignment and fallback values survive. Also strips provably dead
+  `@font-face` blocks inside inline `<style>` blocks. Live undeclared assets,
+  remote URLs, `mask`, `filter`, `cursor`, `content`, and unsupported image
+  functions stay untouched.
 - **`--rename-case-collisions`** separates case-colliding archive paths when each
   member and its exact-case reference routes are unambiguous. The new paths
   avoid existing names case-insensitively. Each payload, manifest ID and

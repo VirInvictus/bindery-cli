@@ -121,13 +121,13 @@ conversions) trip over. Nothing else changes without an explicit flag:
 
 ### Opt-in repairs
 
-The remaining 82 fixes are opt-in: off until their flag is passed, or all at once via
+The remaining 85 fixes are opt-in: off until their flag is passed, or all at once via
 `--all`. They go further than well-formedness (altering structure or adding minimal
 content), so they never run by default. They group the way the CLI help groups them:
 
 - **Safe opt-ins** (6): `--fix-ids`, `--add-img-alt`, `--reserialize`,
   `--strip-bad-attrs`, `--escape-unknown-entities`, `--fix-double-colon-tags`.
-- **Structural repairs: markup and nesting** (24): from `--fix-empty-body`,
+- **Structural repairs: markup and nesting** (26): from `--fix-empty-body`,
   `--fix-missing-title` (which prefers the book's own titles), and `--fix-id-colons`
   to the mis-nest, unclosed-tag, stray-close, and
   unterminated-attribute family, `--wrap-bare-xhtml` for a page that is only a fragment, the EPUB 2 downgrades that preserve caption paragraphs and remove
@@ -139,10 +139,12 @@ content), so they never run by default. They group the way the CLI help groups t
   HTML 4 leftovers such as `strike` and `<br clear>` with the same look in CSS.
   In EPUB 3, `--dedupe-landmarks` removes repeated landmarks, `--prune-empty-nav`
   drops strictly empty optional navigation sections and empty guides, and `--fix-body-role`
-  moves a section role from the body into its `epub:type`.
-- **Structural repairs: references and resources** (15): the prune, declare, and
+  moves a section role from the body into its `epub:type`. `--fix-css-syntax` and
+  `--fix-legacy-css` close EOF stylesheet blocks, normalize UTF-8 `@charset`, and
+  normalize equivalent legacy EPUB 2 CSS.
+- **Structural repairs: references and resources** (16): the prune, declare, and
   encode family, from `--prune-missing-resources` and `--encode-url-spaces` to
-  `--prune-missing-css-imports`, `--rename-case-collisions`,
+  `--prune-missing-css-imports`, `--fix-css-images`, `--rename-case-collisions`,
   `--strip-dead-font-faces` and the `--prune-dead-spine` shell repair.
   Use `--repoint-missing-paths` and `--repoint-moved-fragments` to recover
   links with a unique target before pruning.
@@ -577,7 +579,7 @@ is applied unless the gate accepts it.
 | RSC-005: empty optional EPUB 3 `nav` or empty OPF `guide` | `--prune-empty-nav` |
 | RSC-005: invalid `role` on an EPUB 3 `body` | `--fix-body-role` |
 | RSC-005: EPUB 3 markup in an EPUB 2 book | `--strip-epub3-attrs`, `--downgrade-epub3-tags` |
-| RSC-007: referenced resource not found | `--repoint-missing-paths`, `--prune-missing-resources`, `--prune-dangling-ncx-targets`, `--strip-dead-font-faces` |
+| RSC-007: referenced resource not found | `--repoint-missing-paths`, `--prune-missing-resources`, `--prune-dangling-ncx-targets`, `--strip-dead-font-faces`, `--fix-css-images` |
 | RSC-008: resource not declared in the manifest | `--declare-missing-items` |
 | RSC-001: file not found (a `#` or `?` inside the file name) | `--encode-ref-delims` |
 | RSC-020 / PKG-010: invalid URL (spaces, brackets) | `--encode-url-spaces`, `--encode-ref-brackets` |
@@ -599,7 +601,7 @@ is applied unless the gate accepts it.
 | OPF-032: guide reference is not a content document | `--prune-invalid-guide-refs` |
 | OPF-031 with RSC-007: guide reference to a file the book does not have | `--prune-invalid-guide-refs` |
 | HTM-004: irregular DOCTYPE | `--fix-doctype` |
-| CSS-008: premature end of file in a stylesheet | `--fix-cdata-terminator` |
+| CSS-008: premature end of file in a stylesheet | `--fix-cdata-terminator`, `--fix-css-syntax` |
 | NCX-001: `dtb:uid` mismatch | none: the default pass syncs it |
 
 Three shapes are not repair errors. A **shell book** (half or more of the manifest names

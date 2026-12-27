@@ -215,6 +215,36 @@ def _fixtures() -> dict:
             },
             "redundant_opf_attrs_stripped",
         ),
+        "--fix-css-syntax": (
+            {
+                "OEBPS/content.opf": _opf(
+                    [c1, _item("css", "style.css", "text/css")], [r1]
+                ),
+                "OEBPS/c1.xhtml": plain,
+                "OEBPS/style.css": "p { color: red;\n",
+            },
+            "css_unterminated_blocks_closed",
+        ),
+        "--fix-legacy-css": (
+            {
+                "OEBPS/content.opf": _opf(
+                    [c1, _item("css", "style.css", "text/css")], [r1]
+                ),
+                "OEBPS/c1.xhtml": plain,
+                "OEBPS/style.css": "p::first-line { color: grey; }\n",
+            },
+            "legacy_css_normalized",
+        ),
+        "--fix-css-images": (
+            {
+                "OEBPS/content.opf": _opf(
+                    [c1, _item("css", "style.css", "text/css")], [r1]
+                ),
+                "OEBPS/c1.xhtml": plain,
+                "OEBPS/style.css": 'body { background-image: url("missing.png"); }\n',
+            },
+            "css_missing_images_fixed",
+        ),
         "--prune-package-self-refs": (
             {
                 "OEBPS/content.opf": _opf(

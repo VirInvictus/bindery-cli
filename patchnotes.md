@@ -1,5 +1,43 @@
 # bindery-cli Patch Notes
 
+## v1.35.0 (2026-12-26): Add CSS syntax, legacy EPUB 2 CSS, and missing CSS image repairs
+
+Three opt-in stylesheet and inline-style repairs covering CSS syntax recovery,
+equivalent EPUB 2 CSS normalization, and missing local CSS image and inline
+font-face references.
+
+- `--fix-css-syntax` normalizes malformed initial UTF-8 `@charset`
+  declarations on standalone stylesheets (keeping non-UTF-8 encodings
+  untouched) and closes provably unterminated CSS rule or nested at-rule
+  blocks at EOF in standalone stylesheets and inline `<style>` elements.
+  Unterminated strings, comments, or URLs, stray closing braces, unbalanced
+  parentheses or brackets, and truncated trailing declarations are refused
+  (issue #293).
+- `--fix-legacy-css` normalizes provably equivalent CSS constructs on EPUB 2
+  packages (inert on EPUB 3) across standalone stylesheets, inline `<style>`
+  blocks, and inline `style` attributes: CSS3 double-colon
+  `::before`/`::after`/`::first-line`/`::first-letter` pseudo-elements to
+  single-colon CSS 2.1 syntax, CSS3 named colors outside CSS 2.1's 17-color
+  table to exact hex values, redundant `currentColor` tokens inside
+  `border`/`outline` shorthands when width or style tokens remain,
+  unreferenced prefixed top-level `@namespace` statements, and obsolete CSS
+  Fonts Level 4 descriptors inside `@font-face`. Vendor extensions,
+  meaningful RTL declarations, cascades, comments, and strings stay untouched
+  (issue #294).
+- `--fix-css-images` recovers missing local CSS image URLs in
+  `background-image`, `background`, `list-style-image`, and `list-style`
+  across standalone stylesheets, inline `<style>` blocks, and inline `style`
+  attributes when a unique case-insensitive raster or SVG image exists
+  elsewhere in the archive; otherwise replaces only the dead `url(...)` layer
+  with `none` (or removes only the dead URL token in shorthand) while
+  preserving multilayer alignment, positions, repetitions, colors, and
+  fallbacks. Remote URLs, `data:` URLs, live undeclared assets, ambiguous
+  basenames, masks, filters, cursors, and `content:` URLs stay untouched.
+  Also extends proven dead `@font-face` stripping to inline `<style>` blocks
+  while preserving `local()` and usable alternative sources (issue #295).
+
+Suite: 1656 tests.
+
 ## v1.34.0 (2026-12-26): Expand OCF, OPF metadata, media type, and version-grammar repairs
 
 Four opt-in package and container repairs covering Dublin Core lexemes and

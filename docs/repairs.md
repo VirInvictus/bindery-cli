@@ -39,16 +39,16 @@ to a library, and no repair form writes it: the probe never writes, and a DST
 run reports the measurement and stops.
 
 - **`no_worse`**: `--fix-cover`, `--encode-url-spaces`, `--fix-media-types`,
-`--normalize-media-types`, `--fix-ocf-hygiene`, the four lossy strips, and the
-OPF-hygiene flags (`--fix-ncx-ref`, `--dedupe-opf-entries`,
-`--strip-empty-identifiers`, `--fix-spine-mimes`) are accepted when the result
-is not worse (no net-new fatals, and no new errors unless fatals were already
-masking them), because their gains sit on axes epubcheck's counts do not
-measure: cover wiring is not a schema finding, the rename half's PKG-010 gain
-sits on the warning axis, the font half's CSS-007 gain on the INFO axis, a
-lossy strip's gain is invisible to epubcheck, and the OPF-hygiene repairs (ToC
-wiring, dedupes, an empty shell gone, a corrected media-type) are not schema
-findings either.
+`--normalize-media-types`, `--fix-ocf-hygiene`, `--fix-legacy-css`, the four
+lossy strips, and the OPF-hygiene flags (`--fix-ncx-ref`,
+`--dedupe-opf-entries`, `--strip-empty-identifiers`, `--fix-spine-mimes`) are
+accepted when the result is not worse (no net-new fatals, and no new errors
+unless fatals were already masking them), because their gains sit on axes
+epubcheck's counts do not measure: cover wiring is not a schema finding, the
+rename half's PKG-010 gain sits on the warning axis, the font half's CSS-007
+gain on the INFO axis, a lossy strip's gain is invisible to epubcheck, and the
+OPF-hygiene repairs (ToC wiring, dedupes, an empty shell gone, a corrected
+media-type) are not schema findings either.
 
 - **the delimiter bar**: `--encode-ref-delims` is accepted by a bar keyed on
 its fix having fired (the missing-file mask): net-new fatals reject, a
@@ -347,6 +347,36 @@ kept and extended if needed. Roles on other elements stay.
 
 Any other invalid role is left for a person. The repair is skipped when a
 stylesheet selects on the attributes or the document has a script.
+
+### `--fix-css-syntax`
+
+close provably unterminated CSS blocks at EOF and normalize UTF-8 @charset.
+
+Close unclosed stylesheet blocks at EOF in standalone `.css` files and inline
+`<style>` blocks when tokenization is otherwise clean and the trailing
+declaration is complete, and normalize malformed initial UTF-8 `@charset`
+declarations (leading whitespace, single quotes, casing, or missing semicolon)
+to `@charset "utf-8";`.
+
+Unterminated strings, comments, or `url()` tokens, stray closing braces,
+unbalanced parentheses or brackets, non-UTF-8 charset declarations, and
+truncated trailing declarations are left untouched.
+
+### `--fix-legacy-css`
+
+normalize provably equivalent legacy EPUB 2 CSS syntax and values.
+
+On EPUB 2 packages, normalize CSS3 constructs that have an exact CSS 2.1
+equivalent: double-colon pseudo-elements (`::before`, `::after`,
+`::first-line`, `::first-letter`) to single-colon, CSS3 named colors outside
+the CSS 2.1 17-color table to exact hex values in color-valued properties,
+redundant `currentColor` in `border`/`outline` shorthands, unreferenced
+prefixed `@namespace` rules, and obsolete CSS Fonts Level 4 descriptors inside
+`@font-face`.
+
+Gated on EPUB 2 packages. Vendor extensions, cascades, comments, strings,
+meaningful RTL, and unbalanced stylesheets are untouched. Accepted under the
+no-worse bar.
 
 ### `--convert-legacy-markup`
 
@@ -713,6 +743,21 @@ readers resolved them before.
 Commented-out and CDATA-hidden tags do not count as duplicates. They are
 invisible to epubcheck and to every reader, and counting them would rename the
 real definition away from its name.
+
+### `--fix-css-images`
+
+recover or neutralize missing local CSS image refs and inline dead @font-face.
+
+Recover a missing local image referenced from `background`, `background-image`,
+`list-style`, or `list-style-image` (in standalone CSS, inline `<style>`
+blocks, and `style` attributes) when a unique archive image shares its
+basename. When no image matches, replace only the dead `url(...)` with `none`
+so multi-layer alignment, background colors, positions, repetitions, and
+list-style fallbacks survive.
+
+Also strips provably dead `@font-face` blocks inside inline `<style>` elements.
+Live undeclared assets, remote URLs, `mask`, `filter`, `cursor`, `content`, and
+unsupported image functions are left untouched.
 
 ## Structural repairs: package wiring
 
@@ -1230,8 +1275,9 @@ the validator does not report.
 
 | Code | Repairs |
 |---|---|
+| CSS-001 | `--fix-legacy-css` |
 | CSS-007 | `--fix-media-types`, `--normalize-media-types` |
-| CSS-008 | `--fix-cdata-terminator` |
+| CSS-008 | `--fix-css-syntax`, `--fix-legacy-css`, `--fix-cdata-terminator` |
 | HTM-004 | `--fix-doctype` |
 | NCX-001 | `--fix-ncx-structure` |
 | OPF-001 | `--fix-version-grammar`, `--fix-package-version` |
@@ -1257,7 +1303,7 @@ the validator does not report.
 | PKG-027 | `--normalize-zip-compression` |
 | RSC-001 | `--prune-dead-spine`, `--encode-ref-delims`, `--prune-missing-resources` |
 | RSC-005 | `--fix-ids`, `--add-img-alt`, `--strip-presentational-attrs`, `--fix-empty-body`, `--fix-missing-title`, `--fix-id-colons`, `--unwrap-block-in-inline`, `--strip-invalid-value`, `--unwrap-illegal-tags`, `--strip-epub3-attrs`, `--wrap-blockquote-inline`, `--relocate-table-filepos`, `--wrap-body-inline`, `--strip-empty-body-anchors`, `--fix-nested-anchors`, `--dedupe-landmarks`, `--prune-empty-nav`, `--fix-body-role`, `--convert-legacy-markup`, `--downgrade-epub3-tags`, `--wrap-bare-xhtml`, `--fix-page-map`, `--fix-svg-dup-ids`, `--fix-duplicate-ids`, `--fix-opf-scheme`, `--fix-container-version`, `--dedupe-guides`, `--fix-ncx-ref`, `--strip-empty-identifiers`, `--recover-uid-from-ncx`, `--fix-ncx-structure`, `--fix-opf-metadata`, `--fix-version-grammar` |
-| RSC-007 | `--repoint-missing-paths`, `--prune-missing-css-imports`, `--strip-dead-font-faces`, `--prune-missing-resources`, `--prune-dangling-ncx-targets`, `--prune-invalid-guide-refs` |
+| RSC-007 | `--repoint-missing-paths`, `--prune-missing-css-imports`, `--strip-dead-font-faces`, `--prune-missing-resources`, `--prune-dangling-ncx-targets`, `--fix-css-images`, `--prune-invalid-guide-refs` |
 | RSC-008 | `--declare-missing-items` |
 | RSC-011 | `--recover-auxiliary-spine` |
 | RSC-012 | `--repoint-moved-fragments`, `--strip-broken-anchors` |

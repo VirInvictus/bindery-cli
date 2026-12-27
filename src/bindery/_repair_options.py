@@ -357,6 +357,39 @@ _REPAIR_SPECS: dict[str, list[RepairSpec]] = {
             codes=("RSC-005",),
         ),
         RepairSpec(
+            "fix_css_syntax",
+            "close provably unterminated CSS blocks at EOF and normalize UTF-8 @charset",
+            "Close unclosed stylesheet blocks at EOF in standalone `.css` files and "
+            "inline `<style>` blocks when tokenization is otherwise clean and the "
+            "trailing declaration is complete, and normalize malformed initial UTF-8 "
+            "`@charset` declarations (leading whitespace, single quotes, casing, or "
+            'missing semicolon) to `@charset "utf-8";`.'
+            "\n\n"
+            "Unterminated strings, comments, or `url()` tokens, stray closing braces, "
+            "unbalanced parentheses or brackets, non-UTF-8 charset declarations, and "
+            "truncated trailing declarations are left untouched.",
+            counters=("css_unterminated_blocks_closed", "css_charset_normalized"),
+            codes=("CSS-008",),
+        ),
+        RepairSpec(
+            "fix_legacy_css",
+            "normalize provably equivalent legacy EPUB 2 CSS syntax and values",
+            "On EPUB 2 packages, normalize CSS3 constructs that have an exact CSS 2.1 "
+            "equivalent: double-colon pseudo-elements (`::before`, `::after`, "
+            "`::first-line`, `::first-letter`) to single-colon, CSS3 named colors "
+            "outside the CSS 2.1 17-color table to exact hex values in color-valued "
+            "properties, redundant `currentColor` in `border`/`outline` shorthands, "
+            "unreferenced prefixed `@namespace` rules, and obsolete CSS Fonts Level 4 "
+            "descriptors inside `@font-face`."
+            "\n\n"
+            "Gated on EPUB 2 packages. Vendor extensions, cascades, comments, strings, "
+            "meaningful RTL, and unbalanced stylesheets are untouched. Accepted under "
+            "the no-worse bar.",
+            counters=("legacy_css_normalized",),
+            acceptance="no_worse",
+            codes=("CSS-001", "CSS-008"),
+        ),
+        RepairSpec(
             "convert_legacy_markup",
             "replace HTML 4 markup an EPUB 2 book cannot carry with the same look in CSS",
             "Replace HTML 4 markup that EPUB 2 XHTML rejects with its equivalent. "
@@ -799,6 +832,26 @@ _REPAIR_SPECS: dict[str, list[RepairSpec]] = {
             flag_field="duplicate_ids",
             counters=("fix_duplicate_ids",),
             codes=("RSC-005",),
+        ),
+        RepairSpec(
+            "fix_css_images",
+            "recover or neutralize missing local CSS image refs and inline dead @font-face",
+            "Recover a missing local image referenced from `background`, "
+            "`background-image`, `list-style`, or `list-style-image` (in standalone "
+            "CSS, inline `<style>` blocks, and `style` attributes) when a unique "
+            "archive image shares its basename. When no image matches, replace only "
+            "the dead `url(...)` with `none` so multi-layer alignment, background "
+            "colors, positions, repetitions, and list-style fallbacks survive."
+            "\n\n"
+            "Also strips provably dead `@font-face` blocks inside inline `<style>` "
+            "elements. Live undeclared assets, remote URLs, `mask`, `filter`, "
+            "`cursor`, `content`, and unsupported image functions are left untouched.",
+            counters=(
+                "css_image_refs_recovered",
+                "css_missing_images_fixed",
+                "inline_dead_font_faces_stripped",
+            ),
+            codes=("RSC-007",),
         ),
     ],
     "structural repairs: package wiring": [
@@ -1506,7 +1559,7 @@ _REPAIRS_DOC_ACCEPTED: tuple[tuple[str, str], ...] = (
     (
         "`no_worse`",
         "`--fix-cover`, `--encode-url-spaces`, `--fix-media-types`, "
-        "`--normalize-media-types`, `--fix-ocf-hygiene`, the four "
+        "`--normalize-media-types`, `--fix-ocf-hygiene`, `--fix-legacy-css`, the four "
         "lossy strips, and the OPF-hygiene flags (`--fix-ncx-ref`, "
         "`--dedupe-opf-entries`, `--strip-empty-identifiers`, "
         "`--fix-spine-mimes`) are accepted when the result is not worse (no "
