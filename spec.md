@@ -37,7 +37,7 @@ sixty-five **structural repairs** (`--fix-opf-scheme`, `--fix-empty-body`, `--fi
 `--rewire-package-uid`, `--prune-package-self-refs`,
 `--normalize-zip-compression`, `--transcode-xml-utf8`, `--fix-svg-xlink`, `--prune-stale-scripted`,
 `--strip-presentational-attrs`, `--encode-ref-brackets`, `--encode-ref-delims`,
-`--prune-missing-css-imports`, `--fix-css-syntax`, `--fix-legacy-css`, `--fix-css-images`, `--rename-case-collisions`,
+`--prune-missing-css-imports`, `--fix-css-syntax`, `--fix-legacy-css`, `--fix-css-images`, `--fix-svg-casing`, `--fix-lang-dir`, `--fix-nested-lists`, `--fix-legacy-attrs`, `--rename-case-collisions`,
 `--repoint-missing-paths`, `--repoint-moved-fragments`,
 `--strip-dead-font-faces`, `--prune-dead-spine`, `--recover-auxiliary-spine`,
 `--prune-orphaned-spine`) alter markup structure or fabricate
@@ -814,6 +814,38 @@ EPUB 2 declaration).
   `@font-face` blocks inside inline `<style>` blocks. Live undeclared assets,
   remote URLs, `mask`, `filter`, `cursor`, `content`, and unsupported image
   functions stay untouched.
+- **`--fix-svg-casing`** (`no_worse` bar) restores recognized camelCase SVG
+  element and attribute names in SVG namespaces (both standalone `.svg` files
+  and inline `<svg>` subtrees) and normalizes a single non-lowercase
+  `<meta name="VIEWPORT">` tag on EPUB 3 fixed-layout XHTML documents when
+  explicit `width` and `height` dimensions are already present. Lookalikes in
+  non-SVG namespaces, canonical attribute collisions, scripted documents,
+  CSS-selected names, and ambiguous multiple viewport records stay untouched.
+- **`--fix-lang-dir`** (`no_worse` bar) repairs version-aware XHTML/SVG
+  language-attribute and `dir`-value inconsistencies: lowercases case-only
+  invalid `dir` values (`ltr`/`rtl` on EPUB 2; `ltr`/`rtl`/`auto` on EPUB 3),
+  removes empty disallowed `xml:lang=""`/`lang=""` on EPUB 2 when no ancestor
+  sets a language to reset, promotes valid bare `lang` to `xml:lang` on
+  EPUB 2, and synchronizes paired `lang`/`xml:lang` on EPUB 3 when one value
+  is valid BCP 47 and the other is empty. Intentional language resets,
+  conflicting populated pairs, scripted documents, and CSS-selected attributes
+  stay untouched.
+- **`--fix-nested-lists`** attaches malformed direct-child `<ol>`/`<ul>`
+  sub-lists inside another list to their immediately preceding `<li>` sibling
+  by moving `</li>` past the consecutive sub-list run, preserving attributes,
+  comments, IDs, and numbering. Orphan sub-lists, self-closing `<li/>`,
+  scripted documents, and stylesheets with structural list selectors or CSS
+  list counters are refused.
+- **`--fix-legacy-attrs`** (`no_worse` bar) repairs narrowly invalid legacy
+  attributes and safe EPUB 2 `<wbr/>` elements: removes `target` on non-link
+  `<a>` elements or EPUB 2 `<a>`, removes invalid `is` attributes on EPUB 2
+  and non-hyphenated `is` on static EPUB 3, removes `xsi:*` schema hints on
+  XHTML nodes, normalizes `<meta name="Adept.resource" value="...">` to
+  `content="..."` (refusing conflicting values), drops EPUB 2 `<wbr/>` only at
+  whitespace, punctuation, or element boundaries, and removes
+  `<body link/vlink/alink>` only when the document contains no links. Scripted
+  documents, foreign namespaces, code elements, word-break-sensitive tokens,
+  and CSS-selected attributes stay untouched.
 - **`--rename-case-collisions`** separates case-colliding archive paths when each
   member and its exact-case reference routes are unambiguous. The new paths
   avoid existing names case-insensitively. Each payload, manifest ID and

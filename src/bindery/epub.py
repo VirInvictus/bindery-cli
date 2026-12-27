@@ -49,6 +49,12 @@ from ._epub2_markup import (
     repair_markup,
     style_hazards,
 )
+from ._markup_repairs import (
+    fix_lang_dir,
+    fix_legacy_attrs,
+    fix_nested_lists,
+    fix_svg_casing,
+)
 from ._protection import require_repairable
 from .pagination import (
     collect_internal_numbering,
@@ -478,6 +484,10 @@ class RepairFlags:
     fix_css_syntax: bool = False
     fix_legacy_css: bool = False
     fix_css_images: bool = False
+    fix_svg_casing: bool = False
+    fix_lang_dir: bool = False
+    fix_nested_lists: bool = False
+    fix_legacy_attrs: bool = False
     rename_case_collisions: bool = False
     prune_dead_spine: bool = False
     recover_auxiliary_spine: bool = False
@@ -5939,6 +5949,48 @@ class _ContentFixCtx:
     anchor_present: frozenset[str]
     source_present: frozenset[str] = frozenset()
     unique_images: dict[str, str] = field(default_factory=dict)
+    css_sheets: tuple[str, ...] = ()
+    is_fxl_package: bool = False
+    fxl_overrides: frozenset[str] = frozenset()
+    reflowable_overrides: frozenset[str] = frozenset()
+
+
+def _fxl_layout_flags(
+    opf_text: str | None, opf_dir: str
+) -> tuple[bool, frozenset[str], frozenset[str]]:
+    """Detect package-level and per-itemref EPUB 3.3 fixed-layout settings."""
+    if not opf_text:
+        return False, frozenset(), frozenset()
+    masked = _mask_protected(opf_text)
+    pkg_fxl = bool(
+        re.search(
+            r"""<(?:[\w.-]+:)?meta\b[^>]*\bproperty\s*=\s*["']rendition:layout["'][^>]*>\s*pre-paginated\s*</(?:[\w.-]+:)?meta\s*>""",
+            masked,
+            re.IGNORECASE | re.DOTALL,
+        )
+    )
+    id_to_path: dict[str, str] = {}
+    for m in _ITEM_TAG_RE.finditer(masked):
+        attrs = _quoted_attrs(m.group(0))
+        iid = attrs.get("id")
+        href = attrs.get("href")
+        if iid and href:
+            resolved = _resolve_href(opf_dir, href)
+            if resolved is not None:
+                id_to_path[iid] = resolved
+    fxl_items: set[str] = set()
+    reflow_items: set[str] = set()
+    for m in _SPINE_ITEM_RE.finditer(masked):
+        attrs = _quoted_attrs(m.group(0))
+        idref = attrs.get("idref")
+        props = attrs.get("properties", "").split()
+        if not idref or not props or idref not in id_to_path:
+            continue
+        if "rendition:layout-pre-paginated" in props:
+            fxl_items.add(id_to_path[idref])
+        elif "rendition:layout-reflowable" in props:
+            reflow_items.add(id_to_path[idref])
+    return pkg_fxl, frozenset(fxl_items), frozenset(reflow_items)
 
 
 _STYLE_ELEM_RE = re.compile(
@@ -6298,6 +6350,44 @@ def _content_fix_pipeline(
         )
         if css_img_attr:
             for k, v in css_img_attr.items():
+                counts[k] = counts.get(k, 0) + v
+    if flags.fix_svg_casing:
+        norm_src = _norm_path(src_doc_name)
+        doc_is_fxl = (norm_src in ctx.fxl_overrides) or (
+            ctx.is_fxl_package and norm_src not in ctx.reflowable_overrides
+        )
+        text, svg_counts = fix_svg_casing(
+            text,
+            is_svg_doc=False,
+            is_fxl=doc_is_fxl,
+            css_sheets=ctx.css_sheets,
+        )
+        if svg_counts:
+            for k, v in svg_counts.items():
+                counts[k] = counts.get(k, 0) + v
+    if flags.fix_lang_dir:
+        ld_styles = _STYLE_BLOCK_RE.findall(text)
+        text, ld_counts = fix_lang_dir(
+            text,
+            pkg_major=ctx.pkg_major or 2,
+            hazards=lambda: ctx.style_hazards | style_hazards(*ld_styles),
+        )
+        if ld_counts:
+            for k, v in ld_counts.items():
+                counts[k] = counts.get(k, 0) + v
+    if flags.fix_nested_lists:
+        text, n = fix_nested_lists(text, css_sheets=ctx.css_sheets)
+        if n:
+            counts["nested_lists_attached"] = n
+    if flags.fix_legacy_attrs:
+        la_styles = _STYLE_BLOCK_RE.findall(text)
+        text, la_counts = fix_legacy_attrs(
+            text,
+            pkg_major=ctx.pkg_major or 2,
+            hazards=lambda: ctx.style_hazards | style_hazards(*la_styles),
+        )
+        if la_counts:
+            for k, v in la_counts.items():
                 counts[k] = counts.get(k, 0) + v
     if flags.block_in_inline:
         text, n = unwrap_block_in_inline(text)
@@ -7504,12 +7594,19 @@ def _rewrite_svg(
     flags: RepairFlags,
     layout: _ReferenceLayout,
     report: RepairReport,
+    css_sheets: tuple[str, ...] = (),
 ) -> str:
     """Repair SVG markup and rewrite references in output-layout order."""
     if flags.fix_svg_xlink:
         text, n = fix_svg_xlink(text)
         if n:
             report.add({"svg_xlink_bound": n})
+    if flags.fix_svg_casing:
+        text, svg_counts = fix_svg_casing(
+            text, is_svg_doc=True, is_fxl=False, css_sheets=css_sheets
+        )
+        if svg_counts:
+            report.add(svg_counts)
     if flags.svg_dup_ids:
         text, n = fix_svg_dup_ids(text)
         if n:
@@ -7777,6 +7874,10 @@ def repair_epub(
         or flags.prune_empty_nav
         or flags.recover_uid_from_ncx
         or flags.body_role
+        or flags.fix_svg_casing
+        or flags.fix_lang_dir
+        or flags.fix_nested_lists
+        or flags.fix_legacy_attrs
         or flags.fix_media_types
         or flags.url_spaces
     )
@@ -7827,6 +7928,7 @@ def repair_epub(
         book_css_tags: frozenset[str] = frozenset()
         downgrade_css_tags: frozenset[str] = frozenset()
         book_hazards: frozenset[str] = frozenset()
+        book_css_sheets: tuple[str, ...] = ()
         reads_hazards = (
             flags.wrap_body_inline
             or flags.strip_empty_anchors
@@ -7834,13 +7936,23 @@ def repair_epub(
             or flags.legacy_markup
             or flags.strip_epub3_attrs
             or flags.body_role
+            or flags.fix_lang_dir
+            or flags.fix_legacy_attrs
         )
-        if flags.illegal_tags or flags.downgrade_epub3 or reads_hazards:
+        reads_raw_css = flags.fix_svg_casing or flags.fix_nested_lists
+        if (
+            flags.illegal_tags
+            or flags.downgrade_epub3
+            or reads_hazards
+            or reads_raw_css
+        ):
             css_texts = [
                 zin.read_text(i, errors="replace")
                 for i in zin.infolist()
                 if i.filename.lower().endswith((".css", ".xpgt"))
             ]
+            if reads_raw_css:
+                book_css_sheets = tuple(css_texts)
             if flags.illegal_tags:
                 book_css_tags = css_protected_tags(*css_texts)
             if reads_hazards:
@@ -7902,6 +8014,11 @@ def repair_epub(
             if flags.fix_css_images
             else {}
         )
+        pkg_fxl, fxl_overrides, reflow_overrides = (
+            _fxl_layout_flags(profile.text, profile.directory)
+            if flags.fix_svg_casing
+            else (False, frozenset(), frozenset())
+        )
         fix_ctx = _ContentFixCtx(
             pkg_major=profile.major,
             book_css_tags=book_css_tags,
@@ -7930,6 +8047,10 @@ def repair_epub(
             anchor_present=anchor_present,
             source_present=layout.source,
             unique_images=unique_images,
+            css_sheets=book_css_sheets,
+            is_fxl_package=pkg_fxl,
+            fxl_overrides=fxl_overrides,
+            reflowable_overrides=reflow_overrides,
         )
         prepared = None
         ids_by_doc: dict[str, frozenset[str]] = {}
@@ -8184,6 +8305,7 @@ def repair_epub(
                 reference_edits
                 or flags.svg_dup_ids
                 or flags.fix_svg_xlink
+                or flags.fix_svg_casing
                 or flags.prune_missing
             )
             rewrite_css = low.endswith((".css", ".xpgt")) and (
@@ -8285,7 +8407,15 @@ def repair_epub(
                 src_dir = posixpath.dirname(name)
                 out_dir = posixpath.dirname(out_item.filename)
                 if rewrite_svg:
-                    text = _rewrite_svg(text, src_dir, out_dir, flags, layout, report)
+                    text = _rewrite_svg(
+                        text,
+                        src_dir,
+                        out_dir,
+                        flags,
+                        layout,
+                        report,
+                        css_sheets=book_css_sheets,
+                    )
                 else:
                     text = _rewrite_css(
                         text,

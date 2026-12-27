@@ -766,6 +766,17 @@ class OpfHygienePromotionTests(_TempBook):
             "empty_zip_dirs_removed",
             "container_rootfile_paths_fixed",
             "legacy_css_normalized",
+            "svg_names_restored",
+            "viewport_meta_cased",
+            "empty_lang_removed",
+            "lang_attrs_synced",
+            "dir_values_lowercased",
+            "legacy_target_attrs_removed",
+            "invalid_is_attrs_removed",
+            "xsi_attrs_removed",
+            "adept_meta_attrs_fixed",
+            "epub2_wbr_removed",
+            "legacy_body_link_attrs_removed",
             "entries_renamed",
         ):
             with self.subTest(counter=counter):

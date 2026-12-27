@@ -308,7 +308,7 @@ The rules that bite. Each states the rule and the one reason behind it.
 
 - The vendored modules (`transforms.py`, `epub.py`, `pagination.py`,
   `watermark.py`, `reserialize.py`, `_checks.py`, `_archive.py`, `_css_repairs.py`,
-  `_epub2_markup.py`, `_protection.py`) are byte-identical to `src/bindery/`, and a
+  `_epub2_markup.py`, `_markup_repairs.py`, `_protection.py`) are byte-identical to `src/bindery/`, and a
   drift test pins the equality. The zip root is a package, so their relative imports
   resolve unchanged.
 - **Grammar floor: everything Calibre embeds must parse these modules.** Calibre 7.x

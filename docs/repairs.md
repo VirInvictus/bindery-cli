@@ -39,16 +39,17 @@ to a library, and no repair form writes it: the probe never writes, and a DST
 run reports the measurement and stops.
 
 - **`no_worse`**: `--fix-cover`, `--encode-url-spaces`, `--fix-media-types`,
-`--normalize-media-types`, `--fix-ocf-hygiene`, `--fix-legacy-css`, the four
-lossy strips, and the OPF-hygiene flags (`--fix-ncx-ref`,
-`--dedupe-opf-entries`, `--strip-empty-identifiers`, `--fix-spine-mimes`) are
-accepted when the result is not worse (no net-new fatals, and no new errors
-unless fatals were already masking them), because their gains sit on axes
-epubcheck's counts do not measure: cover wiring is not a schema finding, the
-rename half's PKG-010 gain sits on the warning axis, the font half's CSS-007
-gain on the INFO axis, a lossy strip's gain is invisible to epubcheck, and the
-OPF-hygiene repairs (ToC wiring, dedupes, an empty shell gone, a corrected
-media-type) are not schema findings either.
+`--normalize-media-types`, `--fix-ocf-hygiene`, `--fix-legacy-css`,
+`--fix-svg-casing`, `--fix-lang-dir`, `--fix-legacy-attrs`, the four lossy
+strips, and the OPF-hygiene flags (`--fix-ncx-ref`, `--dedupe-opf-entries`,
+`--strip-empty-identifiers`, `--fix-spine-mimes`) are accepted when the result
+is not worse (no net-new fatals, and no new errors unless fatals were already
+masking them), because their gains sit on axes epubcheck's counts do not
+measure: cover wiring is not a schema finding, the rename half's PKG-010 gain
+sits on the warning axis, the font half's CSS-007 gain on the INFO axis, a
+lossy strip's gain is invisible to epubcheck, and the OPF-hygiene repairs (ToC
+wiring, dedupes, an empty shell gone, a corrected media-type) are not schema
+findings either.
 
 - **the delimiter bar**: `--encode-ref-delims` is accepted by a bar keyed on
 its fix having fired (the missing-file mask): net-new fatals reject, a
@@ -377,6 +378,71 @@ prefixed `@namespace` rules, and obsolete CSS Fonts Level 4 descriptors inside
 Gated on EPUB 2 packages. Vendor extensions, cascades, comments, strings,
 meaningful RTL, and unbalanced stylesheets are untouched. Accepted under the
 no-worse bar.
+
+### `--fix-svg-casing`
+
+restore canonical SVG camelCase names and FXL viewport meta casing.
+
+Restore recognized camelCase SVG element and attribute names (such as
+`viewBox`, `preserveAspectRatio`, `linearGradient`, `clipPath`, and filter
+primitives) lowercased by HTML conversion, in both standalone `.svg` documents
+and inline `<svg>` subtrees. Also normalize a single non-lowercase `<meta
+name="VIEWPORT">` tag to `name="viewport"` on EPUB 3 fixed-layout XHTML
+documents when explicit `width` and `height` dimensions are already present.
+
+Namespace-aware: lookalikes outside the SVG namespace, attribute collisions
+with an existing canonical attribute, scripted documents, names targeted by
+case-sensitive CSS selectors, and ambiguous multiple viewport meta records are
+left untouched. Accepted under the no-worse bar.
+
+### `--fix-lang-dir`
+
+repair XHTML/SVG language-attribute and dir-value inconsistencies.
+
+Version-aware repair of provable language and direction attribute errors:
+lowercase case-only invalid `dir` values (`LTR`/`RTL` on EPUB 2;
+`LTR`/`RTL`/`AUTO` on EPUB 3), remove empty disallowed `xml:lang=""`/`lang=""`
+on EPUB 2 when no ancestor establishes a language to reset, promote valid bare
+`lang` to `xml:lang` on EPUB 2, and synchronize paired `lang`/`xml:lang` on
+EPUB 3 when one side is populated with a valid BCP 47 tag and the other is
+empty.
+
+Intentional language resets inside foreign-language ancestors, conflicting
+populated `lang`/`xml:lang` pairs, meaningful RTL, scripted documents, and
+attributes matched by CSS selectors stay untouched. Accepted under the no-worse
+bar.
+
+### `--fix-nested-lists`
+
+attach malformed direct-child ol/ul sub-lists to their preceding li.
+
+When an `<ol>` or `<ul>` appears directly inside another `<ol>` or `<ul>`
+immediately after a sibling `<li>` (with only whitespace or comments between
+them), move that `<li>` closing tag past the consecutive sub-list run so the
+sub-list nests inside the logical item without disturbing attributes, comments,
+IDs, or numbering.
+
+Orphan sub-lists with no preceding `<li>`, self-closing `<li/>`, scripted
+documents, and documents whose stylesheets use structural list selectors or CSS
+list counters are refused.
+
+### `--fix-legacy-attrs`
+
+repair narrowly invalid legacy attributes and safe EPUB 2 &lt;wbr/&gt;.
+
+Version- and element-aware cleanup of narrowly invalid legacy attributes:
+remove `target` on non-link `<a>` elements (no `href`) or EPUB 2 `<a>`
+elements, remove invalid custom-element `is` attributes on EPUB 2 (and
+non-hyphenated `is` on static EPUB 3), strip XML Schema validation hints
+(`xsi:schemaLocation`, `xsi:noNamespaceSchemaLocation`, `xsi:type`, `xsi:nil`)
+from XHTML nodes, normalize obsolete `<meta name="Adept.resource" value=...>`
+to `content=...`, drop EPUB 2 `<wbr/>` only at whitespace, punctuation, or
+element boundaries, and remove `<body link/vlink/alink>` when the document has
+no links.
+
+Refuses scripted documents, conflicting ADEPT `content`/`value` pairs,
+word-break-sensitive `<wbr/>` inside unbroken tokens, code elements, foreign
+XML namespaces, and CSS-selected attributes. Accepted under the no-worse bar.
 
 ### `--convert-legacy-markup`
 
@@ -1279,6 +1345,7 @@ the validator does not report.
 | CSS-007 | `--fix-media-types`, `--normalize-media-types` |
 | CSS-008 | `--fix-css-syntax`, `--fix-legacy-css`, `--fix-cdata-terminator` |
 | HTM-004 | `--fix-doctype` |
+| HTM-046 | `--fix-svg-casing` |
 | NCX-001 | `--fix-ncx-structure` |
 | OPF-001 | `--fix-version-grammar`, `--fix-package-version` |
 | OPF-002 | `--fix-container` |
@@ -1302,7 +1369,7 @@ the validator does not report.
 | PKG-014 | `--fix-ocf-hygiene` |
 | PKG-027 | `--normalize-zip-compression` |
 | RSC-001 | `--prune-dead-spine`, `--encode-ref-delims`, `--prune-missing-resources` |
-| RSC-005 | `--fix-ids`, `--add-img-alt`, `--strip-presentational-attrs`, `--fix-empty-body`, `--fix-missing-title`, `--fix-id-colons`, `--unwrap-block-in-inline`, `--strip-invalid-value`, `--unwrap-illegal-tags`, `--strip-epub3-attrs`, `--wrap-blockquote-inline`, `--relocate-table-filepos`, `--wrap-body-inline`, `--strip-empty-body-anchors`, `--fix-nested-anchors`, `--dedupe-landmarks`, `--prune-empty-nav`, `--fix-body-role`, `--convert-legacy-markup`, `--downgrade-epub3-tags`, `--wrap-bare-xhtml`, `--fix-page-map`, `--fix-svg-dup-ids`, `--fix-duplicate-ids`, `--fix-opf-scheme`, `--fix-container-version`, `--dedupe-guides`, `--fix-ncx-ref`, `--strip-empty-identifiers`, `--recover-uid-from-ncx`, `--fix-ncx-structure`, `--fix-opf-metadata`, `--fix-version-grammar` |
+| RSC-005 | `--fix-ids`, `--add-img-alt`, `--strip-presentational-attrs`, `--fix-empty-body`, `--fix-missing-title`, `--fix-id-colons`, `--unwrap-block-in-inline`, `--strip-invalid-value`, `--unwrap-illegal-tags`, `--strip-epub3-attrs`, `--wrap-blockquote-inline`, `--relocate-table-filepos`, `--wrap-body-inline`, `--strip-empty-body-anchors`, `--fix-nested-anchors`, `--dedupe-landmarks`, `--prune-empty-nav`, `--fix-body-role`, `--fix-svg-casing`, `--fix-lang-dir`, `--fix-nested-lists`, `--fix-legacy-attrs`, `--convert-legacy-markup`, `--downgrade-epub3-tags`, `--wrap-bare-xhtml`, `--fix-page-map`, `--fix-svg-dup-ids`, `--fix-duplicate-ids`, `--fix-opf-scheme`, `--fix-container-version`, `--dedupe-guides`, `--fix-ncx-ref`, `--strip-empty-identifiers`, `--recover-uid-from-ncx`, `--fix-ncx-structure`, `--fix-opf-metadata`, `--fix-version-grammar` |
 | RSC-007 | `--repoint-missing-paths`, `--prune-missing-css-imports`, `--strip-dead-font-faces`, `--prune-missing-resources`, `--prune-dangling-ncx-targets`, `--fix-css-images`, `--prune-invalid-guide-refs` |
 | RSC-008 | `--declare-missing-items` |
 | RSC-011 | `--recover-auxiliary-spine` |
