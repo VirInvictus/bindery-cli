@@ -765,6 +765,7 @@ class OpfHygienePromotionTests(_TempBook):
             "reserved_manifest_items_pruned",
             "empty_zip_dirs_removed",
             "container_rootfile_paths_fixed",
+            "legacy_css_normalized",
             "entries_renamed",
         ):
             with self.subTest(counter=counter):

@@ -35,6 +35,12 @@ from xml.sax.saxutils import unescape as _xml_unescape
 
 from ._archive import TEXT_CACHE_BYTES, EpubArchive, read_archive_text
 from ._archive import norm_path as _norm_path
+from ._css_repairs import (
+    collect_unique_archive_images,
+    fix_css_syntax,
+    fix_legacy_epub2_css,
+    fix_missing_css_images,
+)
 from ._epub2_markup import (
     convert_legacy_markup,
     dedupe_landmarks,
@@ -469,6 +475,9 @@ class RepairFlags:
     encode_ref_delims: bool = False
     strip_dead_font_faces: bool = False
     prune_missing_css_imports: bool = False
+    fix_css_syntax: bool = False
+    fix_legacy_css: bool = False
+    fix_css_images: bool = False
     rename_case_collisions: bool = False
     prune_dead_spine: bool = False
     recover_auxiliary_spine: bool = False
@@ -5928,6 +5937,93 @@ class _ContentFixCtx:
     space_resolved: dict[str, str]
     present: frozenset[str]
     anchor_present: frozenset[str]
+    source_present: frozenset[str] = frozenset()
+    unique_images: dict[str, str] = field(default_factory=dict)
+
+
+_STYLE_ELEM_RE = re.compile(
+    r"(<(?:[\w.-]+:)?style(?=[\s>])(?:\"[^\"]*\"|'[^']*'|[^>\"'])*+(?<!/)>)(.*?)(</(?:[\w.-]+:)?style\s*>)",
+    re.IGNORECASE | re.DOTALL,
+)
+_STYLE_CDATA_WRAP_RE = re.compile(
+    r"^(\s*(?:/\*\s*<!\[CDATA\[\s*\*/|<!\[CDATA\[))(.*?)((?:/\*\s*\]\]>\s*\*/|\]\]>)\s*)$",
+    re.DOTALL,
+)
+
+
+def _rewrite_inline_style_blocks(
+    doc_text: str, transform: Callable[[str], tuple[str, dict[str, int]]]
+) -> tuple[str, dict[str, int]]:
+    """Apply `transform` to each ``<style>`` block body outside XML comments,
+    preserving any ``/*<![CDATA[*/ ... /*]]>*/`` wrapper."""
+    if "<style" not in doc_text.lower():
+        return doc_text, {}
+    total: dict[str, int] = {}
+
+    def repl(m: re.Match[str]) -> str:
+        open_tag, body, close_tag = m.group(1), m.group(2), m.group(3)
+        cdata = _STYLE_CDATA_WRAP_RE.match(body)
+        if cdata is not None:
+            lead, inner, tail = cdata.group(1), cdata.group(2), cdata.group(3)
+        else:
+            lead, inner, tail = "", body, ""
+        new_inner, sub = transform(inner)
+        if sub:
+            for k, v in sub.items():
+                total[k] = total.get(k, 0) + v
+            return open_tag + lead + new_inner + tail + close_tag
+        return m.group(0)
+
+    # Mask XML comments only (NOT CDATA, which lives inside <style> blocks).
+    comment_re = re.compile(r"<!--.*?-->", re.DOTALL)
+    parts: list[str] = []
+    cursor = 0
+    for cm in comment_re.finditer(doc_text):
+        parts.append(_STYLE_ELEM_RE.sub(repl, doc_text[cursor : cm.start()]))
+        parts.append(cm.group(0))
+        cursor = cm.end()
+    parts.append(_STYLE_ELEM_RE.sub(repl, doc_text[cursor:]))
+    return ("".join(parts), total) if total else (doc_text, {})
+
+
+def _rewrite_inline_style_attrs(
+    doc_text: str, transform: Callable[[str], tuple[str, dict[str, int]]]
+) -> tuple[str, dict[str, int]]:
+    """Apply `transform` to ``style="..."`` attributes on real start tags."""
+    if "style" not in doc_text.lower():
+        return doc_text, {}
+    total: dict[str, int] = {}
+
+    def rewrite_segment(seg: str) -> tuple[str, int]:
+        changed = 0
+
+        def tag_repl(m: re.Match[str]) -> str:
+            nonlocal changed
+            tag = m.group(0)
+            if "style" not in tag.lower():
+                return tag
+            edits: list[tuple[int, int, str]] = []
+            for name, quote, value, _, _, val_start, val_end in walk_attrs(tag, 1):
+                if not quote or name.lower() != "style":
+                    continue
+                decoded = _decode_numeric_refs(_xml_unescape(value, _XML_ATTR_ENTITIES))
+                new_val, sub = transform(decoded)
+                if sub and new_val != decoded:
+                    for k, v in sub.items():
+                        total[k] = total.get(k, 0) + v
+                    edits.append((val_start, val_end, _attr_escape(new_val, quote)))
+            if not edits:
+                return tag
+            changed += 1
+            out = tag
+            for s, e, rep in reversed(edits):
+                out = out[:s] + rep + out[e:]
+            return out
+
+        return _START_TAG_RE.sub(tag_repl, seg), changed
+
+    out, _ = outside_protected_map(doc_text, rewrite_segment)
+    return (out, total) if total else (doc_text, {})
 
 
 def _content_fix_pipeline(
@@ -6138,6 +6234,71 @@ def _content_fix_pipeline(
         )
         if n:
             counts["body_roles_moved"] = n
+    if flags.fix_css_syntax:
+        text, css_syn = _rewrite_inline_style_blocks(
+            text, lambda body: fix_css_syntax(body, allow_charset=False)
+        )
+        if css_syn:
+            counts.update(css_syn)
+    if flags.fix_legacy_css and epub2:
+        text, css_leg = _rewrite_inline_style_blocks(
+            text,
+            lambda body: (
+                (res := fix_legacy_epub2_css(body))[0],
+                {"legacy_css_normalized": res[1]} if res[1] else {},
+            ),
+        )
+        if css_leg:
+            counts.update(css_leg)
+        text, css_leg_attr = _rewrite_inline_style_attrs(
+            text,
+            lambda val: (
+                (res := fix_legacy_epub2_css(val, is_inline_attr=True))[0],
+                {"legacy_css_normalized": res[1]} if res[1] else {},
+            ),
+        )
+        if css_leg_attr:
+            for k, v in css_leg_attr.items():
+                counts[k] = counts.get(k, 0) + v
+    if flags.fix_css_images:
+        text, css_ff = _rewrite_inline_style_blocks(
+            text,
+            lambda body: (
+                (res := strip_dead_font_faces(body, src_doc_dir, ctx.source_present))[
+                    0
+                ],
+                {"inline_dead_font_faces_stripped": res[1]} if res[1] else {},
+            ),
+        )
+        if css_ff:
+            counts.update(css_ff)
+        text, css_img_blk = _rewrite_inline_style_blocks(
+            text,
+            lambda body: fix_missing_css_images(
+                body,
+                src_doc_dir,
+                ctx.source_present,
+                ctx.unique_images,
+                _resolve_href,
+            ),
+        )
+        if css_img_blk:
+            for k, v in css_img_blk.items():
+                counts[k] = counts.get(k, 0) + v
+        text, css_img_attr = _rewrite_inline_style_attrs(
+            text,
+            lambda val: fix_missing_css_images(
+                val,
+                src_doc_dir,
+                ctx.source_present,
+                ctx.unique_images,
+                _resolve_href,
+                is_inline_attr=True,
+            ),
+        )
+        if css_img_attr:
+            for k, v in css_img_attr.items():
+                counts[k] = counts.get(k, 0) + v
     if flags.block_in_inline:
         text, n = unwrap_block_in_inline(text)
         if n:
@@ -6260,7 +6421,12 @@ def _read_repair_profile(zin: EpubArchive, flags: RepairFlags) -> _RepairProfile
     # version licenses nothing.
     pkg_major = package_version(probe_opf)
     if pkg_major is None or pkg_major >= 3:
-        flags = replace(flags, strip_epub3_attrs=False, downgrade_epub3=False)
+        flags = replace(
+            flags,
+            strip_epub3_attrs=False,
+            downgrade_epub3=False,
+            fix_legacy_css=False,
+        )
     if pkg_major is None or pkg_major < 3:
         # opf:scheme is EPUB 2 vocabulary: on a 2.x package it is legal,
         # and an unknown version licenses nothing (issue #45).
@@ -6637,6 +6803,7 @@ def _plan_reference_layout(
         or flags.encode_ref_delims
         or flags.strip_dead_font_faces
         or flags.prune_missing_css_imports
+        or flags.fix_css_images
         or flags.prune_dead_spine
     ):
         if space_renames:
@@ -7383,8 +7550,18 @@ def _rewrite_css(
     flags: RepairFlags,
     layout: _ReferenceLayout,
     report: RepairReport,
+    pkg_major: int | None = None,
+    unique_images: dict[str, str] | None = None,
 ) -> str:
-    """Prune against the source layout, then rewrite and encode output paths."""
+    """Repair CSS syntax/legacy/resources against source layout, then rewrite paths."""
+    if flags.fix_css_syntax and is_css:
+        text, scounts = fix_css_syntax(text, allow_charset=True)
+        if scounts:
+            report.add(scounts)
+    if flags.fix_legacy_css and is_css and pkg_major == 2:
+        text, n = fix_legacy_epub2_css(text)
+        if n:
+            report.add({"legacy_css_normalized": n})
     if flags.prune_missing_css_imports and is_css:
         text, n = prune_missing_css_imports(text, src_dir, layout.source)
         if n:
@@ -7402,6 +7579,16 @@ def _rewrite_css(
         )
         if n:
             report.add({"dead_font_faces_stripped": n})
+    if flags.fix_css_images and is_css:
+        text, icounts = fix_missing_css_images(
+            text,
+            src_dir,
+            layout.source,
+            unique_images or {},
+            _resolve_href,
+        )
+        if icounts:
+            report.add(icounts)
     if layout.renames:
         text, n = rewrite_space_renames_css(
             text,
@@ -7710,6 +7897,11 @@ def repair_epub(
             if flags.repoint_missing_paths
             else None
         )
+        unique_images = (
+            collect_unique_archive_images(zin.namelist())
+            if flags.fix_css_images
+            else {}
+        )
         fix_ctx = _ContentFixCtx(
             pkg_major=profile.major,
             book_css_tags=book_css_tags,
@@ -7736,6 +7928,8 @@ def repair_epub(
             space_resolved=layout.resolved,
             present=layout.output,
             anchor_present=anchor_present,
+            source_present=layout.source,
+            unique_images=unique_images,
         )
         prepared = None
         ids_by_doc: dict[str, frozenset[str]] = {}
@@ -7996,7 +8190,13 @@ def repair_epub(
                 reference_edits
                 or (
                     low.endswith(".css")
-                    and (flags.strip_dead_font_faces or flags.prune_missing_css_imports)
+                    and (
+                        flags.strip_dead_font_faces
+                        or flags.prune_missing_css_imports
+                        or flags.fix_css_syntax
+                        or flags.fix_legacy_css
+                        or flags.fix_css_images
+                    )
                 )
             )
             if (
@@ -8095,6 +8295,8 @@ def repair_epub(
                         flags,
                         layout,
                         report,
+                        pkg_major=profile.major,
+                        unique_images=unique_images,
                     )
                 if text != original:
                     report.files_changed += 1

@@ -35,6 +35,7 @@ REPO = Path(__file__).resolve().parent.parent
 PLUGIN_ENTRY = REPO / "plugin" / "__init__.py"
 VENDOR_MODULES = (
     "transforms.py",
+    "_css_repairs.py",
     "_epub2_markup.py",
     "epub.py",
     "pagination.py",
