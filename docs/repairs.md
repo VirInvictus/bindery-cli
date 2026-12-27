@@ -40,16 +40,17 @@ run reports the measurement and stops.
 
 - **`no_worse`**: `--fix-cover`, `--encode-url-spaces`, `--fix-media-types`,
 `--normalize-media-types`, `--fix-ocf-hygiene`, `--fix-legacy-css`,
-`--fix-svg-casing`, `--fix-lang-dir`, `--fix-legacy-attrs`, the four lossy
-strips, and the OPF-hygiene flags (`--fix-ncx-ref`, `--dedupe-opf-entries`,
-`--strip-empty-identifiers`, `--fix-spine-mimes`) are accepted when the result
-is not worse (no net-new fatals, and no new errors unless fatals were already
-masking them), because their gains sit on axes epubcheck's counts do not
-measure: cover wiring is not a schema finding, the rename half's PKG-010 gain
-sits on the warning axis, the font half's CSS-007 gain on the INFO axis, a
-lossy strip's gain is invisible to epubcheck, and the OPF-hygiene repairs (ToC
-wiring, dedupes, an empty shell gone, a corrected media-type) are not schema
-findings either.
+`--fix-svg-casing`, `--fix-lang-dir`, `--fix-legacy-attrs`,
+`--normalize-epub2-nfc`, `--fix-uri-refs`, `--fix-charset-encoding`, the four
+lossy strips, and the OPF-hygiene flags (`--fix-ncx-ref`,
+`--dedupe-opf-entries`, `--strip-empty-identifiers`, `--fix-spine-mimes`) are
+accepted when the result is not worse (no net-new fatals, and no new errors
+unless fatals were already masking them), because their gains sit on axes
+epubcheck's counts do not measure: cover wiring is not a schema finding, the
+rename half's PKG-010 gain sits on the warning axis, the font half's CSS-007
+gain on the INFO axis, a lossy strip's gain is invisible to epubcheck, and the
+OPF-hygiene repairs (ToC wiring, dedupes, an empty shell gone, a corrected
+media-type) are not schema findings either.
 
 - **the delimiter bar**: `--encode-ref-delims` is accepted by a bar keyed on
 its fix having fired (the missing-file mask): net-new fatals reject, a
@@ -444,6 +445,34 @@ Refuses scripted documents, conflicting ADEPT `content`/`value` pairs,
 word-break-sensitive `<wbr/>` inside unbroken tokens, code elements, foreign
 XML namespaces, and CSS-selected attributes. Accepted under the no-worse bar.
 
+### `--fix-unterminated-entities`
+
+recover unambiguous named entity references missing a trailing semicolon.
+
+Before bare-ampersand escaping runs, recover recognized legacy HTML named
+entity references missing their trailing `;` (such as `&nbsp `, `&mdash `,
+`&copy `) at safe boundaries in text and non-URL attributes, converting them to
+XML-valid numeric character references or XML predefined entities.
+
+Refuses documents with DTD internal subsets, protected spans, prefixes of
+longer words (`&nbspworld`), attribute references followed by `=`, URL query
+parameters, and unknown or ambiguous entity names.
+
+### `--normalize-epub2-nfc`
+
+normalize non-NFC visible prose and safe OPF metadata on EPUB 2.
+
+On EPUB 2 packages (inert on EPUB 3), apply Unicode NFC canonical normalization
+strictly to verified prose text nodes in XHTML, safe SVG
+`<text>`/`<tspan>`/`<title>`/`<desc>` elements, and human-readable OPF Dublin
+Core metadata (`dc:title`, `dc:creator`, `dc:subject`, `dc:description`,
+`dc:publisher`, `dc:contributor`).
+
+Never normalizes whole documents blindly: tags, attributes, IDs, hrefs,
+fragments, CSS selectors, `<code>`/`<pre>`/`<script>`/`<style>`, entity syntax,
+comments, CDATA, and leading combining marks stay untouched. Accepted under the
+no-worse bar.
+
 ### `--convert-legacy-markup`
 
 replace HTML 4 markup an EPUB 2 book cannot carry with the same look in CSS.
@@ -755,6 +784,34 @@ navMap is itself an error.
 
 When it fires, the always-on playOrder pass re-runs on the final navMap, so the
 table of contents stays valid in one run.
+
+### `--fix-missing-scripts`
+
+recover or remove provably unavailable local &lt;script src&gt; elements.
+
+For a local `<script src>` pointing to an absent archive member, first repoint
+it if a unique `.js`/`.mjs` member shares the basename elsewhere in the
+archive. Otherwise remove the element only when it is strictly empty,
+executable JS/module, carries no `id`/`xml:id`/`role`/`integrity`/`nonce`, no
+fallback content, no comments, and no remote or ambiguous URL. On EPUB 3,
+re-evaluates `properties="scripted"` via `prune_stale_scripted` so live
+scripts, forms, or event handlers keep the declaration while now-inert
+documents drop it.
+
+### `--fix-uri-refs`
+
+encode disallowed RFC 3986 path chars and recover corroborated external links.
+
+Percent-encode disallowed literal RFC 3986 path characters (`{`, `}`, `|`, `^`,
+`` ` ``, `\`, `<`, `>`, `"`) in local OPF, NCX, XHTML, SVG, and CSS references
+when the archive member uniquely exists and decoding preserves the exact path,
+keeping existing escapes, queries, and fragments intact.
+
+Also recovers clearly malformed external `<a href>` destinations when the
+anchor's visible label independently corroborates the exact address (an email
+rendered as `http(s)://user@example.com` -> `mailto:...`, or trailing sentence
+punctuation omitted by the visible URL label). Never fetches remote URLs or
+alters contradictory or valid links. Accepted under the no-worse bar.
 
 ### `--encode-url-spaces`
 
@@ -1125,6 +1182,21 @@ Normalize equivalent UTC suffixes (`+00:00`, `-00:00`, `+0000`, `-0000`, `z`)
 to `Z` on EPUB 3 `dcterms:modified` without altering non-zero offsets, and
 normalize `_` to `-` in `dc:language` when the result is valid BCP 47 syntax.
 
+### `--fix-charset-encoding`
+
+transcode byte-verified non-UTF-8 CSS and reconcile stale XHTML charset meta.
+
+Transcode standalone `.css` files with verified UTF-16 BOMs or declared legacy
+single-byte `@charset` encodings (`iso-8859-1`, `windows-1252`, `latin1`,
+`us-ascii`) to UTF-8 with round-trip verification (updating stale labels on
+ASCII or UTF-8 BOM stylesheets while refusing ambiguous non-ASCII UTF-8 bytes
+under legacy labels and never emitting U+FFFD).
+
+Also reconciles stale legacy `<meta charset>` and `<meta
+http-equiv="Content-Type">` labels in verified UTF-8 XHTML documents to
+`utf-8`, refusing contradictory charset declarations and leaving non-UTF-8 XML
+declarations untouched. Accepted under the no-worse bar.
+
 ### `--normalize-media-types`
 
 normalize OPF manifest media types from verified resource bytes.
@@ -1342,6 +1414,7 @@ the validator does not report.
 | Code | Repairs |
 |---|---|
 | CSS-001 | `--fix-legacy-css` |
+| CSS-004 | `--fix-charset-encoding` |
 | CSS-007 | `--fix-media-types`, `--normalize-media-types` |
 | CSS-008 | `--fix-css-syntax`, `--fix-legacy-css`, `--fix-cdata-terminator` |
 | HTM-004 | `--fix-doctype` |
@@ -1350,7 +1423,7 @@ the validator does not report.
 | OPF-001 | `--fix-version-grammar`, `--fix-package-version` |
 | OPF-002 | `--fix-container` |
 | OPF-014 | `--fix-item-properties` |
-| OPF-015 | `--prune-stale-scripted` |
+| OPF-015 | `--fix-missing-scripts`, `--prune-stale-scripted` |
 | OPF-029 | `--fix-media-types`, `--normalize-media-types` |
 | OPF-030 | `--fix-unique-identifier`, `--rewire-package-uid`, `--recover-uid-from-ncx` |
 | OPF-031 | `--prune-invalid-guide-refs` |
@@ -1369,14 +1442,14 @@ the validator does not report.
 | PKG-014 | `--fix-ocf-hygiene` |
 | PKG-027 | `--normalize-zip-compression` |
 | RSC-001 | `--prune-dead-spine`, `--encode-ref-delims`, `--prune-missing-resources` |
-| RSC-005 | `--fix-ids`, `--add-img-alt`, `--strip-presentational-attrs`, `--fix-empty-body`, `--fix-missing-title`, `--fix-id-colons`, `--unwrap-block-in-inline`, `--strip-invalid-value`, `--unwrap-illegal-tags`, `--strip-epub3-attrs`, `--wrap-blockquote-inline`, `--relocate-table-filepos`, `--wrap-body-inline`, `--strip-empty-body-anchors`, `--fix-nested-anchors`, `--dedupe-landmarks`, `--prune-empty-nav`, `--fix-body-role`, `--fix-svg-casing`, `--fix-lang-dir`, `--fix-nested-lists`, `--fix-legacy-attrs`, `--convert-legacy-markup`, `--downgrade-epub3-tags`, `--wrap-bare-xhtml`, `--fix-page-map`, `--fix-svg-dup-ids`, `--fix-duplicate-ids`, `--fix-opf-scheme`, `--fix-container-version`, `--dedupe-guides`, `--fix-ncx-ref`, `--strip-empty-identifiers`, `--recover-uid-from-ncx`, `--fix-ncx-structure`, `--fix-opf-metadata`, `--fix-version-grammar` |
-| RSC-007 | `--repoint-missing-paths`, `--prune-missing-css-imports`, `--strip-dead-font-faces`, `--prune-missing-resources`, `--prune-dangling-ncx-targets`, `--fix-css-images`, `--prune-invalid-guide-refs` |
+| RSC-005 | `--fix-ids`, `--add-img-alt`, `--strip-presentational-attrs`, `--fix-empty-body`, `--fix-missing-title`, `--fix-id-colons`, `--unwrap-block-in-inline`, `--strip-invalid-value`, `--unwrap-illegal-tags`, `--strip-epub3-attrs`, `--wrap-blockquote-inline`, `--relocate-table-filepos`, `--wrap-body-inline`, `--strip-empty-body-anchors`, `--fix-nested-anchors`, `--dedupe-landmarks`, `--prune-empty-nav`, `--fix-body-role`, `--fix-svg-casing`, `--fix-lang-dir`, `--fix-nested-lists`, `--fix-legacy-attrs`, `--convert-legacy-markup`, `--downgrade-epub3-tags`, `--wrap-bare-xhtml`, `--fix-page-map`, `--fix-svg-dup-ids`, `--fix-duplicate-ids`, `--fix-opf-scheme`, `--fix-container-version`, `--dedupe-guides`, `--fix-ncx-ref`, `--strip-empty-identifiers`, `--recover-uid-from-ncx`, `--fix-ncx-structure`, `--fix-opf-metadata`, `--fix-charset-encoding`, `--fix-version-grammar` |
+| RSC-007 | `--repoint-missing-paths`, `--prune-missing-css-imports`, `--strip-dead-font-faces`, `--prune-missing-resources`, `--prune-dangling-ncx-targets`, `--fix-missing-scripts`, `--fix-css-images`, `--prune-invalid-guide-refs` |
 | RSC-008 | `--declare-missing-items` |
 | RSC-011 | `--recover-auxiliary-spine` |
 | RSC-012 | `--repoint-moved-fragments`, `--strip-broken-anchors` |
-| RSC-016 | `--reserialize`, `--strip-bad-attrs`, `--escape-unknown-entities`, `--fix-double-colon-tags`, `--fix-misnested-inline`, `--fix-stray-close`, `--fix-unterminated-attr`, `--fix-unclosed-inline`, `--wrap-bare-xhtml`, `--fix-comment-double-hyphen`, `--fix-unbound-prefix`, `--fix-svg-xlink` |
+| RSC-016 | `--reserialize`, `--strip-bad-attrs`, `--escape-unknown-entities`, `--fix-double-colon-tags`, `--fix-unterminated-entities`, `--fix-misnested-inline`, `--fix-stray-close`, `--fix-unterminated-attr`, `--fix-unclosed-inline`, `--wrap-bare-xhtml`, `--fix-comment-double-hyphen`, `--fix-unbound-prefix`, `--fix-svg-xlink` |
 | RSC-017 | `--dedupe-guides` |
-| RSC-020 | `--encode-ref-brackets`, `--strip-broken-anchors`, `--encode-url-spaces` |
+| RSC-020 | `--encode-ref-brackets`, `--strip-broken-anchors`, `--fix-uri-refs`, `--encode-url-spaces` |
 | RSC-026 | `--fix-ocf-hygiene` |
 | RSC-028 | `--transcode-xml-utf8` |
 | RSC-032 | `--fix-media-types` |

@@ -1,5 +1,48 @@
 # bindery-cli Patch Notes
 
+## v1.37.0 (2026-12-26): Expand encoding, entity, NFC, URI, and missing-script repairs
+
+Five opt-in repairs covering unavailable local scripts, CSS and XHTML charset
+encoding, missing-semicolon named entities, EPUB 2 Unicode NFC normalization,
+and extended RFC 3986 URI encoding plus corroborated external link recovery.
+
+- `--fix-missing-scripts` repoints a local `<script src>` pointing to an
+  absent archive member when a unique `.js`/`.mjs` member shares the basename
+  elsewhere in the archive, or removes the element only when it is strictly
+  empty, executable JS/module, carries no `id`/`xml:id`/`role`/`integrity`/
+  `nonce`, no fallback content, no comments, and no remote or ambiguous URL.
+  On EPUB 3, re-evaluates `properties="scripted"` via `prune_stale_scripted`
+  so live scripts, forms, or event handlers keep the declaration while
+  now-inert documents drop it (issue #304).
+- `--fix-charset-encoding` transcodes standalone `.css` files with verified
+  UTF-16 BOMs or declared legacy single-byte `@charset` encodings
+  (`iso-8859-1`, `windows-1252`, `latin1`, `us-ascii`) to UTF-8 with
+  round-trip verification (refusing ambiguous non-ASCII UTF-8 bytes under
+  legacy labels and never emitting U+FFFD), and reconciles stale legacy
+  `<meta charset>` and `<meta http-equiv="Content-Type">` labels in verified
+  UTF-8 XHTML documents to `utf-8` (issue #305).
+- `--fix-unterminated-entities` runs before bare-ampersand escaping to recover
+  unambiguous legacy HTML named entity references missing a trailing `;` at
+  safe boundaries in text and non-URL attributes, converting them to XML-valid
+  numeric character references or XML predefined entities while refusing DTD
+  internal subsets, protected spans, word prefixes, `=`-followed attribute
+  references, and URL query strings (issue #306).
+- `--normalize-epub2-nfc` applies Unicode NFC canonical normalization on
+  EPUB 2 packages (inert on EPUB 3) strictly to verified XHTML prose text
+  nodes, safe SVG `<text>`/`<tspan>`/`<title>`/`<desc>` elements, and
+  human-readable OPF Dublin Core metadata, preserving identifiers, hrefs,
+  code/pre, scripts, styles, comments, CDATA, entity syntax, and leading
+  combining marks (issue #307).
+- `--fix-uri-refs` percent-encodes disallowed literal RFC 3986 path characters
+  (`{`, `}`, `|`, `^`, `` ` ``, `\`, `<`, `>`, `"`) in local OPF, NCX, XHTML,
+  SVG, and CSS references when the archive member uniquely exists and decoding
+  preserves the exact path, and recovers clearly malformed external `<a href>`
+  destinations when the anchor's visible label independently corroborates the
+  exact address (email-as-HTTP to `mailto:`, or swept-up trailing sentence
+  punctuation omitted by the visible URL label) (issue #308).
+
+Suite: 1675 tests.
+
 ## v1.36.1 (2026-12-26): Deduplicate resolved EPUB paths in fast-sweep
 
 `fastsweep.run` now deduplicates expanded and resolved EPUB paths while

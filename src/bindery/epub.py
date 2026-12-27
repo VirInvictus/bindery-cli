@@ -56,6 +56,17 @@ from ._markup_repairs import (
     fix_svg_casing,
 )
 from ._protection import require_repairable
+from ._text_uri_repairs import (
+    collect_unique_archive_scripts,
+    encode_extended_uri_ref,
+    fix_missing_scripts,
+    fix_unterminated_entities,
+    normalize_epub2_opf_nfc,
+    normalize_epub2_text_nfc,
+    reconcile_xhtml_charset_meta,
+    recover_external_links,
+    transcode_css_to_utf8,
+)
 from .pagination import (
     collect_internal_numbering,
     collect_runheads,
@@ -488,6 +499,11 @@ class RepairFlags:
     fix_lang_dir: bool = False
     fix_nested_lists: bool = False
     fix_legacy_attrs: bool = False
+    fix_missing_scripts: bool = False
+    fix_charset_encoding: bool = False
+    fix_unterminated_entities: bool = False
+    normalize_epub2_nfc: bool = False
+    fix_uri_refs: bool = False
     rename_case_collisions: bool = False
     prune_dead_spine: bool = False
     recover_auxiliary_spine: bool = False
@@ -1208,7 +1224,10 @@ def _provably_inert_document(text: str, root_name: str) -> bool:
 
 
 def prune_stale_scripted(
-    text: str, directory: str, zin: EpubArchive
+    text: str,
+    directory: str,
+    zin: EpubArchive,
+    overrides: dict[str, str] | None = None,
 ) -> tuple[str, int]:
     """Remove only a stale scripted token backed by a readable, inert document."""
     root = _structural_package(text)
@@ -1230,13 +1249,16 @@ def prune_stale_scripted(
         # The parser has already decoded the XML attribute. Convert it back
         # before passing it through the shared lexical href resolver.
         target = _resolve_href(directory, item.get("href", "").replace("&", "&amp;"))
-        member = zin.raw_names.get(target or "")
-        if member is None or paths[target] != 1:
-            continue
-        try:
-            resource = zin.read_text(member)
-        except _ARCHIVE_TEXT_ERRORS:
-            continue
+        if overrides is not None and target in overrides:
+            resource = overrides[target]
+        else:
+            member = zin.raw_names.get(target or "")
+            if member is None or paths[target] != 1:
+                continue
+            try:
+                resource = zin.read_text(member)
+            except _ARCHIVE_TEXT_ERRORS:
+                continue
         if _provably_inert_document(resource, root_name):
             stale.add(key)
 
@@ -5949,6 +5971,7 @@ class _ContentFixCtx:
     anchor_present: frozenset[str]
     source_present: frozenset[str] = frozenset()
     unique_images: dict[str, str] = field(default_factory=dict)
+    unique_scripts: dict[str, str] = field(default_factory=dict)
     css_sheets: tuple[str, ...] = ()
     is_fxl_package: bool = False
     fxl_overrides: frozenset[str] = frozenset()
@@ -6120,7 +6143,14 @@ def _content_fix_pipeline(
             _XHTML11_DOCTYPE if (ctx.pkg_major or 2) < 3 else "<!DOCTYPE html>",
             ctx.doc_titles.get(_norm_path(src_doc_name)) or ctx.book_title or "Unknown",
         )
+    unterm_n = 0
+    if flags.fix_unterminated_entities:
+        # Must precede HTML_TRANSFORMS so bare-ampersand escaping does not turn
+        # recoverable missing-semicolon entities into literal text (#306).
+        text, unterm_n = fix_unterminated_entities(text)
     text, counts = apply_transforms(text, HTML_TRANSFORMS)
+    if unterm_n:
+        counts["unterminated_entities_recovered"] = unterm_n
     if wrapped:
         counts["bare_xhtml_wrapped"] = 1
     if flags.cdata_terminator:
@@ -6389,6 +6419,25 @@ def _content_fix_pipeline(
         if la_counts:
             for k, v in la_counts.items():
                 counts[k] = counts.get(k, 0) + v
+    if flags.fix_charset_encoding:
+        text, n = reconcile_xhtml_charset_meta(text)
+        if n:
+            counts["xhtml_charset_reconciled"] = n
+    if flags.fix_missing_scripts:
+        text, sc_counts = fix_missing_scripts(
+            text,
+            src_doc_dir,
+            ctx.source_present,
+            ctx.unique_scripts,
+            _resolve_href,
+        )
+        if sc_counts:
+            for k, v in sc_counts.items():
+                counts[k] = counts.get(k, 0) + v
+    if flags.normalize_epub2_nfc and epub2:
+        text, n = normalize_epub2_text_nfc(text, is_svg=False)
+        if n:
+            counts["epub2_text_nfc_normalized"] = n
     if flags.block_in_inline:
         text, n = unwrap_block_in_inline(text)
         if n:
@@ -6440,6 +6489,13 @@ def _content_fix_pipeline(
         text, n = encode_delim_refs(text, out_doc_dir, ctx.present)
         if n:
             counts["refs_delim_encoded"] = n
+    if flags.fix_uri_refs:
+        text, n = encode_extended_uri_refs(text, out_doc_dir, ctx.present)
+        if n:
+            counts["uri_path_chars_encoded"] = n
+        text, n_ext = recover_external_links(text)
+        if n_ext:
+            counts["external_links_recovered"] = n_ext
     if ctx.path_recovery is not None:
         out_name = ctx.space_renames.get(src_doc_name, src_doc_name)
         text, n = _repoint_missing_paths(text, out_name, ctx.path_recovery)
@@ -6516,6 +6572,7 @@ def _read_repair_profile(zin: EpubArchive, flags: RepairFlags) -> _RepairProfile
             strip_epub3_attrs=False,
             downgrade_epub3=False,
             fix_legacy_css=False,
+            normalize_epub2_nfc=False,
         )
     if pkg_major is None or pkg_major < 3:
         # opf:scheme is EPUB 2 vocabulary: on a 2.x package it is legal,
@@ -6894,6 +6951,8 @@ def _plan_reference_layout(
         or flags.strip_dead_font_faces
         or flags.prune_missing_css_imports
         or flags.fix_css_images
+        or flags.fix_missing_scripts
+        or flags.fix_uri_refs
         or flags.prune_dead_spine
     ):
         if space_renames:
@@ -7185,6 +7244,12 @@ def _rewrite_ncx(
         text, n = encode_delim_refs(text, posixpath.dirname(out_name), layout.output)
         if n:
             counts["refs_delim_encoded"] = n
+    if census.flags.fix_uri_refs:
+        text, n = encode_extended_uri_refs(
+            text, posixpath.dirname(out_name), layout.output
+        )
+        if n:
+            counts["uri_path_chars_encoded"] = n
     if census.flags.url_spaces:
         text, n = encode_url_spaces(text)
         if n:
@@ -7262,6 +7327,7 @@ def _rewrite_opf(
     ids_by_doc: dict[str, frozenset[str]],
     report: RepairReport,
     protected_fonts: frozenset[str] = frozenset(),
+    script_overrides: dict[str, str] | None = None,
 ) -> str | None:
     """Repair package structure, reconcile source edges, then encode output edges."""
     opf_changed = False
@@ -7458,8 +7524,10 @@ def _rewrite_opf(
         if n:
             report.add({"missing_guide_refs_pruned": n})
             opf_changed = True
-    if census.flags.prune_stale_scripted and profile.major == 3:
-        text, n = prune_stale_scripted(text, profile.directory, zin)
+    if (census.flags.prune_stale_scripted or script_overrides) and profile.major == 3:
+        text, n = prune_stale_scripted(
+            text, profile.directory, zin, overrides=script_overrides
+        )
         if n:
             report.add({"stale_scripted_pruned": n})
             opf_changed = True
@@ -7552,6 +7620,11 @@ def _rewrite_opf(
         if n:
             report.add({"bracket_refs_encoded": n})
             opf_changed = True
+    if census.flags.normalize_epub2_nfc and profile.major == 2:
+        text, n = normalize_epub2_opf_nfc(text)
+        if n:
+            report.add({"epub2_meta_nfc_normalized": n})
+            opf_changed = True
     if census.flags.encode_ref_delims:
         # The manifest href is the primary damaged surface for
         # this class (issue #26: all 36 body-doc items defeat
@@ -7560,6 +7633,13 @@ def _rewrite_opf(
         text, n = encode_delim_refs(text, posixpath.dirname(out_name), layout.output)
         if n:
             report.add({"refs_delim_encoded": n})
+            opf_changed = True
+    if census.flags.fix_uri_refs:
+        text, n = encode_extended_uri_refs(
+            text, posixpath.dirname(out_name), layout.output
+        )
+        if n:
+            report.add({"uri_path_chars_encoded": n})
             opf_changed = True
     if census.flags.url_spaces:
         text, n = encode_url_spaces(text)
@@ -7595,6 +7675,7 @@ def _rewrite_svg(
     layout: _ReferenceLayout,
     report: RepairReport,
     css_sheets: tuple[str, ...] = (),
+    pkg_major: int | None = None,
 ) -> str:
     """Repair SVG markup and rewrite references in output-layout order."""
     if flags.fix_svg_xlink:
@@ -7607,6 +7688,10 @@ def _rewrite_svg(
         )
         if svg_counts:
             report.add(svg_counts)
+    if flags.normalize_epub2_nfc and pkg_major == 2:
+        text, n = normalize_epub2_text_nfc(text, is_svg=True)
+        if n:
+            report.add({"epub2_text_nfc_normalized": n})
     if flags.svg_dup_ids:
         text, n = fix_svg_dup_ids(text)
         if n:
@@ -7632,6 +7717,10 @@ def _rewrite_svg(
         text, n = encode_delim_refs(text, out_dir, layout.output)
         if n:
             report.add({"refs_delim_encoded": n})
+    if flags.fix_uri_refs:
+        text, n = encode_extended_uri_refs(text, out_dir, layout.output)
+        if n:
+            report.add({"uri_path_chars_encoded": n})
     if flags.prune_missing:
         text, n = strip_missing_media_refs(text, out_dir, layout.output)
         if n:
@@ -7706,6 +7795,10 @@ def _rewrite_css(
         text, n = encode_delim_refs_css(text, out_dir, layout.output)
         if n:
             report.add({"refs_delim_encoded": n})
+    if flags.fix_uri_refs:
+        text, n = encode_extended_uri_refs_css(text, out_dir, layout.output)
+        if n:
+            report.add({"uri_path_chars_encoded": n})
     return text
 
 
@@ -7878,6 +7971,9 @@ def repair_epub(
         or flags.fix_lang_dir
         or flags.fix_nested_lists
         or flags.fix_legacy_attrs
+        or flags.fix_missing_scripts
+        or flags.fix_charset_encoding
+        or flags.fix_uri_refs
         or flags.fix_media_types
         or flags.url_spaces
     )
@@ -8014,6 +8110,11 @@ def repair_epub(
             if flags.fix_css_images
             else {}
         )
+        unique_scripts = (
+            collect_unique_archive_scripts(zin.namelist())
+            if flags.fix_missing_scripts
+            else {}
+        )
         pkg_fxl, fxl_overrides, reflow_overrides = (
             _fxl_layout_flags(profile.text, profile.directory)
             if flags.fix_svg_casing
@@ -8047,11 +8148,28 @@ def repair_epub(
             anchor_present=anchor_present,
             source_present=layout.source,
             unique_images=unique_images,
+            unique_scripts=unique_scripts,
             css_sheets=book_css_sheets,
             is_fxl_package=pkg_fxl,
             fxl_overrides=fxl_overrides,
             reflowable_overrides=reflow_overrides,
         )
+        script_overrides: dict[str, str] = {}
+        if flags.fix_missing_scripts and profile.major == 3:
+            for ce in content_entries:
+                try:
+                    ce_text = zin.read_text(ce)
+                except _ARCHIVE_TEXT_ERRORS:
+                    continue
+                fixed_ce, sc_counts = fix_missing_scripts(
+                    ce_text,
+                    posixpath.dirname(ce.filename),
+                    layout.source,
+                    unique_scripts,
+                    _resolve_href,
+                )
+                if sc_counts.get("missing_scripts_removed"):
+                    script_overrides[_norm_path(ce.filename)] = fixed_ce
         prepared = None
         ids_by_doc: dict[str, frozenset[str]] = {}
         moved_destinations: dict[str, str] = {}
@@ -8299,13 +8417,17 @@ def repair_epub(
             # damage. The entry is copied byte-for-byte and reported for
             # manual repair instead.
             reference_edits = (
-                layout.renames or flags.encode_ref_brackets or flags.encode_ref_delims
+                layout.renames
+                or flags.encode_ref_brackets
+                or flags.encode_ref_delims
+                or flags.fix_uri_refs
             )
             rewrite_svg = low.endswith(".svg") and (
                 reference_edits
                 or flags.svg_dup_ids
                 or flags.fix_svg_xlink
                 or flags.fix_svg_casing
+                or (flags.normalize_epub2_nfc and profile.major == 2)
                 or flags.prune_missing
             )
             rewrite_css = low.endswith((".css", ".xpgt")) and (
@@ -8318,9 +8440,16 @@ def repair_epub(
                         or flags.fix_css_syntax
                         or flags.fix_legacy_css
                         or flags.fix_css_images
+                        or flags.fix_charset_encoding
                     )
                 )
             )
+            if flags.fix_charset_encoding and low.endswith(".css"):
+                transcoded_css = transcode_css_to_utf8(data)
+                if transcoded_css is not None:
+                    data = transcoded_css
+                    report.add({"css_transcoded_utf8": 1})
+                    report.files_changed += 1
             if (
                 low.endswith((".ncx", ".opf"))
                 or item in content_entries
@@ -8360,6 +8489,7 @@ def repair_epub(
                     ids_by_doc,
                     report,
                     protected_fonts=fonts,
+                    script_overrides=script_overrides or None,
                 )
                 if changed is not None:
                     data = changed.encode("utf-8")
@@ -8415,6 +8545,7 @@ def repair_epub(
                         layout,
                         report,
                         css_sheets=book_css_sheets,
+                        pkg_major=profile.major,
                     )
                 else:
                     text = _rewrite_css(
@@ -8573,4 +8704,30 @@ def encode_delim_refs_css(
     """Apply the delimiter encode to stylesheet references."""
     return rewrite_css_references(
         text, lambda value: _delim_ref(value, lookup_dir, present)
+    )
+
+
+def encode_extended_uri_refs(
+    text: str, lookup_dir: str, present: frozenset[str] | set[str]
+) -> tuple[str, int]:
+    """Percent-encode disallowed literal RFC 3986 path characters (``{``, ``}``,
+    ``|``, ``^``, `` ` ``, ``\\``, etc.) in internal markup references whose
+    archive target exists (issue #308)."""
+    return rewrite_markup_references(
+        text,
+        lambda value, _: (
+            encode_extended_uri_ref(value, lookup_dir, present, _resolve_href) or value
+        ),
+    )
+
+
+def encode_extended_uri_refs_css(
+    text: str, lookup_dir: str, present: frozenset[str] | set[str]
+) -> tuple[str, int]:
+    """Apply extended RFC 3986 path encoding to stylesheet references."""
+    return rewrite_css_references(
+        text,
+        lambda value: encode_extended_uri_ref(
+            value, lookup_dir, present, _resolve_href
+        ),
     )
