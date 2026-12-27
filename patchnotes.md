@@ -14,8 +14,9 @@ split workflow will plan from.
   NCX, guide) with its resolution state, plus orphans, unlisted entries,
   duplicates, and a coverage block naming what could not be parsed. Nothing
   in it is a verdict: a damaged book is inspected like any other, and its
-  damage is evidence. `--json` prints the machine envelope; every list
-  section is capped with an explicit truncation flag and truthful counts.
+  damage is evidence. `--json` prints the machine envelope; bounded list
+  sections carry explicit truncation flags and truthful counts, while the
+  spine and per-document rows stay complete.
   The verb is stack-free, so the 3.12/3.13 core install runs it.
 - `bindery audit chapters` (#289) joins the analyzer registry as the
   chapter-structure census, advisory by contract like completeness. It
