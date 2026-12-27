@@ -41,6 +41,7 @@ class Book:
         "conflicts",
         "opf",
         "opf_path",
+        "rootfiles",
         "spine",
         "spine_missing",
         "spine_missing_delim",
@@ -71,6 +72,7 @@ class Book:
         ncx_path=None,
         nav_html="",
         extra_docs=None,
+        rootfiles=None,
         opf_path="",
         image_dims=None,
     ):
@@ -125,6 +127,10 @@ class Book:
         # Both are None on a shell book.
         self.opf = opf
         self.opf_path = opf_path  # archive-relative package path for manifest hrefs
+        # Every container rootfile full-path, in declaration order (the
+        # inspect graph's evidence; load_book itself reads only the first
+        # one, exactly as before).
+        self.rootfiles = rootfiles if rootfiles is not None else []
         self.ncx = ncx
         self.ncx_path = ncx_path
         self.nav_html = nav_html
@@ -458,6 +464,13 @@ def load_book(path: Path) -> Book:
             )
         rootfile = container.find(".//c:rootfile", CONTAINER_NS)
         opf_path = rootfile.get("full-path") if rootfile is not None else None
+        # every declared rootfile, in order: multiple-rootfile books are
+        # real (the inspect graph reports them), load_book reads the first
+        rootfiles = [
+            el.get("full-path")
+            for el in container.findall(".//c:rootfile", CONTAINER_NS)
+            if el.get("full-path")
+        ]
         if not opf_path:
             raise ValueError("container.xml has no rootfile")
         opf = _safe_xml_parse(_read(opf_path))
@@ -666,5 +679,6 @@ def load_book(path: Path) -> Book:
         ncx_path=ncx_path,
         nav_html=nav_html or "",
         extra_docs=extra_docs,
+        rootfiles=rootfiles,
         image_dims=image_dims,
     )

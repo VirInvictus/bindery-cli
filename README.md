@@ -46,6 +46,7 @@ uv tool install --python 3.14 bindery-cli   # full library stack; epubcheck must
 bindery doctor                              # checks the installation; always exits 0
 bindery repair broken.epub                  # probe: report what a repair would change
 bindery repair broken.epub fixed.epub       # write the repaired file
+bindery inspect broken.epub                 # read-only structure report: spine, nav, references
 bindery library ~/MyLibrary --only fatals --sweep             # dry run over a Calibre library
 bindery library ~/MyLibrary --only fatals --sweep --apply --backup ~/bindery-backups
 ```
@@ -457,6 +458,9 @@ bindery audit imagescan ~/MyLibrary
 
 # Check alternative text, document language, and link targets (advisory)
 bindery audit a11y ~/MyLibrary
+
+# Census logical chapters and find chapter headings the ToC never lists (advisory)
+bindery audit chapters ~/MyLibrary
 
 # Run every audit and report to the console
 bindery audit all ~/MyLibrary

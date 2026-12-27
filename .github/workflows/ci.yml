@@ -114,6 +114,7 @@ jobs:
           tests.test_cover_tocdrift tests.test_protection tests.test_iterative
           tests.test_nav_uid_repairs tests.test_ocf_metadata_repairs tests.test_css_repairs
           tests.test_markup_repairs tests.test_text_uri_repairs
+          tests.test_inspect
   plugin-compat:
     name: Parse-check the plugin zip under the interpreters Calibre embeds
     runs-on: ubuntu-latest

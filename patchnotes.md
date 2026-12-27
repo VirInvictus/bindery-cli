@@ -1,5 +1,42 @@
 # bindery-cli Patch Notes
 
+## v1.38.0 (2026-12-27): Add the shared EPUB inspection graph and chapter-boundary detection
+
+The first two read-only foundations of the restoration-workbench program: an
+authoritative per-book structure report, and the chapter census the reviewed
+split workflow will plan from.
+
+- `bindery inspect PATH` (#312) reports one book's structure as pure
+  evidence, bound to the file's sha256: every container rootfile, the full
+  manifest with resolution states, spine itemrefs with linear flags, the nav
+  and NCX hierarchies as nested label/target trees, per-document heading
+  outlines, and every outbound reference (links, images, stylesheets, nav,
+  NCX, guide) with its resolution state, plus orphans, unlisted entries,
+  duplicates, and a coverage block naming what could not be parsed. Nothing
+  in it is a verdict: a damaged book is inspected like any other, and its
+  damage is evidence. `--json` prints the machine envelope; every list
+  section is capped with an explicit truncation flag and truthful counts.
+  The verb is stack-free, so the 3.12/3.13 core install runs it.
+- `bindery audit chapters` (#289) joins the analyzer registry as the
+  chapter-structure census, advisory by contract like completeness. It
+  dedupes the nav and NCX tables of contents into one logical-anchor census
+  (an EPUB 3 book describes its chapters twice), reports the mappings the
+  evidence shows (documents carrying multiple chapter targets, sections
+  spanning documents, ToC depth, the largest document with its target
+  count), and derives the boundary candidates: chapter-grammar headings
+  (`Chapter 12`, `XII`, `Prologue`) no navigation entry addresses. A
+  no-fragment target names the top of its document by convention, so it
+  lists that document's first heading; later grammar headings there are the
+  split-plan evidence. In `audit --json` the `chapters` verdict carries the
+  full census under `result`, the one structured verdict; every other
+  verdict keeps its exact shape.
+- Both build on one new structural parser (`_graph.py`), per the one-parser
+  rule recorded in the programmer contracts; the loader now retains every
+  container rootfile for the graph. Planned next: #313 + #288, then #290 +
+  #315; the surgical half parks behind #318's contract.
+
+Suite: 1707 tests.
+
 ## v1.37.0 (2026-12-26): Expand encoding, entity, NFC, URI, and missing-script repairs
 
 Five opt-in repairs covering unavailable local scripts, CSS and XHTML charset

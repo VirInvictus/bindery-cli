@@ -208,17 +208,66 @@ def _spine_verdict(r: dict) -> tuple[bool, str, list[str]]:
 
 
 def _record_verdict(
-    record: dict, key: str, verdict: tuple[bool, str, list[str]]
+    record: dict,
+    key: str,
+    verdict: tuple[bool, str, list[str]],
+    result: dict | None = None,
 ) -> None:
-    """Fold one analyzer verdict into a book's audit --json record."""
+    """Fold one analyzer verdict into a book's audit --json record. An
+    analyzer that opted into structured records (#289's chapters census)
+    rides them under `result`; every existing verdict shape is unchanged."""
     problem, status, lines = verdict
-    record["verdicts"][key] = {
+    entry: dict = {
         "problem": problem,
         "status": status,
         "details": list(lines),
     }
+    if result is not None:
+        entry["result"] = result
+    record["verdicts"][key] = entry
     if problem:
         record["status"] = "problem"
+
+
+def _chapters_dir(r: dict) -> tuple[bool, str, list[str]]:
+    """The chapter-structure census is decision material (#289), never a
+    verdict: advisory by contract, the exit code never moves."""
+    lines: list[str] = []
+    if r["multi_chapter_docs"]:
+        names = ", ".join(row["path"] for row in r["multi_chapter_docs"][:3])
+        more = (
+            f" (+{len(r['multi_chapter_docs']) - 3} more)"
+            if len(r["multi_chapter_docs"]) > 3
+            else ""
+        )
+        lines.append(
+            f"{len(r['multi_chapter_docs'])} document(s) carry multiple nav "
+            f"targets: {names}{more}"
+        )
+    if r["spanned_sections"]:
+        names = ", ".join(
+            (row["label"] or "(unlabeled)") for row in r["spanned_sections"][:3]
+        )
+        lines.append(
+            f"{len(r['spanned_sections'])} section(s) span multiple documents: {names}"
+        )
+    if r["candidates"]:
+        lines.append(
+            f"{len(r['candidates'])} chapter-grammar heading(s) the navigation "
+            "never addresses"
+        )
+        for c in r["candidates"][:3]:
+            anchor = f"#{c['id']}" if c["id"] else ""
+            lines.append(f'    {c["doc"]}{anchor}: h{c["level"]} "{c["text"]}"')
+    if r["candidates_truncated"]:
+        lines.append("    (candidate list truncated)")
+    status = "OK"
+    if lines:
+        status = (
+            "ADVISORY: chapter census needs review (split planning is human "
+            "or agent work, never automatic)"
+        )
+    return (False, status, lines)
 
 
 def write_audit_json(

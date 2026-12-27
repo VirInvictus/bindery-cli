@@ -312,6 +312,32 @@ def _a11y_sections(advisory) -> None:
             print(f"    {line}")
 
 
+def _chapters_sections(advisory) -> int:
+    """The chapter-structure census (#289): report-only, like the a11y
+    advisories. Rows carry the analyzer result as the fourth element
+    (issue #50's shape), and the verdict detail lines render under each
+    book so the console and the JSON record agree."""
+    if not advisory:
+        print(f"{GREEN}{BOLD}chapters CLEAN{RESET}: no chapter-structure advisories.")
+        return 0
+    print(f"{YELLOW}{BOLD}CHAPTER-STRUCTURE ADVISORIES ({len(advisory)}){RESET}")
+    for book_id, title, tag, r in sorted(advisory):
+        print(f"  {YELLOW}#{book_id}{RESET} [{tag}] {title}")
+        print(
+            f"    spine docs {r['docs']}, nav targets {r['nav_targets']}, "
+            f"toc depth {r['toc_depth']}"
+        )
+        if r["largest_doc"]:
+            print(
+                f"    largest doc {r['largest_doc']} "
+                f"({r['largest_doc_chars']} chars, {r['targets_in_largest']} targets)"
+            )
+        for c in r["candidates"][:5]:
+            anchor = f"#{c['id']}" if c["id"] else ""
+            print(f'    candidate: {c["doc"]}{anchor} h{c["level"]} "{c["text"]}"')
+    return 0
+
+
 def _shell_sections(advisory) -> int:
     """Print the shell advisories; the analyzer never fails a run."""
     if advisory:
