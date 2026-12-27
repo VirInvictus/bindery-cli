@@ -1,5 +1,20 @@
 # bindery-cli Patch Notes
 
+## v1.36.1 (2026-12-26): Deduplicate resolved EPUB paths in fast-sweep
+
+`fastsweep.run` now deduplicates expanded and resolved EPUB paths while
+preserving first-seen order, matching `run_comparison`. Repeated path entries
+and symlink aliases in `--from-file` lists are sent to EPUBCheck once instead
+of duplicating audit rows, missing-book warnings, or per-code book and
+occurrence totals in `--mode extract --summary`. Distinct files that share a
+basename continue to count separately, and multiple findings inside one book
+retain their full occurrence counts.
+
+Thanks to @baoxiaohanly-cmd for the fix, specification update, and regression
+test (PR #340).
+
+Suite: 1668 tests.
+
 ## v1.36.0 (2026-12-26): Repair SVG casing, XHTML language/direction, nested lists, and legacy markup
 
 Four opt-in markup and attribute repairs covering SVG and fixed-layout
