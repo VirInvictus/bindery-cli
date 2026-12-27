@@ -125,6 +125,51 @@ def _fixtures() -> dict:
             },
             "package_uid_rewired",
         ),
+        "--recover-uid-from-ncx": (
+            {
+                "OEBPS/content.opf": _opf(
+                    [c1, _item("ncx", "toc.ncx", "application/x-dtbncx+xml")],
+                    [r1],
+                ),
+                "OEBPS/c1.xhtml": plain,
+                "OEBPS/toc.ncx": (
+                    '<?xml version="1.0"?>'
+                    '<ncx xmlns="http://www.daisy.org/z3986/2005/ncx/" version="2005-1">'
+                    '<head><meta name="dtb:uid" content="urn:uuid:recovered"/></head>'
+                    "<docTitle><text>t</text></docTitle><navMap>"
+                    '<navPoint id="np1" playOrder="1">'
+                    "<navLabel><text>Ch1</text></navLabel>"
+                    '<content src="c1.xhtml"/></navPoint></navMap></ncx>'
+                ),
+            },
+            "package_uid_recovered_from_ncx",
+        ),
+        "--fix-ncx-structure": (
+            {
+                "OEBPS/content.opf": _opf(
+                    [c1, _item("ncx", "toc.ncx", "application/x-dtbncx+xml")],
+                    [r1],
+                    meta='<dc:identifier id="id">urn:uuid:1111</dc:identifier>',
+                ),
+                "OEBPS/c1.xhtml": plain,
+                "OEBPS/toc.ncx": (
+                    '<?xml version="1.0"?>'
+                    '<ncx xmlns="http://www.daisy.org/z3986/2005/ncx/">'
+                    "<head/><docTitle><text>t</text></docTitle><navMap>"
+                    '<navPoint playOrder="1">'
+                    "<navLabel><text>Ch1</text></navLabel>"
+                    '<content src="c1.xhtml"/></navPoint></navMap></ncx>'
+                ),
+            },
+            "ncx_version_added",
+        ),
+        "--prune-empty-nav": (
+            {
+                "OEBPS/content.opf": _opf([c1], [r1], guide="<guide></guide>"),
+                "OEBPS/c1.xhtml": plain,
+            },
+            "empty_guides_pruned",
+        ),
         "--prune-package-self-refs": (
             {
                 "OEBPS/content.opf": _opf(

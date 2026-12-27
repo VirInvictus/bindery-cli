@@ -727,3 +727,65 @@ def fix_body_role(
     for start, end, new in sorted(cuts, reverse=True):
         tag = tag[:start] + new + tag[end:]
     return _join(raw, [(body.start, match.end(), tag.encode("utf-8"))]), 1
+
+
+_OPTIONAL_NAV_TYPES = frozenset({"landmarks", "page-list", "loa", "loi", "lot", "lov"})
+_HEADING_TAGS = frozenset({"h1", "h2", "h3", "h4", "h5", "h6"})
+
+
+def prune_empty_nav(text: str) -> tuple[str, int]:
+    """Remove strictly empty optional EPUB 3 ``<nav>`` sections.
+
+    Only recognized optional navigation types (``landmarks``, ``page-list``,
+    ``loa``, ``loi``, ``lot``, ``lov``) qualify. The mandatory ``toc`` nav,
+    unknown or untyped navs, any nav carrying visible text or a nonempty
+    heading, any nav with an ``id``/``xml:id`` anywhere in its subtree, any
+    nav containing comments/CDATA, or any nav with list items or links are
+    left intact.
+    """
+    if "nav" not in text.lower():
+        return text, 0
+    try:
+        elements, _ids = _read_elements(text)
+    except (expat.ExpatError, _UnsupportedMarkup):
+        return text, 0
+    if any(node.name == "script" for node in elements):
+        return text, 0
+    raw = text.encode("utf-8")
+    edits: list[tuple[int, int, bytes]] = []
+    removed_spans: list[tuple[int, int]] = []
+
+    def is_empty_optional(node: _Element) -> bool:
+        if node.name != "nav":
+            return False
+        types = _epub_type(node.attrs)
+        if not types or "toc" in types or not (types & _OPTIONAL_NAV_TYPES):
+            return False
+        queue = [node]
+        while queue:
+            cur = queue.pop()
+            if cur.attrs.get("id") or cur.attrs.get(_XML_ID):
+                return False
+            for child in cur.children:
+                if isinstance(child, int):
+                    return False
+                if child.name not in ("ol", *_HEADING_TAGS):
+                    return False
+                queue.append(child)
+        return True
+
+    for node in elements:
+        if not is_empty_optional(node):
+            continue
+        if any(s <= node.start and node.start < e for s, e in removed_spans):
+            continue
+        end = raw.index(b">", node.close) + 1
+        span = raw[node.start : end]
+        if b"<!--" in span or b"<![CDATA[" in span:
+            continue
+        start = node.start
+        while start > 0 and raw[start - 1 : start].isspace():
+            start -= 1
+        edits.append((start, end, b""))
+        removed_spans.append((node.start, end))
+    return (_join(raw, edits), len(edits)) if edits else (text, 0)

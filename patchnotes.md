@@ -1,5 +1,30 @@
 # bindery-cli Patch Notes
 
+## v1.33.0 (2026-12-26): Complete NCX, package identifier, and empty navigation repairs
+
+Three opt-in repairs for deterministic NCX wiring, missing package identifier
+recovery, and strictly empty optional navigation containers.
+
+- `--fix-ncx-structure` completes missing NCX `version="2005-1"`, generates
+  unique IDs for `navPoint`, `pageTarget`, and `navTarget` elements missing
+  one, renames unreferenced duplicate NCX IDs (first occurrence keeps its
+  name), inserts a missing `dtb:uid` meta into `<head>` when a unique OPF
+  identifier is known, and repairs a missing, dangling, or non-NCX
+  `<spine toc>` attribute when the manifest declares one NCX item. Conflicting
+  multiple `dtb:uid` declarations are left for human review (issue #297).
+- `--recover-uid-from-ncx` restores a missing or empty package
+  `<dc:identifier>` verbatim from the sole associated NCX document's `dtb:uid`
+  value. Existing nonempty identifiers, encrypted or signed archives, multiple
+  container rootfiles, multiple NCX candidates, and conflicting spine targets
+  are refused (issue #298).
+- `--prune-empty-nav` removes strictly empty optional EPUB 3 navigation
+  sections (`landmarks`, `page-list`, `loa`, `loi`, `lot`, `lov`) in the
+  navigation document and strictly empty OPF `<guide>` containers. The
+  mandatory `toc` nav, visible headings, IDs, comments, and live entries stay
+  intact (issue #303).
+
+Suite: 1637 tests.
+
 ## v1.32.3 (2026-12-26): Move page cover declarations to their image
 
 `--fix-cover` now corrects a cover declaration that names the cover page.

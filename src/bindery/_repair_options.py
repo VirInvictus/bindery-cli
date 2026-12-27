@@ -329,6 +329,21 @@ _REPAIR_SPECS: dict[str, list[RepairSpec]] = {
             codes=("RSC-005",),
         ),
         RepairSpec(
+            "prune_empty_nav",
+            "remove strictly empty optional EPUB 3 nav sections and empty OPF guides",
+            "Remove optional EPUB 3 navigation blocks (`landmarks`, `page-list`, "
+            "`loa`, `loi`, `lot`, `lov`) that carry no list items, no visible "
+            "heading or text, no IDs, and no comments, along with strictly empty "
+            "OPF `<guide>` containers that carry no references, text, IDs, or "
+            "comments."
+            "\n\n"
+            "The mandatory `toc` navigation block is never removed even when empty, "
+            "and any navigation section carrying a visible heading, an `id`, or "
+            "live entries stays intact.",
+            counters=("empty_guides_pruned", "empty_navs_pruned"),
+            codes=("RSC-005",),
+        ),
+        RepairSpec(
             "fix_body_role",
             "move a section role from an EPUB 3 body into its epub:type",
             "Replace a role such as `doc-dedication` on an EPUB 3 `body`, which allows "
@@ -1089,6 +1104,43 @@ _REPAIR_SPECS: dict[str, list[RepairSpec]] = {
             "are left untouched.",
             counters=("package_uid_rewired",),
             codes=("OPF-030",),
+        ),
+        RepairSpec(
+            "recover_uid_from_ncx",
+            "recover a missing or empty package identifier from a single NCX dtb:uid",
+            "Restore a missing or empty `<dc:identifier>` in the package metadata "
+            "from the sole associated NCX document's `dtb:uid` meta value, keeping "
+            "the identifier value verbatim."
+            "\n\n"
+            "Existing nonempty identifiers are never replaced. Archives with "
+            "encryption or signature descriptors, multiple container rootfiles, "
+            "multiple NCX candidates, conflicting spine `toc` targets, or blank "
+            "UID values are left untouched.",
+            counters=("package_uid_recovered_from_ncx",),
+            codes=("OPF-030", "RSC-005"),
+        ),
+        RepairSpec(
+            "fix_ncx_structure",
+            "repair missing NCX version/ids/dtb:uid, duplicate NCX ids, and stale spine toc",
+            'Complete deterministic NCX navigation wiring: add `version="2005-1"` '
+            "when missing on `<ncx>`, generate unique IDs for `navPoint`, "
+            "`pageTarget`, and `navTarget` elements that lack one, rename unreferenced "
+            "duplicate NCX IDs (first occurrence keeps the name), insert a missing "
+            "`dtb:uid` meta into `<head>` when a unique OPF identifier is known, and "
+            "repair a missing, dangling, or non-NCX `<spine toc>` attribute when the "
+            "manifest declares exactly one NCX item."
+            "\n\n"
+            "Chapters are never reordered, ToC labels are never synthesized, and "
+            "conflicting `dtb:uid` declarations or ambiguous multiple NCX items are "
+            "left for human review.",
+            counters=(
+                "ncx_version_added",
+                "ncx_missing_ids_added",
+                "ncx_dup_ids_renamed",
+                "ncx_uid_inserted",
+                "spine_toc_repaired",
+            ),
+            codes=("NCX-001", "OPF-049", "OPF-050", "RSC-005"),
         ),
         RepairSpec(
             "prune_package_self_refs",

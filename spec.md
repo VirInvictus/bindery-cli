@@ -28,10 +28,10 @@ sixty-five **structural repairs** (`--fix-opf-scheme`, `--fix-empty-body`, `--fi
 `--fix-media-types`, `--fix-cover`, `--fix-comment-double-hyphen`, `--fix-svg-dup-ids`,
 `--fix-duplicate-ids`, `--fix-cdata-terminator`, `--fix-misnested-inline`,
 `--fix-stray-close`, `--fix-unterminated-attr`, `--fix-unclosed-inline`, `--wrap-bare-xhtml`,
-`--wrap-body-inline`, `--strip-empty-body-anchors`, `--fix-nested-anchors`, `--convert-legacy-markup`, `--dedupe-landmarks`, `--fix-body-role`, `--fix-opf-dates`,
+`--wrap-body-inline`, `--strip-empty-body-anchors`, `--fix-nested-anchors`, `--convert-legacy-markup`, `--dedupe-landmarks`, `--prune-empty-nav`, `--fix-body-role`, `--fix-opf-dates`,
 `--fix-unbound-prefix`,
 `--fix-unique-identifier`, `--fix-package-version`, `--fix-doctype`,
-`--fix-ncx-ref`, `--dedupe-opf-entries`, `--strip-empty-identifiers`,
+`--fix-ncx-ref`, `--fix-ncx-structure`, `--recover-uid-from-ncx`, `--dedupe-opf-entries`, `--strip-empty-identifiers`,
 `--fix-spine-mimes`,
 `--prune-invalid-guide-refs`, `--fix-item-properties`, `--fix-container-version`, `--dedupe-guides`,
 `--rewire-package-uid`, `--prune-package-self-refs`,
@@ -377,6 +377,11 @@ default values do not count.
   same list has the same resolved target, `epub:type`, label, and other attributes. An
   entry that differs in any of them stays, with its finding. An entry with a nested list,
   a document with a `script`, and every other navigation list are left alone.
+- **`--prune-empty-nav`** removes strictly empty optional EPUB 3 navigation blocks
+  (`landmarks`, `page-list`, `loa`, `loi`, `lot`, `lov`) in the navigation document and
+  strictly empty OPF `<guide>` containers. The mandatory `toc` nav, any nav carrying a
+  visible heading or text, any `id` or `xml:id`, comments/CDATA, or live entries, and
+  documents containing `<script>` are left intact.
 - **`--fix-body-role`** (EPUB 3) replaces DPUB-ARIA section roles on `body` with the
   `epub:type` of the same name, extending an existing `epub:type`. A role without an
   equivalent stays, as does one that a stylesheet selects on or a script could read.
@@ -742,6 +747,20 @@ EPUB 2 declaration).
   nonempty Dublin Core identifier when the identifier already has a valid ID.
   Duplicate IDs, ambiguous identifiers, and encryption metadata block the edit.
   The NCX UID sync reads the same repaired identifier.
+- **`--recover-uid-from-ncx`** restores a missing or empty package `<dc:identifier>`
+  from the sole associated NCX document's `dtb:uid` meta value verbatim. Existing
+  nonempty identifiers are never replaced. Archives with encryption or signature
+  descriptors, multiple container rootfiles, multiple NCX candidates, conflicting
+  spine `toc` references, duplicate IDs, or blank/control-character UID values are
+  left untouched.
+- **`--fix-ncx-structure`** completes deterministic NCX navigation wiring: adds
+  `version="2005-1"` when missing on `<ncx>`, assigns deterministic unique IDs to
+  `navPoint`, `pageTarget`, and `navTarget` elements missing one, renames unreferenced
+  duplicate NCX IDs (first occurrence keeps its name), inserts a missing `dtb:uid` meta
+  into `<head>` when a unique OPF identifier is known (refusing conflicting multiple
+  `dtb:uid` metas), and repairs a missing, dangling, or non-NCX `<spine toc>` attribute
+  when the manifest declares exactly one NCX item. Chapters are never reordered and
+  ToC labels are never synthesized.
 - **`--prune-package-self-refs`** removes manifest items whose empty, fragment-only,
   or explicit href leads back to the OPF. The item must carry no references or
   role attributes. The actual package entry and container rootfile remain intact.
@@ -1047,7 +1066,7 @@ nothing to bisect. A ZIP-encrypted member keeps the `unreadable` status and its
 A book whose only declarations are obfuscated fonts is repaired. An obfuscation
 declaration for a file the archive does not carry is stale and harmless. Descriptors
 are copied through and never edited, so an obfuscated font keeps its archive name
-under every rename, and `--rewire-package-uid` and `--fix-unique-identifier` stand
+under every rename, and `--rewire-package-uid`, `--recover-uid-from-ncx`, and `--fix-unique-identifier` stand
 down whenever `encryption.xml` is present: the package identifier is the font key.
 
 ## The epubcheck gate
