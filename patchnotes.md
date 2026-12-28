@@ -32,11 +32,13 @@ read-only machine document:
   name their lanes). Fixtures stay synthetic or licensed; no private
   collection content ships.
 
-Suite 1766 + the new contract tests (profile classification over
-synthetic fixtures, matrix derivation pinned to the registry, the
-no-upgrade downgrade direction, and the document shape). The formerly
-parked surgery issues (#291, #292, #316, #317, #321) now build against
-the shipped contract.
+New contract tests: profile classification over synthetic fixtures,
+matrix derivation pinned to the repair registry, the no-upgrade
+downgrade direction, and the document shape. The formerly parked
+surgery issues (#291, #292, #316, #317, #321) now build against the
+shipped contract.
+
+Suite: 1766 tests.
 
 ## v1.40.0 (2026-12-28): Add the source/candidate preservation proof (verify verb)
 
