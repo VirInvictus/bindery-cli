@@ -1,5 +1,20 @@
 # bindery-cli Patch Notes
 
+## v1.40.0 (2026-12-28): Add the source/candidate preservation proof (verify verb)
+
+Spine A of the 2026-12-27 ecosystem unlock plan (issue #314, slice 1: the batch shape; slice ownership, scope, and the modify_epub consumption bridge decided with Brandon, 2026-12-28). Validator counts and resolved-spine counts never proved unchanged reading content; the new `bindery verify SOURCE CANDIDATE` verb reports what a derived copy actually did to it, and `--strict` turns loss into a refused candidate.
+
+- **Ordered text alignment.** Every spine document's block-level text becomes a comparison unit in spine order (text never crosses a block boundary; inline markup is transparent, which is why markup semantics are explicitly a later slice and reported as coverage, not proof). `<pre>` blocks compare byte-exact so interior whitespace damage cannot hide; prose blocks compare on collapsed inner whitespace. Alignment is patience-style: unique-block anchors pin the spine and difflib settles the gaps, so chapter-length books stay fast. Content that moved between files is not loss; split/merge (deleted and inserted runs whose collapsed joins agree) and matched-but-swapped content (matched pairs outside the longest increasing subsequence) report as restructured/reordered rather than lost.
+- **Asset inventory.** Every image-format entry on both sides is hashed; missing, added, and changed entries are named. Cover-marked entries (EPUB 2 `meta[name=cover]` and EPUB 3 `cover-image`, resolved to archive members) are reported separately: cover resize/replacement is a reviewable change, strict gates only on noncover missing images.
+- **Package metadata** (title, creator, language, identifier, EPUB version) compares as strings and reports, never gates.
+- **Strict gate and digest binding.** `--strict` exits 1 on a loss verdict; `--approve-candidate SHA256` binds the pass to one exact candidate digest, so an approval cannot stretch to a different file (the reviewed-watermark case). Verdicts: identical / loss / changed. Exit contract: 0 compared with no unapproved loss, 1 strict loss or an incomparable file, 2 usage.
+- **Surface.** Stack-free like inspect (the 3.12/3.13 core install runs it), read-only, never prompts; bounded human summary on stdout, `--json FILE` writes the digest-bound envelope with full coverage flags (unit-budget truncation named, markup semantics and rendering fidelity declared not-compared). spec.md gains the Verify subcommand section; README quick start gains the verify line.
+- **Tests:** 14 new: identical books, the same-count changed chapter (the issue's core complaint), lost paragraph under strict and non-strict, split and merge restructures, swapped paragraphs reporting reordered, byte-exact pre whitespace, content moving between files, missing noncover image gating, cover resize reported not gated, metadata differences reported, the approved-digest pass plus a different candidate still refusing, usage and refusal exits, and the JSON envelope's digest binding.
+
+Spec: the new Verify subcommand section carries the compare contract; the README quick start gains the verify line; roadmap re-sequenced (2026-12-28 design decision: the proof precedes expanded surgery and the modify_epub bridge).
+
+Suite: 1752 tests.
+
 ## v1.39.0 (2026-12-27): Adopt cquarry write recovery, preservation receipts and the OPF identity signal
 
 bindery-cli rides cquarry 3.6/3.7's write-journal and evidence surfaces

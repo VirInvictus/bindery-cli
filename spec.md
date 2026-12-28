@@ -1848,6 +1848,55 @@ prompts, and never infers content: judgment layers (chapter candidates, split pl
 passage search) build on the graph in later releases; this module is the one parser
 they share.
 
+## Verify subcommand (read-only)
+
+`bindery verify SOURCE CANDIDATE [--strict] [--approve-candidate SHA256] [--json FILE] [--max-rows N]`
+(`_verify.py` over the audit loader) is the source/candidate preservation
+proof (issue #314, slice 1: the batch shape): what a derived copy did to
+the reading content, because validator counts and resolved-spine counts
+never proved anything. Three surfaces, compared independently and
+reported with their own coverage. **Ordered text alignment**: every spine
+document's block-level text (paragraphs, headings, list items, table
+cells, captions; text never crosses a block boundary and inline markup is
+transparent) becomes a comparison unit in spine order; `<pre>` blocks
+compare byte-exact (collapse-then-compare would bless exactly the damage
+whitespace-sensitivity exists to catch), prose blocks compare on
+collapsed inner whitespace; the two sequences align patience-style
+(unique-block anchors pin the spine, difflib settles the gaps between
+anchors) so content that moved between files, or re-wrapped into
+more/fewer paragraphs (split/merge: deleted and inserted runs whose
+collapsed joins agree), is recognized instead of counted as loss, and
+matched-but-swapped content is reported as reordered rather than lost.
+**Asset inventory**: every image-format archive entry on both sides is
+hashed; missing, added, and changed entries are named, and entries the
+package marks as the cover (the EPUB 2 `meta[name=cover]` pointer and
+EPUB 3 `cover-image` properties, resolved to archive members) are
+reported separately because cover resize/replacement is a normal
+reviewed change -- strict gates only on noncover missing images.
+**Package metadata**: title, creator, language, identifier, and EPUB
+version compared as strings and reported, never gated. `--strict` turns
+a loss verdict (dropped text units plus missing noncover images) into
+exit 1, and `--approve-candidate` binds the pass to one exact candidate
+SHA-256 so an approval cannot silently stretch to a different file.
+Markup semantics (emphasis, heading order, accessibility), rendering
+fidelity, and cross-document reference remapping are explicitly NOT
+compared in this slice and are reported as coverage flags, never as
+proof. Verdicts: `identical` (nothing differs anywhere), `loss` (text
+units or noncover images dropped), `changed` (everything else, including
+restructures, reorders, and metadata edits). Exit codes: 0 compared with
+no unapproved loss, 1 loss under `--strict` (unless the candidate digest
+is approved) or a file that cannot be compared, 2 usage (a missing path,
+`--json` naming a directory or a path whose parent is not a directory).
+The unit budget (200000 per book) truncates with a coverage note instead
+of refusing. The human summary is bounded on stdout; `--json FILE`
+writes the digest-bound envelope (both sha256s, the full report,
+coverage). A stack-free verb like inspect: the 3.12/3.13 core install
+runs it (no vir-tui, no cquarry), it never writes, and it never prompts.
+Later slices on the same engine: markup semantics, nav/reference mapping,
+structural deltas, and the reviewed quality-threshold lane (issue #314's
+remainders); modify_epub (cquarry-plugins #130) consumes the verb's JSON
+through a CLI bridge with degrade-to-holds (decided 2026-12-28).
+
 ## Observe subcommand (read-only census)
 
 `bindery observe PATH [--output FILE] [--against FILE] [--workers N] [--limit N]
