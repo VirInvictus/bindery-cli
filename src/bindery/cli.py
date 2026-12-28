@@ -2880,6 +2880,145 @@ def run_search(args: argparse.Namespace) -> int:
     return 0
 
 
+def _file_digest(path: Path) -> tuple[str, int]:
+    import hashlib
+
+    digest = hashlib.sha256()
+    size = 0
+    with path.open("rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            digest.update(chunk)
+            size += len(chunk)
+    return digest.hexdigest(), size
+
+
+def run_plan_draft(args: argparse.Namespace) -> int:
+    """Authoring half of #290: a DRAFT plan from the document's heading
+    anchors. Read-only; approvals stay false because a draft is not a
+    decision."""
+    from bindery._audit_book import load_book
+    from bindery._splitplan import PlanError, draft_plan
+
+    path = Path(args.path).expanduser()
+    if not path.is_file():
+        print(f"error: {path} is not a file.", file=sys.stderr)
+        return 2
+    try:
+        book = load_book(path)
+        plan = draft_plan(
+            book,
+            doc=args.doc,
+            reviewer=args.reviewer,
+            levels=tuple(int(x) for x in args.levels.split(",") if x),
+        )
+    except (PlanError, ValueError) as e:
+        print(f"error: {e}", file=sys.stderr)
+        return 2
+    sha, size = _file_digest(path)
+    plan["source_sha256"] = sha
+    Path(args.json).parent.mkdir(parents=True, exist_ok=True)
+    Path(args.json).write_text(json.dumps(plan, indent=1), encoding="utf-8")
+    count = len(plan["splits"][0]["boundaries"])
+    print(
+        f"draft plan written: {count} boundary candidate(s) in {args.doc}; "
+        "every one is UNAPPROVED -- edit titles, set approved/approver "
+        "per boundary, then `bindery plan check`."
+    )
+    return 0
+
+
+def run_plan_check(args: argparse.Namespace) -> int:
+    """Validation half of #290: the plan against the actual bytes."""
+    from bindery._audit_book import load_book
+    from bindery._splitplan import PlanError, load_plan, validate_plan
+
+    plan_path = Path(args.plan)
+    source = Path(args.path).expanduser()
+    if not plan_path.is_file() or not source.is_file():
+        print("error: plan and source must both be files.", file=sys.stderr)
+        return 2
+    try:
+        plan = load_plan(plan_path)
+    except PlanError as e:
+        print(f"error: {e}", file=sys.stderr)
+        return 1
+    sha, _size = _file_digest(source)
+    try:
+        book = load_book(source)
+        doc = validate_plan(plan, source_sha256=sha, book=book)
+    except (PlanError, ValueError) as e:
+        print(f"INVALID: {e}", file=sys.stderr)
+        return 1
+    boundaries = len(plan["splits"][0]["boundaries"])
+    approved = sum(1 for b in plan["splits"][0]["boundaries"] if b.get("approved"))
+    print(
+        f"valid: {boundaries} boundar(y) plan for {doc} ({approved} approved, "
+        "all must be approved to run), bound to " + sha[:12] + "..."
+    )
+    return 0
+
+
+def run_split(args: argparse.Namespace) -> int:
+    """Execution half of #291: the validated plan becomes a candidate
+    EPUB. This writes ONE new file; it never installs, never tags, and
+    refuses plans the validator rejects."""
+    from bindery._audit_book import load_book
+    from bindery._splitengine import split_book
+    from bindery._splitplan import PlanError, load_plan, plan_digest, validate_plan
+
+    plan_path = Path(args.plan)
+    source = Path(args.path).expanduser()
+    output = Path(args.output).expanduser()
+    if not plan_path.is_file() or not source.is_file():
+        print("error: plan and source must both be files.", file=sys.stderr)
+        return 2
+    if output.exists():
+        print(
+            f"error: {output} already exists; pick a new candidate path.",
+            file=sys.stderr,
+        )
+        return 2
+    try:
+        plan = load_plan(plan_path)
+    except PlanError as e:
+        print(f"error: {e}", file=sys.stderr)
+        return 1
+    sha, _size = _file_digest(source)
+    try:
+        book = load_book(source)
+        doc = validate_plan(plan, source_sha256=sha, book=book)
+    except (PlanError, ValueError) as e:
+        print(f"REFUSED: {e}", file=sys.stderr)
+        return 1
+    try:
+        result = split_book(source, plan, doc=doc, output=output)
+    except (ValueError, KeyError) as e:
+        print(f"error: the engine refused: {e}", file=sys.stderr)
+        return 1
+    receipt = {
+        "tool": "bindery",
+        "version": __version__,
+        "source": {"path": str(source), "sha256": sha},
+        "plan_sha256": plan_digest(plan),
+        "candidate": {"path": str(output), "sha256": result.candidate_sha256},
+        "result": result.to_dict(),
+    }
+    if args.json:
+        Path(args.json).parent.mkdir(parents=True, exist_ok=True)
+        Path(args.json).write_text(json.dumps(receipt, indent=1), encoding="utf-8")
+    print(
+        f"candidate written: {output} ({len(result.outputs)} outputs, "
+        f"{result.references_rewritten} reference(s) remapped, "
+        f"{result.untouched_entries} entries copied byte-identical)"
+    )
+    print(
+        "next: `bindery verify` the candidate against the source, run "
+        "the epubcheck gate, and only then talk about install -- this "
+        "verb stops here by design."
+    )
+    return 0
+
+
 def run_verify(args: argparse.Namespace) -> int:
     """The source/candidate preservation proof (#314, slice 1): ordered
     text alignment, asset inventory, and package metadata between two
@@ -3562,6 +3701,78 @@ def build_parser() -> argparse.ArgumentParser:
         help="write the digest-bound envelope as JSON to FILE",
     )
     search.set_defaults(func=run_search)
+
+    plan = sub.add_parser(
+        "plan",
+        help="author and validate a reviewed split plan (#290); execution is `bindery split`",
+        description="Draft a split plan from a document's heading anchors, "
+        "or validate an edited plan against the exact source bytes. A plan "
+        "is evidence of a human decision: every boundary carries its own "
+        "approved flag and approver, the whole plan is bound to the "
+        "source file's sha256, and every offset carries a context "
+        "fingerprint re-verified at run time. Subcommands: draft PATH "
+        "--doc DOC [--reviewer NAME] [--levels 1,2,3]; check PLAN PATH. "
+        "Read-only. Exit codes: 0 done (check passes), 1 invalid, 2 "
+        "usage. Never prompts.",
+    )
+    plan_subs = plan.add_subparsers(dest="plan_cmd", required=True)
+    plan_draft = plan_subs.add_parser(
+        "draft",
+        help="emit an unapproved draft plan from heading anchors",
+    )
+    plan_draft.add_argument("path", help="the EPUB to plan against")
+    plan_draft.add_argument(
+        "--doc",
+        required=True,
+        help="the spine document to split (archive path)",
+    )
+    plan_draft.add_argument("--reviewer", default="", help="who is authoring")
+    plan_draft.add_argument(
+        "--levels",
+        default="1,2,3",
+        help="heading levels to offer as boundaries (default 1,2,3)",
+    )
+    plan_draft.add_argument(
+        "--json",
+        metavar="FILE",
+        required=True,
+        help="write the draft plan JSON here",
+    )
+    plan_draft.set_defaults(func=run_plan_draft)
+    plan_check = plan_subs.add_parser(
+        "check",
+        help="validate an edited plan against the source bytes",
+    )
+    plan_check.add_argument("plan", help="the plan JSON file")
+    plan_check.add_argument("path", help="the EPUB the plan binds to")
+    plan_check.set_defaults(func=run_plan_check)
+
+    split = sub.add_parser(
+        "split",
+        help="execute an approved split plan into a NEW candidate EPUB (#291)",
+        description="Cut the planned document at its approved heading "
+        "boundaries into a new candidate EPUB: whole-element cuts sharing "
+        "the original head, fragment references remapped to the outputs, "
+        "manifest and spine fanned out, every other entry byte-identical. "
+        "Refuses unapproved or stale plans; writes only the candidate "
+        "path you name; install is a separate conversation behind the "
+        "library gates. Exit codes: 0 the candidate was written, 1 the "
+        "engine refused, 2 usage. Never prompts.",
+    )
+    split.add_argument("--plan", required=True, help="the plan JSON file")
+    split.add_argument("path", help="the source EPUB (must match the plan's sha256)")
+    split.add_argument(
+        "--output",
+        required=True,
+        help="the candidate EPUB to write (must not exist)",
+    )
+    split.add_argument(
+        "--json",
+        metavar="FILE",
+        default=None,
+        help="write the execution receipt as JSON to FILE",
+    )
+    split.set_defaults(func=run_split)
 
     lib = sub.add_parser(
         "library",

@@ -1,5 +1,36 @@
 # bindery-cli Patch Notes
 
+## v1.44.0 (2026-12-28): The reviewed split: plan authoring and execution (#290/#291)
+
+The un-parked surgery family's core arrives behind an explicit human
+contract:
+
+- **`bindery plan draft`** (#290) drafts a split plan from a
+  document's h1-h3 anchors -- every boundary UNAPPROVED, the
+  document's first heading excluded (it is the start, not a split
+  point; a boundary there would cut an empty first chapter). A human
+  edits titles and approves per boundary; there is no approve-all in
+  any code path.
+- **`bindery plan check`** validates the plan against the exact
+  source bytes: sha256 binding, per-boundary context fingerprints
+  re-verified against the decoded text, heading-start offsets, named
+  approvers. Stale or hand-edited plans refuse with the reason.
+- **`bindery split --plan --output`** (#291) executes a validated
+  plan into a NEW candidate EPUB: whole-element cuts sharing the
+  original head (nothing is ever cut inside an element), fragment
+  references remapped to the output that now holds each target --
+  including the nav's own links -- the manifest item and spine
+  itemref fanned out at the original position, and every other
+  archive entry byte-identical. The engine stops at the candidate by
+  design; install stays the separate gated conversation.
+
+Slice 1 refuses multi-document plans, reordering, and merges with
+stated messages; nav hierarchy rebuilds belong to #316's reviewed
+surface. The receipt carries output digests, remap counts, the plan
+digest, and the candidate sha256.
+
+Suite: 1800 tests.
+
 ## v1.43.0 (2026-12-28): The profile-aware technical quality grade (#288)
 
 `bindery audit quality` grades a book by a versioned rubric over the
