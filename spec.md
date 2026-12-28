@@ -1897,6 +1897,34 @@ structural deltas, and the reviewed quality-threshold lane (issue #314's
 remainders); modify_epub (cquarry-plugins #130) consumes the verb's JSON
 through a CLI bridge with degrade-to-holds (decided 2026-12-28).
 
+## Search subcommand (read-only, #313, v1.42.0)
+
+`bindery search QUERY PATH [--regex] [--case-sensitive] [--max-hits N]
+[--context N] [--json FILE]` queries one book's rendered spine text and
+answers with bounded hit rows plus a coverage block. The locator surface
+is the loader's visible text (the same surface the verify engine
+compares): each hit names the archive member, the spine index, codepoint
+offsets into that document's visible text, a bounded context window with
+its own starting offset, and an ADVISORY heading (the nearest preceding
+outline heading, located by a monotone text scan -- when the heading text
+cannot be found on the visible surface the heading is None and the
+offsets stay the primary locator). Every locator is only as valid as the
+searched file's sha256, which the envelope carries.
+
+Honesty rules: "no match" and "did not look" are different answers. The
+coverage block names documents scanned, skipped (undecodable: the
+loader's corrupt/encrypted sets), and never reached because the hit cap
+stopped the scan mid-book (`hit_cap_reached` +
+`docs_not_scanned_hit_cap`). Literal substring matching is the default,
+case-insensitive unless `--case-sensitive`; `--regex` compiles a
+length-capped pattern (a compile error is a strict usage error, and a
+pathological pattern wastes at most one document's scan). Bounds:
+max-hits 1..500 (default 100), context 1..400 chars (default 120).
+Element-id and DOM-node locators, off-spine documents, and OCR
+uncertainty classes are later slices on the same engine; nothing here
+writes, and a no-match search exits 0 because coverage, not exit codes,
+carries the answer.
+
 ## The restoration workbench contract (#318, v1.41.0)
 
 The preservation-architecture issue's first deliverable, in repo and on the

@@ -1,5 +1,30 @@
 # bindery-cli Patch Notes
 
+## v1.42.0 (2026-12-28): Bounded passage search with evidence locators (#313)
+
+`bindery search QUERY PATH` queries one book's rendered spine text
+(read-only, stack-free like inspect) and answers with bounded hit rows:
+archive member, spine index, codepoint offsets into the document's
+visible text, a bounded context window, and an advisory heading. Every
+locator is tied to the searched file's sha256 in the envelope.
+
+The honesty rules do the heavy lifting: "no match" and "did not look"
+are different answers -- the coverage block names documents scanned,
+skipped undecodable, and never reached because the hit cap stopped the
+scan mid-book. Literal substring by default (case-insensitive unless
+--case-sensitive), --regex compiles a length-capped pattern (compile
+errors are strict usage errors). Bounds: max-hits 1..500 (default 100),
+context 1..400 characters (default 120). `--json FILE` carries the
+digest-bound envelope with every hit; the human view shows the first 40
+plus the coverage footer.
+
+Locators are member + spine index + visible-text offsets; element-id
+and DOM-node locators, off-spine documents, and OCR uncertainty classes
+are later slices on the same engine (declared in the module and the
+spec section so nobody mistakes this slice for the whole issue).
+
+Suite: 1773 tests.
+
 ## v1.41.0 (2026-12-28): The restoration-workbench capability contract (#318)
 
 The preservation-architecture issue's first deliverable: the contract, on

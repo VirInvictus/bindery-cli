@@ -212,6 +212,7 @@ class TestHelpJson(unittest.TestCase):
                 "inspect",
                 "capabilities",
                 "verify",
+                "search",
                 "library",
                 "observe",
                 "run",
