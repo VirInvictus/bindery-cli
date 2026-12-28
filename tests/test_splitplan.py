@@ -13,7 +13,6 @@ from bindery._splitengine import split_book
 from bindery._splitplan import (
     PlanError,
     draft_plan,
-    load_plan,
     scan_heading_anchors,
     validate_plan,
 )
@@ -55,7 +54,7 @@ def _monolith(path: Path, *, chapters: int = 3) -> Path:
             "book.xhtml": f"<html {XHTML_NS}><head><title>t</title></head><body>{body}</body></html>",
             "other.xhtml": other,
             "nav.xhtml": nav.replace(
-                "<nav ", f"<nav xmlns:epub='http://www.idpf.org/2007/ops' "
+                "<nav ", "<nav xmlns:epub='http://www.idpf.org/2007/ops' "
             ),
             "styles.css": "body { margin: 0; }",
         },
@@ -196,8 +195,6 @@ class TestExecution(unittest.TestCase):
     def test_text_content_preserved_across_outputs(self):
         with tempfile.TemporaryDirectory() as td:
             source, out, _plan, result = self._run(td)
-            with zipfile.ZipFile(source) as z:
-                original = z.read("book.xhtml").decode("utf-8")
             with zipfile.ZipFile(out) as z:
                 joined = "".join(
                     z.read(o["path"]).decode("utf-8") for o in result.outputs
