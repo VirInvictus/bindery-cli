@@ -1,5 +1,49 @@
 # bindery-cli Patch Notes
 
+## v1.47.0 (2026-12-28): Verify markup semantics, links, and nav (#314 slice 2)
+
+`bindery verify` grew the three surfaces slice 1 declared as coverage,
+because "markup not compared" and "references not compared" are exactly
+where a derivation can damage a book that clean validators and equal
+counts never catch:
+
+- **Markup semantics on aligned pairs** (#314): every pair the text
+  aligner already trusts -- 1:1 matches and split/merge runs whose
+  collapsed joins agree -- now compares its formatting fingerprint: the
+  block tag, the formatted runs (em/i/strong/b as one emphasis class,
+  code, ruby, sub/sup, alt text as accessibility content), and the
+  code/verse reading flags. A FULL semantic loss gates: emphasis
+  stripped, inline code flattened, a pre turned prose, a verse section
+  whose verse type is gone, a heading demoted to a paragraph or shifted
+  a level, alt text deleted. Re-wrapping is a reported change, never a
+  veto (retagging em to strong, redistributing one of two emphasized
+  runs). Heading order is evidence: lost/added/reordered counts,
+  reported, never gated.
+- **Linked target equivalence** (#314): internal links compare as
+  resolved target documents, normalized through the movement map the
+  text alignment builds (which candidate document holds each source
+  document's preserved content). A link whose target document the
+  candidate lost, or whose source document's links no longer reach the
+  mapped target, is a loss and gates. Fragments are deliberately not
+  compared -- the reviewed split re-anchors them; that is coverage.
+- **Nav mapping** (#314): the reading TOC (EPUB 3 nav toc, falling back
+  to toc.ncx navMap) compares as (label, mapped target) multisets. A
+  lost nav entry gates; added entries are reported; fragment-only
+  differences are re-anchoring, not compared. The ncx body reads from
+  the archive directly (it is not a content document the loader keeps).
+- **Image multiplicity** (#314): how many manifest items reference each
+  distinct image digest, per side. Usage edits are reported, never
+  gated; only the bytes themselves gate, as in slice 1.
+
+`--strict` now vetoes any of the new gate classes too, and
+`--approve-candidate` binds the whole pass -- text, markup, links, nav,
+assets -- to one candidate SHA-256, so a reviewed repair with an
+approved loss still passes while any other file refuses. Coverage flags
+updated honestly: markup and references moved from "not compared" to
+compared-with-coverage; rendering fidelity stays not-compared.
+
+Suite: 1833 tests.
+
 ## v1.46.0 (2026-12-28): Multi-document split plans (#292/#316 slice)
 
 A plan may name SEVERAL spine documents: the #292 monolith-

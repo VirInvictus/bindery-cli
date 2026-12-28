@@ -3146,12 +3146,13 @@ def run_split(args: argparse.Namespace) -> int:
 
 
 def run_verify(args: argparse.Namespace) -> int:
-    """The source/candidate preservation proof (#314, slice 1): ordered
-    text alignment, asset inventory, and package metadata between two
-    EPUBs. Read-only; floor-clean like inspect (no vir-tui, no cquarry,
-    nothing writes). Exit codes: 0 compared with no unapproved loss, 1
-    loss detected (strict) or a file that cannot be compared, 2 usage
-    errors. Never prompts."""
+    """The source/candidate preservation proof (#314): ordered text
+    alignment, asset inventory, package metadata, markup semantics,
+    linked targets, and nav mapping between two EPUBs. Read-only;
+    floor-clean like inspect (no vir-tui, no cquarry, nothing writes).
+    Exit codes: 0 compared with no unapproved loss, 1 loss detected
+    (strict) or a file that cannot be compared, 2 usage errors. Never
+    prompts."""
     from ._verify import VerifyRefused, compare_books
 
     source = Path(args.source).expanduser()
@@ -3232,11 +3233,46 @@ def _render_verify_summary(report: dict) -> None:
         print("metadata: identical")
     else:
         print("metadata: differs (see --json)")
+    markup = report["markup"]
+    if markup["losses_total"]:
+        print(f"MARKUP LOSS {markup['losses_total']} unit(s):")
+        for row in markup["losses"]:
+            kinds = ",".join(row["kinds"])
+            print(f"  {row['doc']}#{row['index']} [{kinds}]: {row['text'][:80]}")
+        if markup["losses_total"] > len(markup["losses"]):
+            print(
+                f"  ... {markup['losses_total'] - len(markup['losses'])} more (see --json)"
+            )
+    elif markup["changed_units"]:
+        print(
+            f"markup re-wrapped in {markup['changed_units']} unit(s) (reported, not gated)"
+        )
+    links = report["links"]
+    if links["lost_total"]:
+        print(f"LINK TARGETS LOST {links['lost_total']}:")
+        for row in links["lost"]:
+            print(f"  {row['from_candidate_doc']} -> {row['target']} x{row['missing']}")
+    if links["unmapped_links"]:
+        print(
+            f"coverage: {links['unmapped_links']} link(s) in unmapped documents (see --json)"
+        )
+    nav = report["nav"]
+    if nav["lost_total"]:
+        print(f"NAV ENTRIES LOST {nav['lost_total']}:")
+        for row in nav["lost"]:
+            print(f"  {row['label']} -> {row['target']}")
+    if nav["added_total"]:
+        print(f"nav entries added: {nav['added_total']} (reported, not gated)")
+    if report["multiplicity"]["changed_total"]:
+        print(
+            f"image multiplicity changed: {report['multiplicity']['changed_total']} digest(s) (reported, not gated)"
+        )
     coverage = text["coverage"]
     if coverage["source_docs_truncated"] or coverage["candidate_docs_truncated"]:
         print("coverage: unit budget truncated some documents (see --json)")
     print(
-        "coverage: markup semantics and rendering fidelity are not compared in this slice"
+        "coverage: rendering fidelity is not compared; markup losses gate, "
+        "re-wrapping is reported"
     )
 
 
@@ -3749,19 +3785,23 @@ def build_parser() -> argparse.ArgumentParser:
 
     verify = sub.add_parser(
         "verify",
-        help="read-only source/candidate preservation proof: ordered text alignment, asset inventory, package metadata",
+        help="read-only source/candidate preservation proof: text alignment, markup semantics, links/nav, assets, metadata",
         description="Compare an original EPUB with a derived candidate and "
-        "report what the derivation did to the reading content (#314, "
-        "slice 1): block-level text aligned in spine order (split/merge "
-        "aware, pre-formatted blocks byte-exact), every image entry "
-        "hashed (cover-marked entries reported, not gated), and package "
-        "metadata compared. --strict turns loss into a non-zero exit; "
+        "report what the derivation did to the reading content (#314): "
+        "block-level text aligned in spine order (split/merge aware, "
+        "pre-formatted blocks byte-exact), every image entry hashed "
+        "(cover-marked entries reported, not gated), package metadata "
+        "compared, and -- since slice 2 -- markup semantics on aligned "
+        "pairs (emphasis, inline code, verse, heading levels, alt text: "
+        "full losses gate, re-wrapping is reported), internal link "
+        "target equivalence and the reading TOC (nav or ncx) mapped "
+        "through the text alignment, and per-digest image multiplicity "
+        "reported. --strict turns loss into a non-zero exit; "
         "--approve-candidate binds the pass to one exact candidate "
-        "SHA-256. Read-only; nothing writes; markup semantics and "
-        "rendering fidelity are reported as coverage, not compared. "
-        "Exit codes: 0 compared with no unapproved loss, 1 loss detected "
-        "under --strict or a file that cannot be compared, 2 usage "
-        "errors. Never prompts.",
+        "SHA-256. Read-only; nothing writes; rendering fidelity is "
+        "reported as coverage, not compared. Exit codes: 0 compared "
+        "with no unapproved loss, 1 loss detected under --strict or a "
+        "file that cannot be compared, 2 usage errors. Never prompts.",
     )
     verify.add_argument("source", help="the original EPUB file")
     verify.add_argument("candidate", help="the derived EPUB file to check")
