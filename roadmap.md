@@ -63,7 +63,9 @@ epubcheck latency ruling defines; the shipped default is ungated).
   #254/#255/#275 seams)**; #323's typed mode descriptors ride any release
   from there, completing as the family's output contracts stabilize; #322
   (code-listing inventory) joins the first inspection release after #313's
-  locators exist. #314's later slices (markup semantics, nav/reference
+  locators exist. #314's markup/link/nav slices SHIPPED in v1.47.0
+  (2026-12-28); the remainders are (structural deltas, reviewed
+  quality-threshold). Earlier text said: markup semantics, nav/reference
   mapping, structural deltas, the quality-threshold lane) stay open on the
   issue. One parser rule (programmer contracts): everything above builds
   on `_graph.py`, never a second spine/nav parser.

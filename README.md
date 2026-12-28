@@ -47,7 +47,7 @@ bindery doctor                              # checks the installation; always ex
 bindery repair broken.epub                  # probe: report what a repair would change
 bindery repair broken.epub fixed.epub       # write the repaired file
 bindery inspect broken.epub                 # read-only structure report: spine, nav, references
-bindery verify original.epub fixed.epub --strict             # read-only preservation proof for a derived copy
+bindery verify original.epub fixed.epub --strict             # read-only preservation proof: text, markup, links/nav, assets
 bindery library ~/MyLibrary --only fatals --sweep             # dry run over a Calibre library
 bindery library ~/MyLibrary --only fatals --sweep --apply --backup ~/bindery-backups
 ```

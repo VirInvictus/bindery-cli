@@ -1964,16 +1964,34 @@ EPUB 3 `cover-image` properties, resolved to archive members) are
 reported separately because cover resize/replacement is a normal
 reviewed change -- strict gates only on noncover missing images.
 **Package metadata**: title, creator, language, identifier, and EPUB
-version compared as strings and reported, never gated. `--strict` turns
-a loss verdict (dropped text units plus missing noncover images) into
-exit 1, and `--approve-candidate` binds the pass to one exact candidate
-SHA-256 so an approval cannot silently stretch to a different file.
-Markup semantics (emphasis, heading order, accessibility), rendering
-fidelity, and cross-document reference remapping are explicitly NOT
-compared in this slice and are reported as coverage flags, never as
-proof. Verdicts: `identical` (nothing differs anywhere), `loss` (text
-units or noncover images dropped), `changed` (everything else, including
-restructures, reorders, and metadata edits). Exit codes: 0 compared with
+version compared as strings and reported, never gated. **Markup
+semantics** (slice 2, #314): every pair the text aligner trusts --
+1:1 matches and split/merge runs whose collapsed joins agree -- compares
+its formatting fingerprint (block tag, formatted runs, code/verse
+flags); a FULL semantic loss gates (emphasis stripped -- em/i and
+strong/b are one emphasis class, retagging between them is a stress
+change -- inline code flattened, a pre turned prose, a verse type gone,
+a heading demoted or level-shifted, alt text deleted), while
+re-wrapping is a reported change, never a veto; heading order is
+evidence (lost/added/reordered), reported, never gated. **Linked
+target equivalence** (slice 2): internal links compare as resolved
+target documents, normalized through the movement map the text
+alignment builds; a link whose target document the candidate lost, or
+that no longer reaches the mapped target, gates; fragments are
+re-anchoring work, not compared. **Nav mapping** (slice 2): the reading
+TOC (EPUB 3 nav toc, falling back to toc.ncx) compares as (label,
+mapped target) multisets; a lost entry gates, added entries are
+reported, fragment-only differences are not compared. **Image
+multiplicity** (slice 2): manifest reference counts per distinct image
+digest, reported, never gated. `--strict` turns a loss verdict (dropped
+text units, missing noncover images, markup losses, lost link targets,
+lost nav entries) into exit 1, and `--approve-candidate` binds the
+whole pass to one exact candidate SHA-256 so an approval cannot
+silently stretch to a different file. Rendering fidelity is explicitly
+NOT compared and is reported as coverage, never as proof. Verdicts:
+`identical` (nothing differs anywhere), `loss` (any gate-class loss),
+`changed` (everything else, including restructures, reorders, metadata
+edits, and reported-not-gated markup or nav changes). Exit codes: 0 compared with
 no unapproved loss, 1 loss under `--strict` (unless the candidate digest
 is approved) or a file that cannot be compared, 2 usage (a missing path,
 `--json` naming a directory or a path whose parent is not a directory).
@@ -1982,10 +2000,10 @@ of refusing. The human summary is bounded on stdout; `--json FILE`
 writes the digest-bound envelope (both sha256s, the full report,
 coverage). A stack-free verb like inspect: the 3.12/3.13 core install
 runs it (no vir-tui, no cquarry), it never writes, and it never prompts.
-Later slices on the same engine: markup semantics, nav/reference mapping,
-structural deltas, and the reviewed quality-threshold lane (issue #314's
-remainders); modify_epub (cquarry-plugins #130) consumes the verb's JSON
-through a CLI bridge with degrade-to-holds (decided 2026-12-28).
+Later slices on the same engine: structural deltas and the reviewed
+quality-threshold lane (issue #314's remainders); modify_epub
+(cquarry-plugins #130) consumes the verb's JSON through a CLI bridge
+with degrade-to-holds (decided 2026-12-28).
 
 ## Search subcommand (read-only, #313, v1.42.0)
 

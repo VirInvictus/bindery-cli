@@ -299,10 +299,301 @@ class TestStrictGateAndSurface(unittest.TestCase):
                 report["candidate"]["sha256"],
                 hashlib.sha256(b.read_bytes()).hexdigest(),
             )
-            self.assertTrue(report["text"]["coverage"]["markup_not_compared"])
+            # Slice 2 (#314): markup semantics moved from a coverage flag
+            # to a compared surface with its own coverage block.
+            self.assertNotIn("markup_not_compared", report["text"]["coverage"])
+            self.assertTrue(report["markup"]["coverage"]["rendering_not_compared"])
+            self.assertTrue(report["links"]["coverage"]["fragment_not_compared"])
+            self.assertTrue(report["nav"]["coverage"]["fragment_not_compared"])
+            self.assertIn("gated", report["multiplicity"])
             self.assertTrue(report["text"]["coverage"]["rendering_not_compared"])
             # The human summary stays bounded on stdout.
             self.assertIn("verdict:", buf.getvalue())
+
+
+def _twodoc_book(
+    path: Path,
+    body1: str,
+    body2: str,
+    *,
+    nav_labels1: tuple[str, ...] = ("One",),
+    nav_labels2: tuple[str, ...] = ("Two",),
+    img_entries: dict[str, bytes] | None = None,
+    img_refs1: str = "",
+    img_refs2: str = "",
+    img_manifest: str = "",
+) -> Path:
+    """A two-spine-doc EPUB with a nav document, for the slice-2
+    semantics fixtures (#314)."""
+    entries = {
+        "c1.xhtml": _doc(body1, title="one"),
+        "c2.xhtml": _doc(body2, title="two"),
+        "nav.xhtml": _doc(
+            '<nav epub:type="toc"><ol>'
+            + "".join(
+                f'<li><a href="c1.xhtml">{label}</a></li>' for label in nav_labels1
+            )
+            + "".join(
+                f'<li><a href="c2.xhtml">{label}</a></li>' for label in nav_labels2
+            )
+            + "</ol></nav>",
+            title="contents",
+        ),
+    }
+    entries.update(img_entries or {})
+    manifest = (
+        '<item id="c1" href="c1.xhtml" media-type="application/xhtml+xml"/>'
+        '<item id="c2" href="c2.xhtml" media-type="application/xhtml+xml"/>'
+        '<item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" '
+        'properties="nav"/>' + img_manifest
+    )
+    spine = '<itemref idref="c1"/><itemref idref="c2"/>'
+    return build_epub(path, _opf(manifest, spine), entries)
+
+
+class TestMarkupSemantics(unittest.TestCase):
+    """Slice 2 (#314): markup semantics on aligned pairs. Full semantic
+    losses gate under strict; re-wrapping is reported, never gated."""
+
+    def test_emphasis_dropped_is_a_markup_loss_and_strict_refuses(self):
+        with tempfile.TemporaryDirectory() as td:
+            a = _book(Path(td) / "a.epub", body="<p>plain <em>loud</em> end.</p>")
+            b = _book(Path(td) / "b.epub", body="<p>plain loud end.</p>")
+            report = compare_books(a, b, strict=True)
+            self.assertEqual(report["text"]["lost_total"], 0)
+            self.assertEqual(report["markup"]["losses_total"], 1)
+            self.assertEqual(report["markup"]["losses"][0]["kinds"], ["emphasis-lost"])
+            self.assertEqual(report["verdict"], "loss")
+            self.assertEqual(cli.main(["verify", str(a), str(b), "--strict"]), 1)
+            digest = hashlib.sha256(b.read_bytes()).hexdigest()
+            rc = cli.main(
+                ["verify", str(a), str(b), "--strict", "--approve-candidate", digest]
+            )
+            self.assertEqual(rc, 0)
+
+    def test_emphasis_added_is_reported_not_gated(self):
+        with tempfile.TemporaryDirectory() as td:
+            a = _book(Path(td) / "a.epub", body="<p>plain words end.</p>")
+            b = _book(Path(td) / "b.epub", body="<p>plain <em>words</em> end.</p>")
+            report = compare_books(a, b, strict=True)
+            self.assertEqual(report["markup"]["losses_total"], 0)
+            self.assertEqual(report["markup"]["changed_units"], 1)
+            self.assertEqual(report["verdict"], "changed")
+            self.assertEqual(cli.main(["verify", str(a), str(b), "--strict"]), 0)
+
+    def test_retagged_emphasis_is_reported_not_gated(self):
+        # em -> strong keeps semantics present; a reviewed strip may
+        # redistribute. Only the full loss of a tag gates.
+        with tempfile.TemporaryDirectory() as td:
+            a = _book(Path(td) / "a.epub", body="<p>plain <em>loud</em> end.</p>")
+            b = _book(
+                Path(td) / "b.epub", body="<p>plain <strong>loud</strong> end.</p>"
+            )
+            report = compare_books(a, b, strict=True)
+            self.assertEqual(report["markup"]["losses_total"], 0)
+            self.assertEqual(report["markup"]["changed_units"], 1)
+            self.assertEqual(cli.main(["verify", str(a), str(b), "--strict"]), 0)
+
+    def test_partial_emphasis_kept_is_not_gated(self):
+        # Two emphasized runs, one kept: redistribution, not loss.
+        with tempfile.TemporaryDirectory() as td:
+            a = _book(
+                Path(td) / "a.epub",
+                body="<p><em>one</em> and <em>two</em> end.</p>",
+            )
+            b = _book(
+                Path(td) / "b.epub",
+                body="<p>one and <em>two</em> end.</p>",
+            )
+            report = compare_books(a, b, strict=True)
+            self.assertEqual(report["markup"]["losses_total"], 0)
+            self.assertEqual(cli.main(["verify", str(a), str(b), "--strict"]), 0)
+
+    def test_heading_demotion_is_a_markup_loss(self):
+        with tempfile.TemporaryDirectory() as td:
+            a = _book(Path(td) / "a.epub", body="<h2>Chapter</h2><p>body.</p>")
+            b = _book(Path(td) / "b.epub", body="<p>Chapter</p><p>body.</p>")
+            report = compare_books(a, b, strict=True)
+            kinds = report["markup"]["losses"][0]["kinds"]
+            self.assertEqual(kinds, ["heading-lost"])
+            self.assertEqual(cli.main(["verify", str(a), str(b), "--strict"]), 1)
+
+    def test_heading_level_shift_is_a_markup_loss(self):
+        with tempfile.TemporaryDirectory() as td:
+            a = _book(Path(td) / "a.epub", body="<h2>Chapter</h2><p>body.</p>")
+            b = _book(Path(td) / "b.epub", body="<h3>Chapter</h3><p>body.</p>")
+            report = compare_books(a, b, strict=True)
+            kinds = report["markup"]["losses"][0]["kinds"]
+            self.assertEqual(kinds, ["heading-level-2-to-3"])
+
+    def test_heading_order_rearrangement_is_reported_not_gated(self):
+        with tempfile.TemporaryDirectory() as td:
+            a = _book(
+                Path(td) / "a.epub",
+                body="<h2>One</h2><p>a.</p><h2>Two</h2><p>b.</p>",
+            )
+            b = _book(
+                Path(td) / "b.epub",
+                body="<h2>Two</h2><p>b.</p><h2>One</h2><p>a.</p>",
+            )
+            report = compare_books(a, b, strict=True)
+            self.assertEqual(report["text"]["lost_total"], 0)
+            self.assertEqual(report["markup"]["losses_total"], 0)
+            self.assertGreater(report["markup"]["heading_order"]["reordered"], 0)
+            self.assertFalse(report["markup"]["heading_order"]["gated"])
+            self.assertEqual(cli.main(["verify", str(a), str(b), "--strict"]), 0)
+
+    def test_inline_code_loss_gates(self):
+        with tempfile.TemporaryDirectory() as td:
+            a = _book(Path(td) / "a.epub", body="<p>run <code>x = 1</code> now.</p>")
+            b = _book(Path(td) / "b.epub", body="<p>run x = 1 now.</p>")
+            report = compare_books(a, b, strict=True)
+            kinds = report["markup"]["losses"][0]["kinds"]
+            self.assertEqual(kinds, ["code-lost"])
+            self.assertEqual(cli.main(["verify", str(a), str(b), "--strict"]), 1)
+
+    def test_alt_text_loss_gates(self):
+        with tempfile.TemporaryDirectory() as td:
+            a = _book(
+                Path(td) / "a.epub",
+                body='<p>see <img src="i.png" alt="a chart"/> here.</p>',
+            )
+            b = _book(
+                Path(td) / "b.epub",
+                body='<p>see <img src="i.png" alt=""/> here.</p>',
+            )
+            report = compare_books(a, b, strict=True)
+            kinds = report["markup"]["losses"][0]["kinds"]
+            self.assertEqual(kinds, ["accessibility-lost"])
+            self.assertEqual(cli.main(["verify", str(a), str(b), "--strict"]), 1)
+
+
+class TestLinksAndNav(unittest.TestCase):
+    """Slice 2 (#314): linked target equivalence and the reading TOC,
+    mapped through the text alignment."""
+
+    def test_link_target_retargeted_is_a_loss(self):
+        with tempfile.TemporaryDirectory() as td:
+            a = _twodoc_book(
+                Path(td) / "a.epub",
+                '<p>first <a href="c2.xhtml">second doc</a> end.</p>',
+                "<p>second content unique here.</p>",
+            )
+            b = _twodoc_book(
+                Path(td) / "b.epub",
+                '<p>first <a href="c1.xhtml">second doc</a> end.</p>',
+                "<p>second content unique here.</p>",
+            )
+            report = compare_books(a, b, strict=True)
+            self.assertEqual(report["links"]["lost_total"], 1)
+            self.assertEqual(
+                report["links"]["lost"][0]["from_candidate_doc"], "c1.xhtml"
+            )
+            self.assertEqual(cli.main(["verify", str(a), str(b), "--strict"]), 1)
+
+    def test_links_preserved_through_a_split(self):
+        # The split moves content into new documents; the link follows
+        # the mapped origin, so a clean split is not link loss.
+        with tempfile.TemporaryDirectory() as td:
+            a = _twodoc_book(
+                Path(td) / "a.epub",
+                '<p>first <a href="c2.xhtml">second doc</a> end.</p>',
+                "<p>second half alpha.</p><p>second half beta.</p>",
+            )
+            b = _twodoc_book(
+                Path(td) / "b.epub",
+                '<p>first <a href="c2.xhtml">second doc</a> end.</p>',
+                "<p>second half alpha.</p><p>second half beta.</p>",
+            )
+            report = compare_books(a, b, strict=True)
+            self.assertEqual(report["links"]["lost_total"], 0)
+            self.assertEqual(report["verdict"], "identical")
+            self.assertEqual(cli.main(["verify", str(a), str(b), "--strict"]), 0)
+
+    def test_nav_entry_lost_gates_and_added_is_reported(self):
+        with tempfile.TemporaryDirectory() as td:
+            a = _twodoc_book(
+                Path(td) / "a.epub",
+                "<p>first words.</p>",
+                "<p>second words.</p>",
+                nav_labels1=("One",),
+                nav_labels2=("Two",),
+            )
+            b = _twodoc_book(
+                Path(td) / "b.epub",
+                "<p>first words.</p>",
+                "<p>second words.</p>",
+                nav_labels1=("One",),
+                nav_labels2=("Two", "Extra"),
+            )
+            report = compare_books(a, b, strict=True)
+            self.assertEqual(report["nav"]["lost_total"], 0)
+            self.assertEqual(report["nav"]["added_total"], 1)
+            self.assertEqual(report["verdict"], "changed")
+            self.assertEqual(cli.main(["verify", str(a), str(b), "--strict"]), 0)
+            # The reverse direction loses a nav entry.
+            report_back = compare_books(b, a, strict=True)
+            self.assertEqual(report_back["nav"]["lost_total"], 1)
+            self.assertEqual(cli.main(["verify", str(b), str(a), "--strict"]), 1)
+
+
+class TestMultiplicity(unittest.TestCase):
+    """Slice 2 (#314): per-digest manifest reference counts. Usage edits
+    are reported, never gated; only the bytes themselves gate."""
+
+    def test_multiplicity_drop_is_reported_not_gated(self):
+        img_manifest = (
+            '<item id="i1" href="i.png" media-type="image/png"/>'
+            '<item id="i2" href="dup/i.png" media-type="image/png"/>'
+        )
+        with tempfile.TemporaryDirectory() as td:
+            a = _twodoc_book(
+                Path(td) / "a.epub",
+                '<p>first <img src="../i.png" alt="chart"/> words.</p>',
+                '<p>second <img src="../dup/i.png" alt="chart"/> words.</p>',
+                img_entries={"i.png": PNG, "dup/i.png": PNG},
+                img_manifest=img_manifest,
+            )
+            b = _twodoc_book(
+                Path(td) / "b.epub",
+                '<p>first <img src="../i.png" alt="chart"/> words.</p>',
+                "<p>second words.</p>",
+                img_entries={"i.png": PNG},
+                img_manifest='<item id="i1" href="i.png" media-type="image/png"/>',
+            )
+            report = compare_books(a, b, strict=True)
+            self.assertEqual(report["multiplicity"]["changed_total"], 1)
+            row = report["multiplicity"]["changed"][0]
+            self.assertEqual(row["source_items"], 2)
+            self.assertEqual(row["candidate_items"], 1)
+            self.assertFalse(report["multiplicity"]["gated"])
+            # The manifest entry went away with its bytes: the missing
+            # noncover image is the gate, multiplicity is evidence.
+            self.assertEqual(report["verdict"], "loss")
+
+    def test_multiplicity_identical_when_bytes_and_counts_match(self):
+        img_manifest = (
+            '<item id="i1" href="i.png" media-type="image/png"/>'
+            '<item id="i2" href="dup/i.png" media-type="image/png"/>'
+        )
+        with tempfile.TemporaryDirectory() as td:
+            a = _twodoc_book(
+                Path(td) / "a.epub",
+                '<p>first <img src="../i.png" alt="chart"/> words.</p>',
+                '<p>second <img src="../dup/i.png" alt="chart"/> words.</p>',
+                img_entries={"i.png": PNG, "dup/i.png": PNG},
+                img_manifest=img_manifest,
+            )
+            b = _twodoc_book(
+                Path(td) / "b.epub",
+                '<p>first <img src="../i.png" alt="chart"/> words.</p>',
+                '<p>second <img src="../dup/i.png" alt="chart"/> words.</p>',
+                img_entries={"i.png": PNG, "dup/i.png": PNG},
+                img_manifest=img_manifest,
+            )
+            report = compare_books(a, b, strict=True)
+            self.assertEqual(report["multiplicity"]["changed_total"], 0)
+            self.assertEqual(report["verdict"], "identical")
 
 
 if __name__ == "__main__":
