@@ -1,0 +1,588 @@
+"""The restoration-workbench capability contract (#318).
+
+The architecture issue's first deliverable, in one place: the declared
+profile vocabulary and its read-only detection, the operation x feature
+impact matrix, and the conformance fixture plan. The contract document
+lives in spec.md ("The restoration workbench contract"); this module is
+its machine surface, so CLI, TUI and agent consumers all read the same
+statuses instead of each carrying a private copy of what Bindery can
+safely do.
+
+Three rules hold throughout:
+
+* **Derive, never restate.** The mechanical rows are derived from the
+  repair registry (`_repair_options._REPAIRS`), the same list `--help
+  repairs` renders. A new RepairSpec appears in the matrix with no
+  edit here; hand-maintained knowledge is limited to the code-to-edge
+  map and the planned surgical rows.
+* **Unknown is a hold, not a clean bill.** Profile detection reports
+  what the package declares and what the grammar shows; every
+  contradiction or legacy shape lands in `holds`, and a held feature
+  downgrades affected operations at classification time
+  (`effective_classification`) instead of silently repairing.
+* **Statuses are facts about proof instruments.** `supported-proven`
+  means the acceptance bars and the verify engine prove the outcome;
+  `supported-after-review` means a human consents to a documented
+  loss; `inspect-only` means Bindery reports and does not change;
+  `unsupported-or-unsafe` means refuse. Nothing here executes an
+  operation: this module classifies, the repair engine and the review
+  issues (#290/#291/#316) act.
+"""
+
+from __future__ import annotations
+
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from bindery._audit_book import Book
+
+from bindery._repair_options import _REPAIRS
+
+CONTRACT_VERSION = 1
+
+# The classification vocabulary (#318: "supported and proven / supported
+# only after explicit review / inspect-only / unsupported or unsafe").
+CLASSIFICATIONS = (
+    "supported-proven",
+    "supported-after-review",
+    "inspect-only",
+    "unsupported-or-unsafe",
+)
+
+# The controlled feature-edge vocabulary. Every matrix row names the
+# edges its edit can touch; a profile hold names the edges it freezes,
+# and an operation whose edges intersect a hold is downgraded before it
+# runs (the policy, not a per-flag opinion).
+FEATURE_EDGES = (
+    "markup",
+    "stylesheet",
+    "package-opf",
+    "container",
+    "nav-toc",
+    "ncx",
+    "metadata",
+    "references",
+    "images",
+    "fonts",
+    "spine",
+    "text-content",
+    "pagination",
+    "scripting",
+    "overlays",
+    "encryption",
+    "zip-structure",
+)
+
+# EPUBCheck code families to feature edges. Codes outside the map stay
+# unmapped in the row rather than guessed (`edges_unknown`).
+_CODE_EDGES: dict[str, tuple[str, ...]] = {
+    "HTM": ("markup",),
+    "CSS": ("stylesheet",),
+    "OPF": ("package-opf", "metadata"),
+    "NCX": ("ncx", "nav-toc"),
+    "PKG": ("zip-structure", "container"),
+    "RSC": ("references", "spine"),
+}
+
+# The profile vocabulary. `mixed-legacy` covers OEB/unknown/absent
+# version declarations (#318: an explicit classify/hold case, never an
+# automatic upgrade); EPUB 3.4's CRD is an advisory marker, not a
+# repair trigger.
+PROFILE_NAMES = (
+    "epub2",
+    "epub3",
+    "mixed-legacy",
+    "undecidable",
+)
+
+PROFILE_VARIANTS = (
+    "reflowable",
+    "fixed-layout",
+    "scripted",
+    "overlays",
+    "multi-rootfile",
+)
+
+# The advisory ceiling: a declared version above this line is recorded
+# and held (draft rules never force edits or strip legacy constructs).
+_ADVISORY_VERSION = (3, 4)
+
+
+def classify_profile(book: Book) -> dict[str, Any]:
+    """Declared profile detection from the loader's own evidence: the
+    parsed package, the manifest rows, nav/NCX presence, and the
+    protection flags. Read-only; builds on the one inspection graph
+    parser (#312) and reads the already-parsed OPF the loader owns. A
+    damaged book classifies like any other; its damage is evidence."""
+    opf = book.opf
+    declared_raw = (opf.get("version") or "").strip() if opf is not None else ""
+    declared = None
+    if declared_raw:
+        try:
+            major, _, minor = declared_raw.partition(".")
+            declared = (int(major), int(minor or 0))
+        except ValueError:
+            declared = None
+
+    properties: list[str] = []
+    media_types: set[str] = set()
+    if opf is not None:
+        ns = "{http://www.idpf.org/2007/opf}"
+        for item in opf.iter(f"{ns}item"):
+            props = (item.get("properties") or "").split()
+            properties.extend(props)
+            if item.get("media-type"):
+                media_types.add(item.get("media-type"))
+    propset = set(properties)
+
+    # Grammar signals: a nav document marks EPUB 3 grammar even when the
+    # version attribute disagrees; a guide element is EPUB 2 legacy
+    # (allowed, but it names the declared grammar as the authority).
+    has_nav = bool(book.nav)
+    has_ncx = bool(book.ncx_path)
+    has_guide = opf is not None and opf.find(f"{opf_namespace(opf)}guide") is not None
+
+    holds: list[str] = []
+    if declared is None:
+        if declared_raw:
+            holds.append(f"unparseable version attribute: {declared_raw!r}")
+        else:
+            holds.append("no version attribute")
+    if len(book.rootfiles) > 1:
+        holds.append(f"multiple rootfiles ({len(book.rootfiles)}): rendition ambiguity")
+    if "scripted" in propset:
+        holds.append(
+            "scripted content declared: script payloads and DOM-dependent "
+            "markup are frozen for surgery"
+        )
+    if "overlay" in propset or "application/smil+xml" in media_types:
+        holds.append(
+            "media overlays declared: SMIL targets and their text markup "
+            "are frozen for surgery"
+        )
+    if declared is not None and declared[0] == 2 and has_nav:
+        holds.append("declared EPUB 2 but a nav document is present")
+    if declared is not None and declared[0] == 3 and has_guide:
+        # EPUB 3 allows a legacy guide; recorded as grammar mixing, not
+        # an error (#318: read the declared grammar, do not infer).
+        holds.append("declared EPUB 3 with a legacy guide element")
+    if declared is not None and declared >= _ADVISORY_VERSION:
+        holds.append(
+            f"declared EPUB {declared_raw}: advisory profile above the "
+            "stable baseline (3.3); draft rules never drive edits"
+        )
+    if book.encrypted:
+        holds.append("encryption.xml present; protection classification governs")
+
+    if declared is None:
+        name = "undecidable"
+    elif declared[0] == 2:
+        name = "epub2"
+    elif declared[0] == 3:
+        name = "epub3"
+    else:
+        name = "mixed-legacy"
+
+    variants: list[str] = []
+    if "rendition:layout" in _meta_properties(book) or propset & {
+        "fixed-format-layout"
+    }:
+        variants.append("fixed-layout")
+    if propset & {"scripted"}:
+        variants.append("scripted")
+    if propset & {"overlay"} or "application/smil+xml" in media_types:
+        variants.append("overlays")
+    if len(book.rootfiles) > 1:
+        variants.append("multi-rootfile")
+    if not variants:
+        variants.append("reflowable")
+
+    return {
+        "declared_version": declared_raw or None,
+        "profile": name,
+        "variants": variants,
+        "grammar": {
+            "nav": has_nav,
+            "ncx": has_ncx,
+            "guide": has_guide,
+            "nav_properties_declared": "nav" in propset,
+        },
+        "features": {
+            "scripted": "scripted" in propset,
+            "mathml": "mathml" in propset,
+            "svg": "svg" in propset,
+            "remote_resources": "remote-resources" in propset,
+            "media_overlays": "overlay" in propset
+            or "application/smil+xml" in media_types,
+            "smil_documents": sum(
+                1 for mt in media_types if mt == "application/smil+xml"
+            ),
+        },
+        "holds": holds,
+        "evidence": {
+            "rootfiles": len(book.rootfiles),
+            "manifest_properties": sorted(propset),
+            "encrypted_entries": len(book.encrypted),
+        },
+    }
+
+
+def opf_namespace(opf: Any) -> str:
+    """The package element's own namespace (EPUB 2 and EPUB 3 share the
+    OPF namespace; reading it instead of assuming one keeps mixed books
+    honest)."""
+    if opf.tag.startswith("{"):
+        return "{" + opf.tag[1:].partition("}")[0] + "}"
+    return ""
+
+
+def _meta_properties(book: Book) -> set[str]:
+    """The `meta[property=...]` values in package metadata (the EPUB 3
+    rendition properties, e.g. rendition:layout)."""
+    out: set[str] = set()
+    if book.opf is None:
+        return out
+    ns = f"{opf_namespace(book.opf)}meta"
+    for meta in book.opf.iter(ns):
+        prop = meta.get("property")
+        if prop:
+            out.add(prop)
+    return out
+
+
+def _edges_for_codes(codes: tuple[str, ...]) -> tuple[list[str], list[str]]:
+    """(edges, unknown) for a spec's clearable codes: the code family
+    names the surface the edit touches. Unmapped codes are reported,
+    never guessed into an edge."""
+    edges: list[str] = []
+    unknown: list[str] = []
+    for code in codes:
+        family = code.split("-")[0]
+        mapped = _CODE_EDGES.get(family)
+        if mapped:
+            for edge in mapped:
+                if edge not in edges:
+                    edges.append(edge)
+        else:
+            unknown.append(code)
+    return edges, unknown
+
+
+def _mechanical_row(spec: Any) -> dict[str, Any]:
+    """One matrix row derived from a RepairSpec. The classification is
+    the acceptance bar restated in contract vocabulary; the proof
+    instrument names the machinery that enforces it (spec.md's three
+    acceptance bars, the structural veto, and the verify verb)."""
+    if spec.lossy:
+        classification = "supported-after-review"
+        proof = "no-worse bar + recorded lossy consent (--apply-lossy in run phase1)"
+    elif spec.acceptance == "no_worse":
+        classification = "supported-proven"
+        proof = "no-worse bar (epubcheck before/after counts)"
+    elif spec.acceptance == "delimiter":
+        classification = "supported-proven"
+        proof = "delimiter bar (fires only on its own measured fix)"
+    else:
+        classification = "supported-proven"
+        proof = "gate bar (measured improvement) + structural veto + verify verb"
+    edges, unknown = _edges_for_codes(spec.codes)
+    if not edges:
+        # A repair with no clearable codes still edits text markup
+        # through the transforms; say so instead of shipping an edgeless
+        # row.
+        edges = ["text-content", "markup"]
+    return {
+        "operation": spec.dest,
+        "flag": "--" + (spec.flag_field or spec.dest).replace("_", "-"),
+        "family": "mechanical-repair",
+        "summary": spec.summary,
+        "classification": classification,
+        "acceptance": spec.acceptance,
+        "lossy": spec.lossy,
+        "edges": edges,
+        "edges_unknown": unknown,
+        "counters": list(spec.counters),
+        "write_set": ["candidate archive rewrite"],
+        "evidence_required": ["epubcheck before/after", "source/candidate sha256"],
+        "proof": proof,
+    }
+
+
+# The reviewed surgical families, declared as the contract's planned
+# rows (#318 coordinates #288-#292 and #312-#317; these rows state what
+# each family may become and what proof it must carry BEFORE it exists,
+# so a consumer never mistakes a planned row for a shipped verb).
+_PLANNED_OPERATIONS: tuple[dict[str, Any], ...] = (
+    {
+        "operation": "chapter-split",
+        "family": "reviewed-surgery",
+        "issue": 291,
+        "summary": "execute a reviewed, source-bound chapter split plan",
+        "classification": "inspect-only",
+        "write_set": ["staged candidate archive (planned)"],
+        "edges": ["spine", "nav-toc", "ncx", "references", "markup", "package-opf"],
+        "requires": "versioned plan bound to source sha256 with per-boundary approval (#290)",
+        "proof": "gate + verify verb on the staged candidate + reference remap evidence",
+    },
+    {
+        "operation": "monolith-restructure",
+        "family": "reviewed-surgery",
+        "issue": 292,
+        "summary": "reviewed restructuring of severely flattened books",
+        "classification": "inspect-only",
+        "write_set": ["staged candidate archive (planned)"],
+        "edges": ["spine", "nav-toc", "ncx", "references", "markup", "package-opf"],
+        "requires": "a #290 plan and the #291 engine; never inferred from size targets",
+        "proof": "gate + verify verb on the staged candidate + outline evidence",
+    },
+    {
+        "operation": "spine-restoration",
+        "family": "reviewed-surgery",
+        "issue": 316,
+        "summary": "restore misplaced, orphaned or missing navigation content",
+        "classification": "inspect-only",
+        "write_set": ["staged candidate archive (planned)"],
+        "edges": ["spine", "nav-toc", "ncx", "package-opf"],
+        "requires": "per-item review; missing source content is re-source, never invention",
+        "proof": "gate + verify verb + nav/NCX mapping evidence",
+    },
+    {
+        "operation": "differential-render",
+        "family": "reviewed-surgery",
+        "issue": 321,
+        "summary": "offline local render comparison of affected pages/sections",
+        "classification": "inspect-only",
+        "write_set": ["staged candidate archive (planned)"],
+        "edges": ["stylesheet", "markup", "images", "pagination"],
+        "requires": "frozen network and scripts; renderer limits recorded, never claimed away",
+        "proof": "compared-environment record; features the renderer cannot prove stay flagged",
+    },
+)
+
+
+def operation_matrix() -> list[dict[str, Any]]:
+    """The full operation x feature impact matrix: derived mechanical
+    rows first (registry order), then the planned surgical rows."""
+    rows = [_mechanical_row(spec) for spec in _REPAIRS]
+    rows.extend(dict(row) for row in _PLANNED_OPERATIONS)
+    return rows
+
+
+# Which feature edges each profile hold freezes. A hold freezes its
+# edge: an operation touching a frozen edge downgrades to inspect-only
+# until a reviewed path exists for it (#318: "Unknown feature presence
+# or unresolved dependency blocks affected surgery").
+_HOLD_EDGES: dict[str, tuple[str, ...]] = {
+    # Substring keys matched against the hold text: a scripted or
+    # overlay book freezes markup-level edits (the transforms rewrite
+    # the documents those features depend on), an encryption hold
+    # freezes protected payloads, and a multiple-rootfile hold freezes
+    # package surgery (which rootfile is the authority is unresolved).
+    "scripted": ("scripting", "markup", "text-content"),
+    "overlays": ("overlays", "markup", "text-content"),
+    "encryption": ("encryption", "fonts"),
+    "multiple rootfiles": ("package-opf",),
+}
+
+
+def effective_classification(row: dict[str, Any], profile: dict[str, Any]) -> str:
+    """The row's classification for one classified book: a held feature
+    downgrades every operation whose edges it freezes. Nothing upgrades:
+    holds can only make an operation more conservative. This REPORTS
+    the contract's stance; it never enforces anything -- the repair
+    engine's own gates are unchanged, and protection refusals keep
+    outranking every flag."""
+    frozen: set[str] = set()
+    for hold in profile.get("holds", ()):
+        for key, edges in _HOLD_EDGES.items():
+            if key in hold:
+                frozen.update(edges)
+    if frozen and set(row.get("edges", ())) & frozen:
+        return "inspect-only"
+    return row["classification"]
+
+
+# The conformance fixture plan (#318: "Minimal supported fixtures").
+# Status `shipped` names a builder the suite already exercises;
+# `planned` names the owning lane. Fixtures are synthetic or licensed;
+# no private-collection book ever ships (the observe census is the
+# opt-in, read-only real-library instrument, not a corpus).
+FIXTURE_PLAN: tuple[dict[str, str], ...] = (
+    {
+        "name": "clean-epub2",
+        "purpose": "EPUB 2/OPS+OPF 2.0.1 baseline control",
+        "status": "planned",
+        "owner": "tests/test_capabilities.py",
+    },
+    {
+        "name": "clean-epub3",
+        "purpose": "EPUB 3.3 baseline control",
+        "status": "planned",
+        "owner": "tests/test_capabilities.py",
+    },
+    {
+        "name": "ncx-only",
+        "purpose": "EPUB 2 navigation without a nav document",
+        "status": "planned",
+        "owner": "tests/test_capabilities.py",
+    },
+    {
+        "name": "nav-and-ncx",
+        "purpose": "EPUB 3 nav plus legacy NCX",
+        "status": "planned",
+        "owner": "tests/test_capabilities.py",
+    },
+    {
+        "name": "fallback-chain",
+        "purpose": "manifest fallback chains incl. cycles",
+        "status": "planned",
+        "owner": "planned lane (#318 corpus)",
+    },
+    {
+        "name": "monolith",
+        "purpose": "one XHTML holding many chapters",
+        "status": "planned",
+        "owner": "planned lane (#289 census exists; corpus fixture pending)",
+    },
+    {
+        "name": "chapter-spanning-chunks",
+        "purpose": "one chapter across physical files",
+        "status": "planned",
+        "owner": "planned lane (#290/#291)",
+    },
+    {
+        "name": "nonlinear-notes",
+        "purpose": "footnote/endnote documents off the linear spine",
+        "status": "planned",
+        "owner": "planned lane (#316)",
+    },
+    {
+        "name": "moved-headings",
+        "purpose": "anchors and heading drift evidence",
+        "status": "planned",
+        "owner": "planned lane (#288)",
+    },
+    {
+        "name": "missing-nav-content-present",
+        "purpose": "nav absent, content intact: a repair target, not a loss",
+        "status": "planned",
+        "owner": "planned lane (#316)",
+    },
+    {
+        "name": "truly-missing-content",
+        "purpose": "a hold/refusal case, never filled",
+        "status": "planned",
+        "owner": "planned lane (#316)",
+    },
+    {
+        "name": "duplicate-id",
+        "purpose": "manifest and HTML id collisions",
+        "status": "planned",
+        "owner": "planned lane (#318 corpus)",
+    },
+    {
+        "name": "rich-text-profiles",
+        "purpose": "poetry/code/RTL tables: never graded against a chapter-per-file ideal",
+        "status": "planned",
+        "owner": "planned lane (#288 profiles)",
+    },
+    {
+        "name": "fixed-layout",
+        "purpose": "rendition:layout pre-paginated profile",
+        "status": "planned",
+        "owner": "planned lane (#321)",
+    },
+    {
+        "name": "svg-mathml",
+        "purpose": "linked SVG and MathML content",
+        "status": "planned",
+        "owner": "planned lane (#318 corpus)",
+    },
+    {
+        "name": "font-obfuscated",
+        "purpose": "declared obfuscation: protected-path refusals",
+        "status": "shipped",
+        "owner": "tests/test_protection.py",
+    },
+    {
+        "name": "encryption-descriptor",
+        "purpose": "encryption.xml classification and refusals",
+        "status": "shipped",
+        "owner": "tests/test_protection.py",
+    },
+    {
+        "name": "malformed-zip",
+        "purpose": "damaged container: evidence, not a crash",
+        "status": "shipped",
+        "owner": "tests (loader/inspect suites)",
+    },
+    {
+        "name": "smil-overlays",
+        "purpose": "media overlays: inspect/hold",
+        "status": "planned",
+        "owner": "planned lane (#318 corpus)",
+    },
+    {
+        "name": "scripted-item",
+        "purpose": "scripted content: never executed, held for surgery",
+        "status": "planned",
+        "owner": "planned lane (#318 corpus)",
+    },
+    {
+        "name": "remote-resource",
+        "purpose": "remote references recorded, never fetched",
+        "status": "planned",
+        "owner": "planned lane (#318 corpus)",
+    },
+    {
+        "name": "multiple-rootfiles",
+        "purpose": "rendition ambiguity hold",
+        "status": "planned",
+        "owner": "tests/test_capabilities.py",
+    },
+    {
+        "name": "version-grammar-contradiction",
+        "purpose": "declared version vs grammar mismatch",
+        "status": "planned",
+        "owner": "tests/test_capabilities.py",
+    },
+    {
+        "name": "advisory-version-34",
+        "purpose": "EPUB 3.4 CRD advisory marker",
+        "status": "planned",
+        "owner": "tests/test_capabilities.py",
+    },
+)
+
+
+def capabilities_document(book: Book | None = None) -> dict[str, Any]:
+    """The whole contract as one JSON-shape document. With a book, the
+    profile classification and the per-operation effective
+    classifications ride along; without one, the static contract."""
+    matrix = operation_matrix()
+    doc: dict[str, Any] = {
+        "tool": "bindery",
+        "contract": "restoration-workbench",
+        "contract_version": CONTRACT_VERSION,
+        "classifications": list(CLASSIFICATIONS),
+        "feature_edges": list(FEATURE_EDGES),
+        "profiles": {
+            "names": list(PROFILE_NAMES),
+            "variants": list(PROFILE_VARIANTS),
+            "advisory_ceiling": "3.3 stable; 3.4 CRD recorded, never enforce",
+        },
+        "operations": matrix,
+        "fixtures": [dict(row) for row in FIXTURE_PLAN],
+    }
+    if book is not None:
+        profile = classify_profile(book)
+        doc["profile"] = profile
+        doc["effective"] = [
+            {
+                "operation": row["operation"],
+                "declared": row["classification"],
+                "effective": effective_classification(row, profile),
+            }
+            for row in matrix
+        ]
+    return doc

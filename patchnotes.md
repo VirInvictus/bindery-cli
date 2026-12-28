@@ -1,5 +1,43 @@
 # bindery-cli Patch Notes
 
+## v1.41.0 (2026-12-28): The restoration-workbench capability contract (#318)
+
+The preservation-architecture issue's first deliverable: the contract, on
+the CLI and in the spec. `bindery capabilities [PATH] [--json]` emits one
+read-only machine document:
+
+- **Profiles**: declared-version and grammar detection from the loader's
+  own evidence (the one-parser rule holds for classification too): the
+  `epub2`/`epub3`/`mixed-legacy`/`undecidable` vocabulary, variants for
+  fixed layout, scripted content, media overlays and multiple rootfiles,
+  contradiction holds (declared 2.0 with a nav document; a legacy guide
+  under a declared 3), advisory holds above the 3.3 stable baseline
+  (a declared 3.4 CRD never drives edits), and encryption/multi-rootfile
+  holds. Unknown is a hold, never a clean bill.
+- **The operation x feature impact matrix**: one row per operation,
+  DERIVED from the repair registry (a new RepairSpec needs no edit
+  here), each naming flag, classification, acceptance bar, feature
+  edges, write set, evidence required, and proof instrument; the
+  reviewed surgical families (#290/#291/#292/#316/#321) are declared
+  inspect-only planned rows with owning issues, required plan
+  contracts, and the proof each must carry before it exists.
+- **Holds freeze surgery** (as reporting, not enforcement): a scripted
+  or overlay hold freezes markup-level edits; an encryption hold
+  freezes protected payloads; a multiple-rootfile hold freezes package
+  surgery. `effective_classification` downgrades per book and never
+  upgrades; the repair engine's gates are unchanged.
+- **The fixture plan**: the minimal supported conformance corpus, each
+  fixture with a status and an owning test or lane (obfuscated fonts,
+  encryption descriptors and the damaged-ZIP case are shipped; the rest
+  name their lanes). Fixtures stay synthetic or licensed; no private
+  collection content ships.
+
+Suite 1766 + the new contract tests (profile classification over
+synthetic fixtures, matrix derivation pinned to the registry, the
+no-upgrade downgrade direction, and the document shape). The formerly
+parked surgery issues (#291, #292, #316, #317, #321) now build against
+the shipped contract.
+
 ## v1.40.0 (2026-12-28): Add the source/candidate preservation proof (verify verb)
 
 Spine A of the 2026-12-27 ecosystem unlock plan (issue #314, slice 1: the batch shape; slice ownership, scope, and the modify_epub consumption bridge decided with Brandon, 2026-12-28). Validator counts and resolved-spine counts never proved unchanged reading content; the new `bindery verify SOURCE CANDIDATE` verb reports what a derived copy actually did to it, and `--strict` turns loss into a refused candidate.

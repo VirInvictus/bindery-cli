@@ -1897,6 +1897,73 @@ structural deltas, and the reviewed quality-threshold lane (issue #314's
 remainders); modify_epub (cquarry-plugins #130) consumes the verb's JSON
 through a CLI bridge with degrade-to-holds (decided 2026-12-28).
 
+## The restoration workbench contract (#318, v1.41.0)
+
+The preservation-architecture issue's first deliverable, in repo and on the
+CLI: `bindery capabilities [PATH] [--json]` emits one machine document with
+the declared profile vocabulary, the operation x feature impact matrix, and
+the conformance fixture plan; the prose contract lives in this section and
+in the module (`src/bindery/_capabilities.py`). The verb is read-only and
+stack-free like inspect. It classifies; it never executes an operation.
+
+**Profiles.** Detection reads the loader's own evidence, never a second
+parser: the parsed package's version attribute, the manifest's declared
+properties, nav/NCX presence, and the protection flags. The vocabulary is
+`epub2`, `epub3`, `mixed-legacy` (OEB, unknown, or contradictory
+declarations), and `undecidable`; variants record fixed layout, scripted
+content, media overlays, and multiple rootfiles. Declared version and
+grammar are kept separate: a package declaring 2.0 that ships a nav
+document is a recorded contradiction, not an automatic re-declaration.
+EPUB 3.3 is the stable baseline; a declared 3.4 (the CRD) is an advisory
+hold, and draft rules never drive edits or strip legacy constructs. Every
+uncertain or legacy shape lands in `holds`; unknown is a hold, never a
+clean bill.
+
+**The matrix.** One row per operation. Mechanical repairs are DERIVED from
+the repair registry (the same `_REPAIRS` list `--help repairs` renders), so
+a new RepairSpec appears in the matrix with no edit to the contract module;
+hand-maintained knowledge is limited to the code-family-to-edge map and the
+planned surgical rows. Each row names: its flag, summary, classification
+(`supported-proven`, `supported-after-review`, `inspect-only`,
+`unsupported-or-unsafe`), acceptance bar, feature edges (a controlled
+vocabulary: markup, stylesheet, package-opf, container, nav-toc, ncx,
+metadata, references, images, fonts, spine, text-content, pagination,
+scripting, overlays, encryption, zip-structure), write set, evidence
+required, and the proof instrument (the three acceptance bars, the
+structural veto, the verify verb, the recorded lossy consent). Codes a row
+cannot map stay in `edges_unknown` rather than guessed into an edge. The
+reviewed surgical families (#290/#291 split plans and execution, #292
+monolith restructuring, #316 spine surgery, #321 differential rendering)
+are declared as `inspect-only` planned rows with their owning issues, their
+required plan contracts, and the proof each must carry BEFORE it exists, so
+no consumer mistakes a planned row for a shipped verb.
+
+**Holds freeze surgery.** A profile hold freezes the feature edges it
+names: a scripted or overlay book freezes markup-level edits (the
+transforms rewrite the documents those features depend on); an encryption
+hold freezes protected payloads (protection refusals still outrank every
+flag, unchanged); a multiple-rootfile hold freezes package surgery until
+the rendition ambiguity resolves. `effective_classification(row, profile)`
+downgrades affected rows per book and never upgrades anything. This
+REPORTS the contract's stance; the repair engine's own gates are
+unchanged, and no shipped behavior regresses (issue #318: "Unknown feature
+presence or unresolved dependency blocks affected surgery" -- the
+reporting is the contract; enforcement arrives with the reviewed paths
+that own each surgery).
+
+**The corpus.** The fixture plan names the minimal supported fixture set
+(clean EPUB 2 and 3 controls, NCX-only, nav+NCX, fallback chains, the
+monolith and chapter-spanning-chunks shapes, nonlinear notes, damaged and
+duplicate cases, rich-text profiles, fixed layout, SVG/MathML, obfuscated
+fonts, encryption descriptors, SMIL, scripted items, remote resources,
+multiple rootfiles, version-grammar contradictions, the advisory 3.4
+marker), each with a status and an owning test or lane. Fixtures are
+synthetic or licensed; no private-collection book ships. The real-library
+instrument stays observe: opt-in, read-only, hash-keyed census. A
+validator-clean file alone is not sufficient: the matrix's proof column
+names the instrument that proves each operation, and the corpus exists so
+that instrument is exercised against the shapes real libraries carry.
+
 ## Observe subcommand (read-only census)
 
 `bindery observe PATH [--output FILE] [--against FILE] [--workers N] [--limit N]

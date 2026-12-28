@@ -433,3 +433,28 @@ patchnotes entry that shipped it.
   `ValueError`/`sqlite3.Error`/`OSError` tuples do not admit it, and an
   exception raised inside one except handler's suite never reaches a
   sibling handler.
+
+## The capability contract module (v1.41.0)
+
+- `_capabilities.py` is the machine surface of the restoration-workbench
+  contract (#318); spec.md carries the prose. The mechanical matrix rows
+  are DERIVED from `_repair_options._REPAIRS` at call time: adding a
+  RepairSpec extends the matrix with no edit here, and renaming a dest
+  breaks the matrix rather than silently drifting from the registry.
+  Anything that must stay hand-maintained lives in exactly two places:
+  `_CODE_EDGES` (epubcheck code family -> feature edges) and
+  `_PLANNED_OPERATIONS` (the reviewed surgical rows with owning
+  issues). Never add a third hand-written copy of repair knowledge.
+- `effective_classification(row, profile)` REPORTS policy, it does not
+  enforce it: the repair engine's acceptance bars, structural veto, and
+  protection refusals are unchanged. Holds only ever downgrade a row
+  toward the more restrictive end of `CLASSIFICATIONS`; a test pins the
+  no-upgrade direction for every row. Hold matching is substring
+  membership against the stable prefixes `classify_profile` writes;
+  rename a hold phrase and you must revisit `_HOLD_EDGES`.
+- `classify_profile` reads only loader-owned evidence (the parsed OPF,
+  the manifest properties, nav/NCX presence, protection flags). It must
+  never open the archive again or re-parse documents: the one-parser
+  rule applies to profile detection exactly as it does to the audit
+  battery. Version attributes parse leniently and a parse failure is a
+  hold, never a guessed re-declaration.
