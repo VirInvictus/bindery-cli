@@ -199,79 +199,108 @@ def load_plan(path: str | Path) -> dict[str, Any]:
     return data
 
 
-def validate_plan(plan: dict[str, Any], *, source_sha256: str, book: Book) -> str:
-    """Full validation against the actual source bytes. Returns the one
-    planned document's archive path; every refusal is a PlanError that
-    says exactly what is wrong."""
+def validate_plan(plan: dict[str, Any], *, source_sha256: str, book: Book) -> list[str]:
+    """Full validation against the actual source bytes. Returns the
+    planned documents' archive paths in plan order; every refusal is a
+    PlanError that says exactly what is wrong. Document reordering
+    stays refused (spine order is the reading order); a plan may now
+    name SEVERAL spine documents (the #292/#316 slice: restructure a
+    monolith and a second flattened doc in one reviewed run)."""
     if plan.get("source_sha256") != source_sha256:
         raise PlanError(
             "the plan's source_sha256 does not match this file: the plan is "
             "bound to the exact bytes it was authored against"
         )
     splits = plan.get("splits")
-    if not isinstance(splits, list) or len(splits) != 1:
+    if not isinstance(splits, list) or not splits:
         raise PlanError(
-            "slice 1 executes exactly one planned document per plan "
-            f"(got {len(splits) if isinstance(splits, list) else 'non-list'})"
+            f"the plan carries no splits ({len(splits) if isinstance(splits, list) else 'non-list'})"
         )
-    split = splits[0]
-    if not isinstance(split, dict):
-        raise PlanError("splits[0] must be an object")
+    spine_order = {doc: i for i, doc in enumerate(book.spine)}
+    seen_docs: set[str] = set()
+    last_spine_index = -1
+    planned: list[str] = []
+    for split_index, split in enumerate(splits):
+        where = f"splits[{split_index}]"
+        if not isinstance(split, dict):
+            raise PlanError(f"{where} must be an object")
+        doc = split.get("doc")
+        if not isinstance(doc, str) or doc not in book.spine:
+            raise PlanError(
+                f"{where}: planned doc {doc!r} is not a spine document of this book"
+            )
+        if doc in seen_docs:
+            raise PlanError(f"{where}: {doc!r} is planned twice")
+        seen_docs.add(doc)
+        if spine_order[doc] <= last_spine_index:
+            raise PlanError(
+                f"{where}: {doc!r} sits before the previously planned "
+                "document in the spine; plans execute in spine order and "
+                "never reorder the reading sequence"
+            )
+        last_spine_index = spine_order[doc]
+        planned.append(doc)
+        _validate_split(split, book, where=f"{where}")
+    return planned
+
+
+def _validate_split(split: dict[str, Any], book: Book, *, where: str) -> None:
+    """One planned document's validation (the per-doc half of the old
+    single-doc check; the error paths are unchanged)."""
     doc = split.get("doc")
-    if not isinstance(doc, str) or doc not in book.spine:
-        raise PlanError(f"planned doc {doc!r} is not a spine document of this book")
     stem = split.get("output_stem")
     if not isinstance(stem, str) or not re.fullmatch(r"[A-Za-z0-9._-]+", stem):
-        raise PlanError("output_stem must be a non-empty [A-Za-z0-9._-]+ file-stem")
+        raise PlanError(
+            f"{where}.output_stem must be a non-empty [A-Za-z0-9._-]+ file-stem"
+        )
     boundaries = split.get("boundaries")
     if not isinstance(boundaries, list) or not boundaries:
-        raise PlanError("the plan carries no boundaries: nothing to split")
+        raise PlanError(f"{where} carries no boundaries: nothing to split")
     doc_text = book.docs.get(doc, "")
     prev = -1
     for index, boundary in enumerate(boundaries):
-        where = f"boundaries[{index}]"
+        where_b = f"{where}.boundaries[{index}]"
         if not isinstance(boundary, dict):
-            raise PlanError(f"{where} must be an object")
+            raise PlanError(f"{where_b} must be an object")
         offset = boundary.get("offset")
         if not isinstance(offset, int) or offset <= prev:
             raise PlanError(
-                f"{where}.offset must be a positive integer, strictly "
+                f"{where_b}.offset must be a positive integer, strictly "
                 "greater than the previous boundary's"
             )
         prev = offset
         context = boundary.get("context")
         if not isinstance(context, str) or not context:
-            raise PlanError(f"{where}.context must be a non-empty string")
+            raise PlanError(f"{where_b}.context must be a non-empty string")
         actual = doc_text[offset : offset + len(context)]
         if actual != context:
             raise PlanError(
-                f"{where}: the context fingerprint does not match the "
+                f"{where_b}: the context fingerprint does not match the "
                 "document text at that offset; the plan is stale or the "
                 "offset was hand-edited"
             )
         if offset >= len(doc_text) or not _at_heading_start(doc_text, offset):
             raise PlanError(
-                f"{where}: the offset does not point at a heading start "
+                f"{where_b}: the offset does not point at a heading start "
                 "tag; splits happen at heading elements only"
             )
         if doc_text[:offset].strip() == "":
             raise PlanError(
-                f"{where}: the offset sits at the start of the document "
+                f"{where_b}: the offset sits at the start of the document "
                 "body; that boundary would cut an empty first chapter"
             )
         if boundary.get("approved") is not True:
             raise PlanError(
-                f"{where}: boundary is not approved. A split runs only "
+                f"{where_b}: boundary is not approved. A split runs only "
                 "on explicit per-boundary human approval -- there is no "
                 "approve-all."
             )
         approver = boundary.get("approver")
         if not isinstance(approver, str) or not approver.strip():
-            raise PlanError(f"{where}.approver must name who approved it")
+            raise PlanError(f"{where_b}.approver must name who approved it")
         title = boundary.get("title")
         if not isinstance(title, str) or not title.strip():
-            raise PlanError(f"{where}.title names the output chapter title")
-    return doc
+            raise PlanError(f"{where_b}.title names the output chapter title")
 
 
 def _at_heading_start(doc_text: str, offset: int) -> bool:

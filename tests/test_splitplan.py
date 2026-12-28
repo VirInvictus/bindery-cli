@@ -169,7 +169,7 @@ class TestExecution(unittest.TestCase):
         book = load_book(path)
         doc = validate_plan(plan, source_sha256=_file_sha(path), book=book)
         out = Path(td) / "candidate.epub"
-        result = split_book(path, plan, doc=doc, output=out)
+        result = split_book(path, plan, docs=[doc], output=out)
         return path, out, plan, result
 
     def test_candidate_exists_and_carries_outputs(self):
@@ -258,8 +258,126 @@ class TestExecution(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             source, out, plan, _result = self._run(td)
             with self.assertRaises(ValueError):
-                split_book(source, plan, doc="book.xhtml", output=out)
+                split_book(source, plan, docs=["book.xhtml"], output=out)
 
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestMultiDocumentPlans(unittest.TestCase):
+    """The #292/#316 slice: a plan may name SEVERAL spine documents;
+    reordering and duplicate docs stay refused."""
+
+    def _two_flat_docs(self, path: Path) -> Path:
+        body_a = "".join(
+            f'<h1 id="a-ch{i}">Part {i}</h1><p>Doc one section {i} prose.</p>'
+            for i in range(1, 3)
+        )
+        body_b = "".join(
+            f'<h1 id="b-ch{i}">Appendix {i}</h1><p>Doc two section {i} prose.</p>'
+            for i in range(1, 3)
+        )
+        opf = (
+            '<?xml version="1.0"?><package xmlns="http://www.idpf.org/2007/opf" '
+            'version="3.0" unique-identifier="id"><metadata/><manifest>'
+            '<item id="d1" href="d1.xhtml" media-type="application/xhtml+xml"/>'
+            '<item id="d2" href="d2.xhtml" media-type="application/xhtml+xml"/>'
+            '</manifest><spine><itemref idref="d1"/><itemref idref="d2"/></spine></package>'
+        )
+        return build_epub(
+            path,
+            opf,
+            {
+                "d1.xhtml": f"<html {XHTML_NS}><head><title>d1</title></head><body>{body_a}</body></html>",
+                "d2.xhtml": f"<html {XHTML_NS}><head><title>d2</title></head><body>{body_b}</body></html>",
+            },
+            opf_path="book.opf",
+        )
+
+    def _plan_for(self, path: Path, docs: list[str]) -> dict:
+        book = load_book(path)
+        plan = {
+            "plan_version": 1,
+            "source_sha256": _file_sha(path),
+            "created": "",
+            "reviewer": "tester",
+            "splits": [],
+        }
+        for n, doc in enumerate(docs):
+            text = book.docs.get(doc, "")
+            anchors, _partial = scan_heading_anchors(text)
+            boundaries = [
+                {
+                    "offset": a.offset,
+                    "level": a.level,
+                    "context": text[a.offset : a.offset + 60],
+                    "title": a.text,
+                    "approved": True,
+                    "approver": "tester",
+                    "note": "",
+                }
+                for a in anchors
+                if a.level == 1 and text[: a.offset].strip()
+            ]
+            plan["splits"].append(
+                {
+                    "doc": doc,
+                    "output_stem": f"part{n + 1}",
+                    "boundaries": boundaries,
+                }
+            )
+        return plan
+
+    def test_multi_doc_plan_validates_and_executes(self):
+        with tempfile.TemporaryDirectory() as td:
+            path = self._two_flat_docs(Path(td) / "src.epub")
+            plan = self._plan_for(path, ["d1.xhtml", "d2.xhtml"])
+            book = load_book(path)
+            docs = validate_plan(plan, source_sha256=_file_sha(path), book=book)
+            self.assertEqual(docs, ["d1.xhtml", "d2.xhtml"])
+            out = Path(td) / "candidate.epub"
+            result = split_book(path, plan, docs=docs, output=out)
+            # Each 2-chapter doc yields 3 segments (front matter + the
+            # space between the two boundaries + the tail).
+            self.assertGreaterEqual(len(result.outputs), 4)
+            with zipfile.ZipFile(out) as z:
+                names = set(z.namelist())
+        self.assertNotIn("d1.xhtml", names)
+        self.assertNotIn("d2.xhtml", names)
+        self.assertIn("part1-001.xhtml", names)
+        self.assertIn("part2-001.xhtml", names)
+
+    def test_reordered_plan_refuses(self):
+        with tempfile.TemporaryDirectory() as td:
+            path = self._two_flat_docs(Path(td) / "src.epub")
+            plan = self._plan_for(path, ["d2.xhtml", "d1.xhtml"])
+            book = load_book(path)
+            with self.assertRaises(PlanError):
+                validate_plan(plan, source_sha256=_file_sha(path), book=book)
+
+    def test_duplicate_doc_refuses(self):
+        with tempfile.TemporaryDirectory() as td:
+            path = self._two_flat_docs(Path(td) / "src.epub")
+            plan = self._plan_for(path, ["d1.xhtml"])
+            plan["splits"].append(dict(plan["splits"][0]))
+            book = load_book(path)
+            with self.assertRaises(PlanError):
+                validate_plan(plan, source_sha256=_file_sha(path), book=book)
+
+    def test_multi_doc_cross_references_remap(self):
+        with tempfile.TemporaryDirectory() as td:
+            path = self._two_flat_docs(Path(td) / "src.epub")
+            plan = self._plan_for(path, ["d1.xhtml", "d2.xhtml"])
+            book = load_book(path)
+            docs = validate_plan(plan, source_sha256=_file_sha(path), book=book)
+            out = Path(td) / "candidate.epub"
+            split_book(path, plan, docs=docs, output=out)
+            with zipfile.ZipFile(out) as z:
+                opf = z.read("book.opf").decode("utf-8")
+        self.assertIn("d1-s001", opf)
+        self.assertIn("d2-s001", opf)
+        self.assertNotIn('idref="d1"', opf)
+        self.assertNotIn('idref="d2"', opf)
+        self.assertIn('href="part1-001.xhtml"', opf)
+        self.assertIn('href="part2-001.xhtml"', opf)

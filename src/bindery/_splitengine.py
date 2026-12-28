@@ -84,67 +84,93 @@ def split_book(
     source: Path,
     plan: dict[str, Any],
     *,
-    doc: str,
+    docs: list[str],
     output: Path,
 ) -> SplitResult:
-    """Execute a validated plan: read the source archive, cut the
-    planned document, write the candidate. `output` must not exist."""
+    """Execute a validated plan: read the source archive, cut every
+    planned document (in the plan's spine order), write the candidate.
+    `output` must not exist."""
     if output.exists():
         raise ValueError(f"refusing to overwrite {output}; pick a new candidate path")
     result = SplitResult()
     with zipfile.ZipFile(source) as zin:
         names = zin.namelist()
-        if doc not in names:
-            raise ValueError(f"planned doc {doc!r} is not in the archive")
-        raw = zin.read(doc).decode("utf-8")
-        boundaries = sorted(plan["splits"][0]["boundaries"], key=lambda b: b["offset"])
-        cuts = [b["offset"] for b in boundaries]
-        titles = [b["title"] for b in boundaries]
-
-        head, body_open, body_close, body = _decompose(raw)
-        segments = _segments(raw, cuts, body_open)
-
-        out_dir = doc.rsplit("/", 1)[0] if "/" in doc else ""
-        stem = plan["splits"][0]["output_stem"]
-        suffix = _suffix_of(doc)
-        new_names = [
-            "/".join(filter(None, [out_dir, f"{stem}-{i + 1:03d}{suffix}"]))
-            for i in range(len(segments))
-        ]
-
-        # id -> output file, for fragment remapping
+        # --- per-doc cutting: each planned doc yields its outputs ------
+        # id -> output file across ALL outputs (a fragment that moved
+        # anywhere in the plan resolves to the file holding it)
         id_map: dict[str, str] = {}
-        for seg_text, new_name in zip(segments, new_names, strict=True):
-            for element_id in _collect_ids(seg_text):
-                id_map.setdefault(element_id, new_name)
-
         id_rewrites: dict[str, str] = {}
         written: dict[str, str] = {}
-        for index, (seg_text, new_name) in enumerate(
-            zip(segments, new_names, strict=True)
-        ):
-            title = titles[index] if index < len(titles) else f"Part {index + 1}"
-            fixed = _rewrite_own_links(seg_text, doc, new_name, id_map, id_rewrites)
-            out_doc = f"{head}{body_open}{fixed}{body_close}"
-            written[new_name] = out_doc
-            result.outputs.append(
-                {
-                    "path": new_name,
-                    "title": title,
-                    "sha256": hashlib.sha256(out_doc.encode("utf-8")).hexdigest(),
-                    "bytes": len(out_doc.encode("utf-8")),
-                }
-            )
+        replaced_docs: list[str] = []
+        opf_new_texts: dict[str, str] = {}
+        outputs_by_doc: dict[str, list[str]] = {}
+        titles_by_doc: dict[str, list[str]] = {}
+        for split in plan["splits"]:
+            doc = split["doc"]
+            if doc not in names:
+                raise ValueError(f"planned doc {doc!r} is not in the archive")
+            raw = zin.read(doc).decode("utf-8")
+            boundaries = sorted(split["boundaries"], key=lambda b: b["offset"])
+            cuts = [b["offset"] for b in boundaries]
+            titles = [b["title"] for b in boundaries]
 
+            head, body_open, body_close, _body = _decompose(raw)
+            segments = _segments(raw, cuts, body_open)
+
+            out_dir = doc.rsplit("/", 1)[0] if "/" in doc else ""
+            stem = split["output_stem"]
+            suffix = _suffix_of(doc)
+            new_names = [
+                "/".join(filter(None, [out_dir, f"{stem}-{i + 1:03d}{suffix}"]))
+                for i in range(len(segments))
+            ]
+            if any(n in written or n in names for n in new_names):
+                raise ValueError(
+                    f"output name collision for {doc!r}; give the plan a "
+                    "distinct output_stem"
+                )
+
+            for seg_text, new_name in zip(segments, new_names, strict=True):
+                for element_id in _collect_ids(seg_text):
+                    id_map.setdefault(element_id, new_name)
+
+            for index, (seg_text, new_name) in enumerate(
+                zip(segments, new_names, strict=True)
+            ):
+                title = titles[index] if index < len(titles) else f"Part {index + 1}"
+                fixed = _rewrite_own_links(seg_text, doc, new_name, id_map, id_rewrites)
+                out_doc = f"{head}{body_open}{fixed}{body_close}"
+                written[new_name] = out_doc
+                result.outputs.append(
+                    {
+                        "path": new_name,
+                        "title": title,
+                        "sha256": hashlib.sha256(out_doc.encode("utf-8")).hexdigest(),
+                        "bytes": len(out_doc.encode("utf-8")),
+                    }
+                )
+            replaced_docs.append(doc)
+            outputs_by_doc[doc] = new_names
+            titles_by_doc[doc] = titles
+
+        # --- package surgery over the replaced set ----------------------
         opf_name = _find_opf(zin)
         if opf_name is None:
             raise ValueError("no OPF package found; the archive is not an EPUB")
         opf_text = zin.read(opf_name).decode("utf-8")
-        new_opf = _rewrite_opf(
-            opf_text, doc, new_names, titles, id_map, result, opf_dir=_dir_of(opf_name)
-        )
+        opf_dir = _dir_of(opf_name)
+        for _split, doc in zip(plan["splits"], replaced_docs, strict=True):
+            opf_new_texts[opf_name] = _rewrite_opf(
+                opf_new_texts.get(opf_name, opf_text),
+                doc,
+                outputs_by_doc[doc],
+                titles_by_doc[doc],
+                id_map,
+                result,
+                opf_dir=opf_dir,
+            )
         rewritten_docs = _rewrite_references(
-            zin, doc, new_names, id_map, written, id_rewrites
+            zin, replaced_docs, id_map, written, id_rewrites
         )
 
         with zipfile.ZipFile(output, "w") as zout:
@@ -155,10 +181,10 @@ def split_book(
                 info.external_attr = zin.getinfo(name).external_attr
                 if name == "mimetype":
                     info.compress_type = zipfile.ZIP_STORED
-                if name == opf_name:
-                    zout.writestr(info, new_opf)
-                elif name == doc:
-                    for new_name in new_names:
+                if name in opf_new_texts:
+                    zout.writestr(info, opf_new_texts[name])
+                elif name in replaced_docs:
+                    for new_name in outputs_by_doc[name]:
                         out_info = zipfile.ZipInfo(
                             new_name, date_time=zin.getinfo(name).date_time
                         )
@@ -257,20 +283,20 @@ def _rewrite_own_links(
 
 def _rewrite_references(
     zin: zipfile.ZipFile,
-    doc: str,
-    new_names: list[str],
+    docs: list[str],
     id_map: dict[str, str],
     written: dict[str, str],
     id_rewrites: dict[str, str],
 ) -> dict[str, str]:
-    """Rewrite doc#fragment hrefs in the book's OTHER content documents
-    (and across the new outputs) to the output that now holds them."""
-    import re as _re
-
+    """Rewrite docs#fragment hrefs (any planned document's fragments)
+    in the book's OTHER content documents and across the new outputs,
+    to the output that now holds each target."""
     out: dict[str, str] = {}
-    doc_base = _basename(doc)
-    pattern = _re.compile(
-        r'(href\s*=\s*["\'])([^"\']*' + _re.escape(doc_base) + r'#)([^"\']+)(["\'])'
+    doc_bases = [_basename(d) for d in docs]
+    pattern = re.compile(
+        r'(href\s*=\s*["\'])([^"\']*(?:'
+        + "|".join(_re_escape(b) for b in doc_bases)
+        + r')#)([^"\']+)(["\'])'
     )
 
     def sub(m: re.Match[str]) -> str:
@@ -278,12 +304,11 @@ def _rewrite_references(
         new_doc = id_map.get(frag)
         if new_doc is None:
             return m.group(0)
-        id_rewrites[f"{doc_base}#{frag}"] = f"{_basename(new_doc)}#{frag}"
+        id_rewrites[f"{m.group(2)}{frag}"] = f"{_basename(new_doc)}#{frag}"
         return f"{m.group(1)}{_basename(new_doc)}#{frag}{m.group(4)}"
 
-    seen = set(new_names)
     for name in zin.namelist():
-        if name.endswith((".xhtml", ".html", ".htm")) and name not in seen:
+        if name.endswith((".xhtml", ".html", ".htm")) and name not in written:
             try:
                 text = zin.read(name).decode("utf-8")
             except (UnicodeDecodeError, KeyError):
@@ -296,8 +321,11 @@ def _rewrite_references(
         new_text, count = pattern.subn(sub, text)
         if count:
             out[new_name] = new_text
-            seen.add(new_name)
     return out
+
+
+def _re_escape(text: str) -> str:
+    return re.escape(text)
 
 
 def _rewrite_opf(

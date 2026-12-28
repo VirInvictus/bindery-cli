@@ -3068,15 +3068,18 @@ def run_plan_check(args: argparse.Namespace) -> int:
     sha, _size = _file_digest(source)
     try:
         book = load_book(source)
-        doc = validate_plan(plan, source_sha256=sha, book=book)
+        docs = validate_plan(plan, source_sha256=sha, book=book)
     except (PlanError, ValueError) as e:
         print(f"INVALID: {e}", file=sys.stderr)
         return 1
-    boundaries = len(plan["splits"][0]["boundaries"])
-    approved = sum(1 for b in plan["splits"][0]["boundaries"] if b.get("approved"))
+    boundaries = sum(len(s["boundaries"]) for s in plan["splits"])
+    approved = sum(
+        1 for s in plan["splits"] for b in s["boundaries"] if b.get("approved")
+    )
     print(
-        f"valid: {boundaries} boundar(y) plan for {doc} ({approved} approved, "
-        "all must be approved to run), bound to " + sha[:12] + "..."
+        f"valid: {boundaries} boundar(y) plan across {len(docs)} document(s) "
+        f"({', '.join(docs)}); {approved} approved, all must be approved "
+        "to run; bound to " + sha[:12] + "..."
     )
     return 0
 
@@ -3109,12 +3112,12 @@ def run_split(args: argparse.Namespace) -> int:
     sha, _size = _file_digest(source)
     try:
         book = load_book(source)
-        doc = validate_plan(plan, source_sha256=sha, book=book)
+        docs = validate_plan(plan, source_sha256=sha, book=book)
     except (PlanError, ValueError) as e:
         print(f"REFUSED: {e}", file=sys.stderr)
         return 1
     try:
-        result = split_book(source, plan, doc=doc, output=output)
+        result = split_book(source, plan, docs=docs, output=output)
     except (ValueError, KeyError) as e:
         print(f"error: the engine refused: {e}", file=sys.stderr)
         return 1

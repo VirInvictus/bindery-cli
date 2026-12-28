@@ -1,5 +1,30 @@
 # bindery-cli Patch Notes
 
+## v1.46.0 (2026-12-28): Multi-document split plans (#292/#316 slice)
+
+A plan may name SEVERAL spine documents: the #292 monolith-
+restructuring and #316 spine-restoration slices now execute in ONE
+reviewed run instead of one plan per document.
+
+- `bindery plan draft` still drafts one document at a time; the JSON
+  schema takes multiple `splits` rows, and `bindery plan check`
+  validates them together.
+- Plans execute strictly in SPINE ORDER: a plan naming documents out
+  of order, or the same document twice, refuses with the reason -- the
+  reading sequence is never reordered.
+- Each planned document validates exactly as before (sha256 binding,
+  context fingerprints, per-boundary approval, named approvers).
+- Outputs tie explicitly to their planned document (no stem-prefix
+  guessing), fragment references remap across ALL outputs from ALL
+  planned documents, and the manifest item and spine itemref fan out
+  per document at each original position. Every other archive entry
+  stays byte-identical.
+
+The engine still stops at the candidate; install remains the separate
+gated conversation.
+
+Suite: 1819 tests.
+
 ## v1.45.0 (2026-12-28): Finding deltas and source-bound repair plans (#315)
 
 The repair-evidence issue's seams become a contract:
