@@ -67,15 +67,16 @@ epubcheck latency ruling defines; the shipped default is ungated).
   mapping, structural deltas, the quality-threshold lane) stay open on the
   issue. One parser rule (programmer contracts): everything above builds
   on `_graph.py`, never a second spine/nav parser.
-- **Parked pending #318 (planned 2026-12-27):** #291 (reviewed split execution),
-  #292 (monolith restructuring), #316 (deep spine surgery), #317 (the review
-  console), #321 (differential rendering) are write-path surgery, rendering
-  comparison, or the UI over them. #318's own ordering line gates them: proof
-  and safe install land before expanded surgery, so #314 (the preservation
-  proof) sequences with or immediately before #291, not after it. #318 itself
-  (the architectural contract, capability matrix, and conformance fixture
-  corpus) is its own docs-and-corpus lane, authored in parallel; its in-repo
-  preconditions (#319, #320) are already shipped.
+- **#318 shipped as the capability contract (v1.41.0, 2026-12-28):**
+  `bindery capabilities` emits the declared profile vocabulary (with
+  contradiction/advisory holds), the operation x feature impact matrix
+  derived from the repair registry, the planned surgical rows for
+  #290/#291/#292/#316/#321, and the fixture plan; the prose contract
+  lives in spec.md. The formerly parked rows (#291, #292, #316, #317,
+  #321) now build against the shipped contract; #318's remaining
+  deliverable, the conformance fixture corpus itself, grows lane by
+  lane (the plan names each fixture's owner). #314 (the preservation
+  proof) landed first per the ordering line; #313 + #288 stay next.
 - **#278 (plugin discovery index)** stays the external adoption lane: the
   in-repo artifacts are ready (docs/plugin.md), and the MobileRead listing
   (below) is the maintainer's manual step after a real-Calibre GUI smoke test.

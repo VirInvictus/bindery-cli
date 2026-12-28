@@ -663,6 +663,8 @@ class _HelpJsonAction(argparse.Action):
                     "approved) or a file that cannot be compared; 2 usage "
                     "(missing path, --json naming a directory or a "
                     "non-directory parent)",
+                    "capabilities": "0 emitted the contract; 1 could not "
+                    "open the book; 2 usage (path is not a file)",
                 },
             },
             "calibre_gates": [
@@ -2630,6 +2632,81 @@ def run_inspect(args: argparse.Namespace) -> int:
     return 0
 
 
+def run_capabilities(args: argparse.Namespace) -> int:
+    """The restoration-workbench capability contract (#318), read-only
+    and floor-clean like inspect: the profile vocabulary, the operation
+    x feature impact matrix, and the fixture plan, plus -- when a book
+    is named -- its declared profile and every operation's effective
+    classification under that profile's holds."""
+    from bindery._capabilities import capabilities_document
+
+    book = None
+    source = None
+    if args.path is not None:
+        path = Path(args.path).expanduser()
+        if not path.is_file():
+            print(f"error: {path} is not a file.", file=sys.stderr)
+            return 2
+        digest = hashlib.sha256()
+        size = 0
+        with path.open("rb") as f:
+            for chunk in iter(lambda: f.read(1 << 20), b""):
+                digest.update(chunk)
+                size += len(chunk)
+        try:
+            book = load_book(path)
+        except Exception as e:
+            print(
+                f"error: cannot classify {path.name}: {type(e).__name__}: {e}",
+                file=sys.stderr,
+            )
+            return 1
+        source = {"path": str(path), "sha256": digest.hexdigest(), "bytes": size}
+    doc = capabilities_document(book)
+    if source is not None:
+        doc["source"] = source
+    doc["version"] = __version__
+    if args.json:
+        print(json.dumps(doc, indent=1))
+        return 0
+    counts: dict[str, int] = {}
+    for row in doc["operations"]:
+        counts[row["classification"]] = counts.get(row["classification"], 0) + 1
+    print(f"restoration-workbench contract v{doc['contract_version']}")
+    print(
+        f"operations: {len(doc['operations'])} ("
+        + ", ".join(f"{name}: {count}" for name, count in sorted(counts.items()))
+        + ")"
+    )
+    planned = [row for row in doc["operations"] if row["family"] != "mechanical-repair"]
+    if planned:
+        print("planned surgical rows:")
+        for row in planned:
+            print(f"  {row['operation']} (#{row['issue']}): {row['summary']}")
+    shipped = [row for row in doc["fixtures"] if row["status"] == "shipped"]
+    print(
+        f"fixtures: {len(doc['fixtures'])} planned "
+        f"({len(shipped)} shipped, {len(doc['fixtures']) - len(shipped)} planned lanes)"
+    )
+    if doc.get("profile"):
+        p = doc["profile"]
+        print(f"profile: {p['declared_version'] or 'undeclared'} -> {p['profile']}")
+        if p["variants"]:
+            print(f"  variants: {', '.join(p['variants'])}")
+        for hold in p["holds"]:
+            print(f"  hold: {hold}")
+        downgrades = [
+            row for row in doc["effective"] if row["effective"] != row["declared"]
+        ]
+        if downgrades:
+            print("effective downgrades under holds:")
+            for row in downgrades:
+                print(f"  {row['operation']}: {row['declared']} -> {row['effective']}")
+        else:
+            print("  no effective downgrades under holds")
+    return 0
+
+
 def run_verify(args: argparse.Namespace) -> int:
     """The source/candidate preservation proof (#314, slice 1): ordered
     text alignment, asset inventory, and package metadata between two
@@ -3173,6 +3250,33 @@ def build_parser() -> argparse.ArgumentParser:
         "instead of the whole-book summary",
     )
     inspect.set_defaults(func=run_inspect)
+
+    capabilities = sub.add_parser(
+        "capabilities",
+        help="read-only restoration-workbench contract: profile vocabulary, operation matrix, fixture plan (#318)",
+        description="Emit the restoration-workbench capability contract as one "
+        "machine document: the declared profile vocabulary, the operation x "
+        "feature impact matrix (derived from the repair registry, so a new "
+        "RepairSpec needs no edit here), the planned surgical rows with their "
+        "owning issues, and the conformance fixture plan. With a book path, "
+        "the declared profile classification and the per-operation effective "
+        "classifications (profile holds downgrade affected operations) ride "
+        "along. Pure evidence: nothing here writes or executes an operation. "
+        "Exit codes: 0 emitted the contract, 1 the book could not be opened, "
+        "2 usage errors. Never prompts.",
+    )
+    capabilities.add_argument(
+        "path",
+        nargs="?",
+        default=None,
+        help="an optional EPUB to classify (declared profile + effective classifications)",
+    )
+    capabilities.add_argument(
+        "--json",
+        action="store_true",
+        help="print the full contract document as JSON (the default human view is a summary)",
+    )
+    capabilities.set_defaults(func=run_capabilities)
 
     verify = sub.add_parser(
         "verify",
