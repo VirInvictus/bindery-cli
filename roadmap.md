@@ -52,14 +52,20 @@ epubcheck latency ruling defines; the shipped default is ungated).
   2026-12-25/26 issue wave). The foundation shipped first: the shared inspection
   graph (#312) and the chapter-structure census (#289) are v1.38.0, and the
   cquarry write-recovery, preservation-receipt and OPF-identity adoption
-  (#348/#350/#351/#352/#211) landed as v1.39.0. The signed-off
-  sequence after it: **v1.40.0 = #313 (bounded passage search) + #288 (the
-  profile-aware quality grade)**, both read-only consumers of the graph; **v1.41.0
-  = #290 (the reviewed split-plan schema) + #315 (per-rule validator deltas over
-  the #254/#255/#275 seams)**; #323's typed mode descriptors ride any release
+  (#348/#350/#351/#352/#211) landed as v1.39.0. Re-sequenced 2026-12-28
+  (Brandon's Spine A decision, the unlock-plan design session): **v1.40.0 =
+  #314 slice 1 (the preservation proof, `bindery verify`)**, because #318's
+  ordering line puts proof and safe install before expanded surgery and the
+  modify_epub bridge (cquarry-plugins #130) consumes this verb; then
+  **#313 (bounded passage search) + #288 (the profile-aware quality grade)**
+  as the next read-only consumers of the graph; **then #290 (the reviewed
+  split-plan schema) + #315 (per-rule validator deltas over the
+  #254/#255/#275 seams)**; #323's typed mode descriptors ride any release
   from there, completing as the family's output contracts stabilize; #322
   (code-listing inventory) joins the first inspection release after #313's
-  locators exist. One parser rule (programmer contracts): everything above builds
+  locators exist. #314's later slices (markup semantics, nav/reference
+  mapping, structural deltas, the quality-threshold lane) stay open on the
+  issue. One parser rule (programmer contracts): everything above builds
   on `_graph.py`, never a second spine/nav parser.
 - **Parked pending #318 (planned 2026-12-27):** #291 (reviewed split execution),
   #292 (monolith restructuring), #316 (deep spine surgery), #317 (the review

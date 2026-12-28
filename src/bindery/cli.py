@@ -658,6 +658,11 @@ class _HelpJsonAction(argparse.Action):
                     "evidence, not a failure); 1 could not inspect "
                     "(unreadable archive); 2 usage (missing path, --doc "
                     "naming no inspected document)",
+                    "verify": "0 compared with no unapproved loss; 1 loss "
+                    "under --strict (unless the candidate digest is "
+                    "approved) or a file that cannot be compared; 2 usage "
+                    "(missing path, --json naming a directory or a "
+                    "non-directory parent)",
                 },
             },
             "calibre_gates": [
@@ -2625,6 +2630,101 @@ def run_inspect(args: argparse.Namespace) -> int:
     return 0
 
 
+def run_verify(args: argparse.Namespace) -> int:
+    """The source/candidate preservation proof (#314, slice 1): ordered
+    text alignment, asset inventory, and package metadata between two
+    EPUBs. Read-only; floor-clean like inspect (no vir-tui, no cquarry,
+    nothing writes). Exit codes: 0 compared with no unapproved loss, 1
+    loss detected (strict) or a file that cannot be compared, 2 usage
+    errors. Never prompts."""
+    from ._verify import VerifyRefused, compare_books
+
+    source = Path(args.source).expanduser()
+    candidate = Path(args.candidate).expanduser()
+    for label, path in (("source", source), ("candidate", candidate)):
+        if not path.is_file():
+            print(f"error: {label} {path} is not a file.", file=sys.stderr)
+            return 2
+    try:
+        report = compare_books(
+            source,
+            candidate,
+            strict=args.strict,
+            approve_candidate=args.approve_candidate,
+            max_rows=args.max_rows,
+        )
+    except VerifyRefused as e:
+        print(f"error: cannot compare: {e}", file=sys.stderr)
+        return 1
+    envelope = {"tool": "bindery", "version": __version__, "report": report}
+    if args.json_path:
+        out = Path(args.json_path).expanduser()
+        if out.is_dir() or not out.parent.is_dir():
+            print(f"error: --json {out} is not a writable file path.", file=sys.stderr)
+            return 2
+        out.write_text(json.dumps(envelope, indent=1), encoding="utf-8")
+    _render_verify_summary(report)
+    loss = report["verdict"] == "loss"
+    if args.strict and loss and not report["approved"]:
+        print("exit: strict gate refused the candidate.", file=sys.stderr)
+        return 1
+    return 0
+
+
+def _render_verify_summary(report: dict) -> None:
+    """The bounded human view: verdict, the counts that matter, and the
+    first rows of any loss. The full report carries everything."""
+    text = report["text"]
+    assets = report["assets"]
+    src = report["source"]
+    cand = report["candidate"]
+    print(f"source    {src['path']}  sha256 {src['sha256'][:16]}")
+    print(f"candidate {cand['path']}  sha256 {cand['sha256'][:16]}")
+    verdict = report["verdict"]
+    if report["approved"]:
+        verdict += " (approved by candidate digest)"
+    print(
+        f"verdict: {verdict}  units {text['source_units']} -> "
+        f"{text['candidate_units']}  preserved {text['preserved']}  "
+        f"restructured {text['restructured']}  reordered {text['reordered']}"
+    )
+    if text["lost_total"]:
+        print(f"LOST {text['lost_total']} text unit(s):")
+        for row in text["lost"]:
+            snippet = row["text"][:100]
+            print(f"  {row['doc']}#{row['index']} ({row['kind']}): {snippet}")
+        if text["lost_total"] > len(text["lost"]):
+            print(f"  ... {text['lost_total'] - len(text['lost'])} more (see --json)")
+    if text["added_total"]:
+        print(f"added {text['added_total']} text unit(s)")
+    if text["duplicated"]:
+        print(f"duplicated {text['duplicated']} added unit(s)")
+    if text["whitespace_sensitive"]["pre_changed"]:
+        print(
+            f"pre-formatted blocks changed: {text['whitespace_sensitive']['pre_changed']}"
+        )
+    if assets["missing_total"]:
+        print(
+            f"missing images: {assets['missing_total']}  {', '.join(assets['missing'])}"
+        )
+    if assets["changed_total"]:
+        print(
+            f"changed images: {assets['changed_total']}  (cover resize is reported, not gated)"
+        )
+    if assets["added_total"]:
+        print(f"added images: {assets['added_total']}")
+    if report["metadata"]["identical"]:
+        print("metadata: identical")
+    else:
+        print("metadata: differs (see --json)")
+    coverage = text["coverage"]
+    if coverage["source_docs_truncated"] or coverage["candidate_docs_truncated"]:
+        print("coverage: unit budget truncated some documents (see --json)")
+    print(
+        "coverage: markup semantics and rendering fidelity are not compared in this slice"
+    )
+
+
 def _render_inspect_tree(envelope: dict, doc: str | None) -> None:
     """The human view of the evidence graph: a compact tree, plain text
     (floor-clean, so no _ui palette here)."""
@@ -3073,6 +3173,53 @@ def build_parser() -> argparse.ArgumentParser:
         "instead of the whole-book summary",
     )
     inspect.set_defaults(func=run_inspect)
+
+    verify = sub.add_parser(
+        "verify",
+        help="read-only source/candidate preservation proof: ordered text alignment, asset inventory, package metadata",
+        description="Compare an original EPUB with a derived candidate and "
+        "report what the derivation did to the reading content (#314, "
+        "slice 1): block-level text aligned in spine order (split/merge "
+        "aware, pre-formatted blocks byte-exact), every image entry "
+        "hashed (cover-marked entries reported, not gated), and package "
+        "metadata compared. --strict turns loss into a non-zero exit; "
+        "--approve-candidate binds the pass to one exact candidate "
+        "SHA-256. Read-only; nothing writes; markup semantics and "
+        "rendering fidelity are reported as coverage, not compared. "
+        "Exit codes: 0 compared with no unapproved loss, 1 loss detected "
+        "under --strict or a file that cannot be compared, 2 usage "
+        "errors. Never prompts.",
+    )
+    verify.add_argument("source", help="the original EPUB file")
+    verify.add_argument("candidate", help="the derived EPUB file to check")
+    verify.add_argument(
+        "--strict",
+        action="store_true",
+        help="exit 1 when the candidate loses text or a noncover image, "
+        "unless --approve-candidate names this exact file",
+    )
+    verify.add_argument(
+        "--approve-candidate",
+        metavar="SHA256",
+        default=None,
+        help="a reviewed candidate digest the strict gate accepts; any "
+        "other file still refuses",
+    )
+    verify.add_argument(
+        "--json",
+        metavar="FILE",
+        dest="json_path",
+        default=None,
+        help="also write the full report as JSON to FILE",
+    )
+    verify.add_argument(
+        "--max-rows",
+        type=int,
+        default=40,
+        metavar="N",
+        help="how many lost/added/image rows to include (default 40)",
+    )
+    verify.set_defaults(func=run_verify)
 
     lib = sub.add_parser(
         "library",
