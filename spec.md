@@ -1622,6 +1622,21 @@ carries cquarry's diagnosis and names this surface instead of a traceback.
 by a non-empty `NO_COLOR` or a non-terminal standard output. Python 3.12–3.13
 accept the `default` preset.
 
+## Multi-document split plans (#292/#316 slice, v1.46.0)
+
+A plan may now name SEVERAL spine documents -- the #292 monolith
+restructuring and #316 spine-restoration slices execute in ONE reviewed
+run instead of one plan per document. The contract additions: every
+planned document validates exactly as before (sha256 binding, context
+fingerprints, per-boundary approval, named approvers -- unchanged);
+plans execute strictly in SPINE ORDER, and a plan naming documents out
+of spine order or the same document twice refuses with the reason
+(never a reorder of the reading sequence); outputs tie explicitly to
+their planned document (no stem-prefix guessing), fragment references
+remap across ALL outputs, and the manifest/spine fan-out applies per
+document at each original position. Reordering, merging, and
+inventing content stay out of scope: the engine moves verbatim slices
+and rewrites only references.
 ## Finding deltas and repair plans (#315, v1.45.0)
 
 `bindery deltas BEFORE AFTER [--json FILE]` diffs two validator records
