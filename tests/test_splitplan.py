@@ -219,8 +219,7 @@ class TestExecution(unittest.TestCase):
                 return _re.sub(r"<[^>]+>", "", text[start:end])
 
             candidate_visible = "".join(
-                body(candidate_book.docs.get(o["path"], ""))
-                for o in result.outputs
+                body(candidate_book.docs.get(o["path"], "")) for o in result.outputs
             )
             self.assertEqual(body(original_visible), candidate_visible)
 
