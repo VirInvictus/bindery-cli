@@ -1,5 +1,14 @@
 # bindery-cli Patch Notes
 
+## v1.47.1 (2026-12-28): Update the pinned GitHub release action
+
+Refresh the release workflow's SHA-pinned `softprops/action-gh-release`
+from 3.0.6 to 3.1.1 (Dependabot #355). The update improves release asset
+verification and publication recovery without changing the Bindery CLI
+or the plugin's behavior.
+
+Suite: 1833 tests.
+
 ## v1.47.0 (2026-12-28): Verify markup semantics, links, and nav (#314 slice 2)
 
 `bindery verify` grew the three surfaces slice 1 declared as coverage,
