@@ -1,5 +1,31 @@
 # bindery-cli Patch Notes
 
+## v1.45.0 (2026-12-28): Finding deltas and source-bound repair plans (#315)
+
+The repair-evidence issue's seams become a contract:
+
+- **`bindery deltas BEFORE AFTER`**: per-code/severity/occurrence
+  finding deltas between two validator records -- RESOLVED, NEW,
+  PERSISTING -- with fatal-masking detection: a NEW finding whose
+  family had a fatal before is NEW-UNMASKED, because the fatal hid it
+  and its reappearance is not a new defect. Bounded rows with truthful
+  truncation; identical records delta to persisting, not clean.
+- **`bindery repair-plan`**: exports a reviewed plan bound to the
+  source sha256, the oracle identity and version, the exact flag
+  selection, per-flag expected codes, and per-flag NAMED human
+  consent. The module never sets consent itself.
+- **`bindery repair --plan`**: gates the repair on that plan before
+  any transform runs -- stale bytes, changed oracle or version,
+  unplanned flags, or unconsented flags refuse with the reason. The
+  plan gate narrows what may run; it changes no default gate, bar, or
+  veto.
+
+The consent refusal, stale-plan, unplanned-flag, and fatal-masking
+cases are pinned by tests; the gate refusals run before a single
+transform touches the book.
+
+Suite: 1815 tests.
+
 ## v1.44.0 (2026-12-28): The reviewed split: plan authoring and execution (#290/#291)
 
 The un-parked surgery family's core arrives behind an explicit human

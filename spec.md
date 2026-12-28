@@ -1622,6 +1622,26 @@ carries cquarry's diagnosis and names this surface instead of a traceback.
 by a non-empty `NO_COLOR` or a non-terminal standard output. Python 3.12–3.13
 accept the `default` preset.
 
+## Finding deltas and repair plans (#315, v1.45.0)
+
+`bindery deltas BEFORE AFTER [--json FILE]` diffs two validator records
+(epubcheck JSON or the sweep-summary shape) code by code: each code is
+RESOLVED, NEW, or PERSISTING, with occurrence deltas and locations; a
+NEW finding whose family carried a FATAL before is NEW-UNMASKED -- the
+fatal hid it, and its reappearance is not a new defect. Bounded rows
+with truthful truncation.
+
+`bindery repair-plan PATH --flags F1,F2 --consent F1=NAME --expected
+F1=CODE --oracle O --oracle-version V --json FILE` exports a reviewed
+repair plan: source sha256, oracle identity and version, the exact
+flag selection, per-flag expected codes, and per-flag NAMED consent
+(the module never consents on anyone's behalf). `bindery repair --plan
+PLAN [--oracle-version V]` gates the repair on that plan before any
+transform: stale bytes, a changed oracle or version, unplanned flags,
+or a missing consent refuse the repair with the reason. The plan gate
+changes no default gates -- the same epubcheck bars, the structural
+veto, and the verify verb all apply exactly as before; the plan only
+narrows what is allowed to run.
 ## The reviewed split (plan + engine, #290/#291, v1.44.0)
 
 `bindery plan draft PATH --doc DOC [--levels 1,2,3] [--reviewer NAME]

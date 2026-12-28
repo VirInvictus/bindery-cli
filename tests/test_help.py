@@ -215,6 +215,8 @@ class TestHelpJson(unittest.TestCase):
                 "search",
                 "plan",
                 "split",
+                "deltas",
+                "repair-plan",
                 "library",
                 "observe",
                 "run",

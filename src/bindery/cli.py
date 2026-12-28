@@ -48,6 +48,7 @@ from ._repair_options import (
     _flags_from_args,
     fired_repair_specs,
 )
+from ._repair_options import _REPAIRS as _REPAIRS
 from ._repair_options import _can_color_help as _can_color_help
 from ._repair_options import _repair_flag_reference as _repair_flag_reference
 from ._repair_options import render_repairs_doc as render_repairs_doc
@@ -1700,6 +1701,32 @@ def run_repair(args) -> int:
         destination = getattr(args, "json_path", None)
         return not destination or _write_json_report(destination, record)
 
+    # The #315 plan gate: a --plan pins the bytes, the oracle, and the
+    # exact reviewed flag selection; anything stale or unconsented
+    # refuses before a single transform runs.
+    if getattr(args, "plan", None):
+        from bindery._config import configured_oracle
+        from bindery._deltas import PlanError, replay_plan
+
+        plan = json.loads(Path(args.plan).read_text(encoding="utf-8"))
+        oracle_name = getattr(args, "oracle", None) or configured_oracle()
+        try:
+            replay_plan(
+                plan,
+                source_path=src,
+                oracle=str(oracle_name),
+                oracle_version=str(args.oracle_version),
+                enabled_flags={
+                    spec.dest: bool(getattr(args, spec.dest)) for spec in _REPAIRS
+                },
+            )
+        except PlanError as e:
+            print(f"error: repair plan refused: {e}", file=sys.stderr)
+            return 1
+        except (OSError, ValueError) as e:
+            print(f"error: plan unreadable: {e}", file=sys.stderr)
+            return 1
+
     with tempfile.TemporaryDirectory() as td:
         work = Path(td)
         try:
@@ -2880,6 +2907,102 @@ def run_search(args: argparse.Namespace) -> int:
     return 0
 
 
+def run_deltas(args: argparse.Namespace) -> int:
+    """The per-code finding delta (#315 slice 1): two records in, one
+    bounded classification out."""
+    from bindery._deltas import finding_delta
+
+    rows = []
+    for label in ("before", "after"):
+        path = Path(getattr(args, label)).expanduser()
+        if not path.is_file():
+            print(f"error: {label} {path} is not a file.", file=sys.stderr)
+            return 2
+        try:
+            rows.append(json.loads(path.read_text(encoding="utf-8")))
+        except (OSError, json.JSONDecodeError) as e:
+            print(f"error: {label} record is unreadable: {e}", file=sys.stderr)
+            return 2
+    delta = finding_delta(rows[0], rows[1])
+    if args.json:
+        Path(args.json).parent.mkdir(parents=True, exist_ok=True)
+        Path(args.json).write_text(json.dumps(delta, indent=1), encoding="utf-8")
+    counts = delta["counts"]
+    print(
+        f"codes: {delta['total_codes']} "
+        f"(resolved {counts['resolved']}, new {counts['new']}, "
+        f"unmasked {counts['new_unmasked']}, persisting {counts['persisting']})"
+        + (" [TRUNCATED]" if delta["truncated"] else "")
+    )
+    for row in delta["rows"][:40]:
+        locs = ",".join(row["locations"][:3])
+        print(f"  {row['status']:<13} {row['code']:<12} {row['severity']:<8} {locs}")
+    if delta["total_codes"] > 40:
+        print(f"  ... {delta['total_codes'] - 40} more (--json FILE carries all)")
+    return 0
+
+
+def run_repair_plan(args: argparse.Namespace) -> int:
+    """Export a reviewed repair plan (#315): bytes, oracle, flags,
+    expectations, and named consent."""
+    from bindery._deltas import export_plan
+
+    source = Path(args.path).expanduser()
+    if not source.is_file():
+        print(f"error: {source} is not a file.", file=sys.stderr)
+        return 2
+    flags = [f.strip() for f in args.flags.split(",") if f.strip()]
+    expected = {}
+    for pair in args.expected.split(","):
+        if not pair:
+            continue
+        flag, _, code = pair.partition("=")
+        if not flag or not code:
+            print(
+                f"error: --expected pairs must be FLAG=CODE, got {pair!r}",
+                file=sys.stderr,
+            )
+            return 2
+        expected[flag.strip()] = code.strip()
+    consent = {}
+    for pair in args.consent.split(","):
+        if not pair:
+            continue
+        flag, _, name = pair.partition("=")
+        if not flag or not name:
+            print(
+                f"error: --consent pairs must be FLAG=NAME, got {pair!r}",
+                file=sys.stderr,
+            )
+            return 2
+        consent[flag.strip()] = name.strip()
+    unconsented = [f for f in flags if f not in consent]
+    if unconsented:
+        print(
+            f"error: flags {unconsented} carry no consent entry; every "
+            "flag needs a named human reviewer",
+            file=sys.stderr,
+        )
+        return 2
+    plan = export_plan(
+        source_path=source,
+        oracle=args.oracle,
+        oracle_version=args.oracle_version,
+        flags={f: True for f in flags},
+        expected_codes=expected,
+        consent=consent,
+    )
+    Path(args.json).parent.mkdir(parents=True, exist_ok=True)
+    Path(args.json).write_text(json.dumps(plan, indent=1), encoding="utf-8")
+    print(
+        f"plan written: {len(flags)} flag(s) bound to {source.name} "
+        f"({plan['source_sha256'][:12]}...), oracle {args.oracle} "
+        f"{args.oracle_version}; replay with `bindery repair --plan "
+        f"{args.json}`"
+    )
+    return 0
+
+
 def _file_digest(path: Path) -> tuple[str, int]:
     import hashlib
 
@@ -3441,6 +3564,21 @@ def build_parser() -> argparse.ArgumentParser:
     )
     _add_repair_flags(r)
     _add_oracle_option(r)
+    r.add_argument(
+        "--plan",
+        metavar="FILE",
+        default=None,
+        help="run only under a #315 reviewed repair plan: the plan's "
+        "source sha256, oracle identity, and flag selection are "
+        "validated before any transform runs; a stale or unconsented "
+        "plan refuses the repair",
+    )
+    r.add_argument(
+        "--oracle-version",
+        default="",
+        help="with --plan: the oracle version the plan was authored "
+        "against (replay refuses a change)",
+    )
     r.set_defaults(func=run_repair)
 
     doc = sub.add_parser(
@@ -3773,6 +3911,72 @@ def build_parser() -> argparse.ArgumentParser:
         help="write the execution receipt as JSON to FILE",
     )
     split.set_defaults(func=run_split)
+
+    deltas = sub.add_parser(
+        "deltas",
+        help="per-code validator finding delta between two records of the same book (#315)",
+        description="Diff two validator records (epubcheck JSON or the "
+        "sweep-summary shape) code by code: every code is RESOLVED, NEW, "
+        "or PERSISTING, with occurrence deltas and locations; a NEW "
+        "finding whose family had a fatal before is NEW-UNMASKED -- the "
+        "fatal hid it, and its reappearance is not a new defect. Read-only "
+        "over two files; never prompts. Exit codes: 0 emitted the delta, "
+        "2 usage (missing or unparseable records).",
+    )
+    deltas.add_argument("before", help="the validator record BEFORE the repair")
+    deltas.add_argument("after", help="the validator record AFTER the repair")
+    deltas.add_argument(
+        "--json",
+        metavar="FILE",
+        default=None,
+        help="write the delta envelope as JSON to FILE",
+    )
+    deltas.set_defaults(func=run_deltas)
+
+    repairplan = sub.add_parser(
+        "repair-plan",
+        help="export a reviewed repair plan bound to the source bytes and oracle (#315)",
+        description="Export a #315 repair plan: source sha256, oracle "
+        "identity and version, the exact flag selection, per-flag "
+        "expected codes, and per-flag NAMED human consent. `bindery "
+        "repair --plan` replays only this selection on the same input "
+        "and refuses anything stale or unconsented. Exit codes: 0 "
+        "exported, 2 usage. Never prompts.",
+    )
+    repairplan.add_argument("path", help="the source EPUB the plan binds to")
+    repairplan.add_argument(
+        "--flags",
+        required=True,
+        help="comma-separated repair flag dests (the reviewed selection)",
+    )
+    repairplan.add_argument(
+        "--expected",
+        default="",
+        help="comma-separated FLAG=CODE pairs: the code each flag is expected to clear",
+    )
+    repairplan.add_argument(
+        "--consent",
+        required=True,
+        help="comma-separated FLAG=NAME pairs: the human who reviewed each flag",
+    )
+    repairplan.add_argument(
+        "--oracle",
+        choices=ORACLES,
+        default="epubcheck",
+        help="the oracle the plan is authored for",
+    )
+    repairplan.add_argument(
+        "--oracle-version",
+        required=True,
+        help="the oracle's version string (replay refuses a change)",
+    )
+    repairplan.add_argument(
+        "--json",
+        metavar="FILE",
+        required=True,
+        help="write the plan JSON here",
+    )
+    repairplan.set_defaults(func=run_repair_plan)
 
     lib = sub.add_parser(
         "library",
