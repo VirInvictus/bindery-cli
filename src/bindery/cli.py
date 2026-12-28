@@ -665,6 +665,9 @@ class _HelpJsonAction(argparse.Action):
                     "non-directory parent)",
                     "capabilities": "0 emitted the contract; 1 could not "
                     "open the book; 2 usage (path is not a file)",
+                    "search": "0 searched (no-match is a valid answer, "
+                    "coverage says so); 1 could not open the book; 2 "
+                    "usage (path is not a file, pattern does not compile)",
                 },
             },
             "calibre_gates": [
@@ -2707,6 +2710,85 @@ def run_capabilities(args: argparse.Namespace) -> int:
     return 0
 
 
+def run_search(args: argparse.Namespace) -> int:
+    """The bounded passage search (#313): hit rows with reproducible
+    locators plus a coverage block that separates no-match from
+    did-not-look. Read-only and floor-clean like inspect."""
+    from bindery._passages import DEFAULT_CONTEXT_CHARS, DEFAULT_HITS, search_passages
+
+    path = Path(args.path).expanduser()
+    if not path.is_file():
+        print(f"error: {path} is not a file.", file=sys.stderr)
+        return 2
+    digest = hashlib.sha256()
+    size = 0
+    with path.open("rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            digest.update(chunk)
+            size += len(chunk)
+    try:
+        book = load_book(path)
+    except Exception as e:
+        print(
+            f"error: cannot search {path.name}: {type(e).__name__}: {e}",
+            file=sys.stderr,
+        )
+        return 1
+    try:
+        result = search_passages(
+            book,
+            args.query,
+            regex=args.regex,
+            case_sensitive=args.case_sensitive,
+            max_hits=args.max_hits if args.max_hits is not None else DEFAULT_HITS,
+            context_chars=(
+                args.context if args.context is not None else DEFAULT_CONTEXT_CHARS
+            ),
+        )
+    except ValueError as e:
+        print(f"error: {e}", file=sys.stderr)
+        return 2
+    envelope = {
+        "tool": "bindery",
+        "version": __version__,
+        "source": {"path": str(path), "sha256": digest.hexdigest(), "bytes": size},
+        "result": result,
+    }
+    if args.json:
+        Path(args.json).parent.mkdir(parents=True, exist_ok=True)
+        Path(args.json).write_text(json.dumps(envelope, indent=1), encoding="utf-8")
+    coverage = result["coverage"]
+    print(
+        f"query {args.query!r}: {result['matches_total']} hit(s) across "
+        f"{coverage['docs_scanned']}/{coverage['spine_docs']} spine documents"
+    )
+    for hit in result["hits"][:40]:
+        context = " ".join(hit["context"].split())
+        if len(context) > 160:
+            context = context[:160] + "..."
+        heading = hit["heading"] or ""
+        print(
+            f"  {hit['member']}:{hit['offset']}"
+            + (f" [{heading}]" if heading else "")
+            + f" {context}"
+        )
+    shown = len(result["hits"][:40])
+    if result["matches_total"] > shown:
+        print(f"  ... {result['matches_total'] - shown} more (--json FILE carries all)")
+    if coverage["hit_cap_reached"]:
+        print(
+            "  hit cap reached: "
+            f"{coverage['docs_not_scanned_hit_cap']} document(s) after the cap were NOT scanned"
+        )
+    if coverage["docs_skipped_undecodable"]:
+        print(
+            f"  skipped undecodable: {coverage['docs_skipped_undecodable']} document(s)"
+        )
+    if coverage["no_match"]:
+        print("  no match in any scanned document")
+    return 0
+
+
 def run_verify(args: argparse.Namespace) -> int:
     """The source/candidate preservation proof (#314, slice 1): ordered
     text alignment, asset inventory, and package metadata between two
@@ -3324,6 +3406,55 @@ def build_parser() -> argparse.ArgumentParser:
         help="how many lost/added/image rows to include (default 40)",
     )
     verify.set_defaults(func=run_verify)
+
+    search = sub.add_parser(
+        "search",
+        help="read-only bounded passage search with reproducible evidence locators (#313)",
+        description="Search one EPUB's rendered spine text for a passage "
+        "and report bounded hit rows -- member, spine index, codepoint "
+        "offsets into the document's visible text, a bounded context "
+        "window, and an advisory heading -- plus a coverage block that "
+        "separates no-match from did-not-look (undecodable documents are "
+        "named; a hit cap stops the scan mid-book and says so). Literal "
+        "substring by default (case-insensitive unless --case-sensitive); "
+        "--regex compiles a length-capped pattern. Read-only and "
+        "stack-free like inspect; never prompts. Exit codes: 0 searched "
+        "(no-match is a valid answer), 1 the file could not be opened, "
+        "2 usage errors.",
+    )
+    search.add_argument("query", help="the passage to find")
+    search.add_argument("path", help="the EPUB file to search")
+    search.add_argument(
+        "--regex",
+        action="store_true",
+        help="treat the query as a bounded regular expression",
+    )
+    search.add_argument(
+        "--case-sensitive",
+        action="store_true",
+        help="do not casefold the query",
+    )
+    search.add_argument(
+        "--max-hits",
+        type=int,
+        default=None,
+        metavar="N",
+        help="stop after N hits (default 100, cap 500)",
+    )
+    search.add_argument(
+        "--context",
+        type=int,
+        default=None,
+        metavar="N",
+        help="context characters around each hit (default 120, cap 400)",
+    )
+    search.add_argument(
+        "--json",
+        metavar="FILE",
+        default=None,
+        help="write the digest-bound envelope as JSON to FILE",
+    )
+    search.set_defaults(func=run_search)
 
     lib = sub.add_parser(
         "library",
