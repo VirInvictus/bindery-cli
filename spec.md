@@ -1622,6 +1622,39 @@ carries cquarry's diagnosis and names this surface instead of a traceback.
 by a non-empty `NO_COLOR` or a non-terminal standard output. Python 3.12–3.13
 accept the `default` preset.
 
+## The quality mode (read-only, #288, v1.43.0)
+
+`bindery audit quality PATH [--profile NAME] [--validator-report FILE]
+[--min-chars N] [--thin-chars N] [--max-doc-chars N] [--json FILE]`
+grades one EPUB (or every EPUB under a directory) by a versioned rubric
+(RUBRIC_VERSION 1) over the audit battery's own single-pass evidence --
+no second decompression, no validator run. Six weighted dimensions:
+archive (2.0), structure (2.0), content (2.0), navigation (1.0),
+presentation (1.0), conformance (1.5, optional). Each dimension reports
+score/known/evidence/reasons; correlated evidence fires once per key.
+
+The honesty rules: a missing `--validator-report` leaves the
+conformance dimension UNKNOWN -- excluded from the weighted score and
+reflected in `confidence` (the weighted share of dimensions that
+answered) -- never a clean finding; a fatal (unreadable spine beyond
+20%, placeholder/DRM stub flood beyond a quarter of the spine with at
+least three stubs, corrupt entries owning the text volume) forces
+grade F regardless of the average; profiles exist so valid nonstandard
+books are not penalized -- `reflowable` (default), `epub2-legacy`
+(auto: NCX is canonical, no nav-doc penalty), `fixed-layout`
+(auto from the imagescan signals: text-volume penalties suppressed),
+and `prose-monolith` (poetry/reference/technical: the monolith signal
+is advisory). `--profile` overrides transparently and the envelope
+records `profile_source`. Recommendations name repair / manual review /
+re-source; the envelope carries rubric version, profile, per-dimension
+evidence, score, grade, confidence, coverage, and the standing notes
+(a grade is not EPUBCheck certification and not a literary judgment).
+Same-book before/after comparisons are reproducible because grading is
+deterministic; comparing across validator versions or profiles is the
+caller's declared act. Sweep mode prints one summary line per book;
+`--json` (single file) carries the digest-bound envelope. Grading is
+read-only: `--tag` is refused here.
+
 ## Audit subcommand (read-only)
 
 `bindery audit {content,pagenumbers,emptytext,ocr,monolithic,completeness,cover,tocdrift,contamination,chapters,shell,imagescan,a11y,all} [PATH] [--min-chars N] [--thin-chars N] [--max-doc-chars N] [--tag TAG] [--id IDs] [--json FILE]` (`audit.py`) inspects

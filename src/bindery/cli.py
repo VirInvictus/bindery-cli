@@ -2500,6 +2500,95 @@ def _require_closed_calibre(door: str) -> int:
     return 0
 
 
+def _run_quality(args: argparse.Namespace) -> int:
+    """The #288 profile-aware quality grade: one EPUB or a directory of
+    them, read-only, reusing the audit battery's single-pass evidence.
+    Exit codes: 0 graded, 1 the book could not be opened, 2 usage
+    (bad profile, bad validator record, path missing). Never prompts."""
+    from bindery._audit_book import load_book
+    from bindery._quality import grade_quality, load_validator_record
+
+    if args.tag:
+        print(
+            "error: quality is read-only grading; --tag writes, so the "
+            "combination is refused",
+            file=sys.stderr,
+        )
+        return 2
+    try:
+        record = load_validator_record(args.validator_report)
+    except (OSError, ValueError) as e:
+        print(f"error: {e}", file=sys.stderr)
+        return 2
+    root = Path(args.path).expanduser() if args.path else None
+    if root is None:
+        print("error: quality grades a file or a directory of EPUBs.", file=sys.stderr)
+        return 2
+    if root.is_file():
+        books = [root]
+    elif root.is_dir():
+        books = sorted(p for p in root.rglob("*.epub") if p.is_file())
+        if not books:
+            print(f"error: no EPUB files under {root}.", file=sys.stderr)
+            return 2
+    else:
+        print(f"error: {root} is neither a file nor a directory.", file=sys.stderr)
+        return 2
+    rc = 0
+    for path in books:
+        digest = hashlib.sha256()
+        size = 0
+        with path.open("rb") as f:
+            for chunk in iter(lambda: f.read(1 << 20), b""):
+                digest.update(chunk)
+                size += len(chunk)
+        try:
+            book = load_book(path)
+        except Exception as e:
+            print(
+                f"error: cannot grade {path.name}: {type(e).__name__}: {e}",
+                file=sys.stderr,
+            )
+            rc = 1
+            continue
+        try:
+            result = grade_quality(
+                book,
+                profile_override=args.profile,
+                validator_record=record,
+                max_doc_chars=args.max_doc_chars,
+                min_chars=args.min_chars,
+                thin_chars=args.thin_chars,
+            )
+        except ValueError as e:
+            print(f"error: {e}", file=sys.stderr)
+            return 2
+        envelope = {
+            "tool": "bindery",
+            "version": __version__,
+            "source": {"path": str(path), "sha256": digest.hexdigest(), "bytes": size},
+            "grade": result,
+        }
+        if args.json and root.is_file():
+            Path(args.json).parent.mkdir(parents=True, exist_ok=True)
+            Path(args.json).write_text(json.dumps(envelope, indent=1), encoding="utf-8")
+        dims = result["dimensions"]
+        known = ", ".join(
+            f"{name}={dims[name]['score']:.0f}" for name in dims if dims[name]["known"]
+        )
+        print(
+            f"{path.name}: grade {result['grade']} ({result['score']:.1f}) "
+            f"profile={result['profile']} confidence={result['confidence']:.2f} "
+            f"[{known}]"
+        )
+        for name, row in dims.items():
+            for reason in row["reasons"][:2]:
+                print(f"    {name}: {reason}")
+        for rec in result["recommendations"][:2]:
+            print(f"    -> {rec}")
+    return rc
+
+
 def run_audit_cmd(args: argparse.Namespace) -> int:
     # Issue #218 (Option A): directory mode never tags -- the tag writer is
     # wired to the catalog-backed runners only, so accepting --tag there ran
@@ -2517,6 +2606,8 @@ def run_audit_cmd(args: argparse.Namespace) -> int:
         )
         return 2
     selected = list(ALL) if args.mode == "all" else [args.mode]
+    if args.mode == "quality":
+        return _run_quality(args)
     max_doc = args.max_doc_chars
     if args.min_chars > args.thin_chars:
         # the EMPTY threshold sitting above the THIN threshold silently
@@ -3249,13 +3340,29 @@ def build_parser() -> argparse.ArgumentParser:
     )
     audit.add_argument(
         "mode",
-        choices=(*ALL, "all"),
-        help="which audit to run",
+        choices=(*ALL, "all", "quality"),
+        help="which audit to run ('quality' is the #288 profile-aware grade)",
     )
     audit.add_argument(
         "path",
         nargs="?",
         help="vet loose .epub files under this directory instead of the library",
+    )
+    audit.add_argument(
+        "--profile",
+        default=None,
+        metavar="NAME",
+        help="quality mode: force a profile (reflowable, prose-monolith, "
+        "fixed-layout, epub2-legacy); default auto-detects from the "
+        "declared version and fixed-layout signals",
+    )
+    audit.add_argument(
+        "--validator-report",
+        default=None,
+        metavar="FILE",
+        help="quality mode: score the conformance dimension from a "
+        "validator record a prior sweep wrote (JSON); without it the "
+        "dimension is UNKNOWN and lowers confidence",
     )
     audit.add_argument(
         "--min-chars",

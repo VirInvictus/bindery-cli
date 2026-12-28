@@ -1,5 +1,28 @@
 # bindery-cli Patch Notes
 
+## v1.43.0 (2026-12-28): The profile-aware technical quality grade (#288)
+
+`bindery audit quality` grades a book by a versioned rubric over the
+audit battery's own single-pass evidence: six weighted dimensions
+(archive, structure, content, navigation, presentation, and an optional
+validator conformance dimension), each with deduplicated evidence and
+reasons, one weighted score, and a letter grade.
+
+The honesty rules: a missing validator record leaves conformance
+UNKNOWN and lowers the reported confidence -- never a clean finding;
+fatal content (unreadable spine, placeholder/DRM stub floods, corrupt
+text) forces F regardless of the average; and four profiles exist so
+valid nonstandard books are not punished -- reflowable, epub2-legacy
+(an EPUB 2 with an NCX loses nothing for lacking a nav document),
+fixed-layout (auto-detected; text-volume penalties suppressed), and
+prose-monolith (poetry/reference/technical works: the monolith signal
+is advisory, not a penalty). `--profile` overrides are transparent and
+recorded. Recommendations name repair, manual review, or re-source;
+the envelope is deterministic and digest-bound. Grading is read-only;
+--tag is refused in this mode.
+
+Suite: 1785 tests.
+
 ## v1.42.0 (2026-12-28): Bounded passage search with evidence locators (#313)
 
 `bindery search QUERY PATH` queries one book's rendered spine text

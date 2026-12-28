@@ -3105,7 +3105,7 @@ class TestAuditChoices(unittest.TestCase):
             for action in verbs.choices["audit"]._actions
             if action.dest == "mode"
         )
-        self.assertEqual(tuple(mode.choices), (*cli.ALL, "all"))
+        self.assertEqual(tuple(mode.choices), (*cli.ALL, "all", "quality"))
 
 
 class TestAuditIdWiring(unittest.TestCase):
