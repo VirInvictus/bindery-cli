@@ -1622,6 +1622,28 @@ carries cquarry's diagnosis and names this surface instead of a traceback.
 by a non-empty `NO_COLOR` or a non-terminal standard output. Python 3.12–3.13
 accept the `default` preset.
 
+## The reviewed split (plan + engine, #290/#291, v1.44.0)
+
+`bindery plan draft PATH --doc DOC [--levels 1,2,3] [--reviewer NAME]
+--json FILE` drafts a split plan from the document's h1-h3 anchors
+(every boundary UNAPPROVED; the document's first heading is its start,
+never a boundary); a human edits titles and sets `approved`/`approver`
+per boundary -- there is no approve-all anywhere. `bindery plan check
+PLAN PATH` validates the plan against the exact bytes: the whole plan
+is bound to the source sha256, every offset carries a context
+fingerprint re-verified against the decoded text, every boundary must
+point at a heading start tag and name its approver; stale or
+hand-edited plans refuse with the reason. `bindery split --plan PLAN
+PATH --output CANDIDATE [--json FILE]` executes a VALIDATED plan into
+a NEW candidate EPUB: whole-element cuts at heading boundaries sharing
+the original head, fragment references remapped to the output that now
+holds each target (including the nav's own links), the manifest item
+and spine itemref fanned out at the original position, every other
+archive entry byte-identical (mimetype stays stored first). The engine
+stops at the candidate: no install, no tagging, no sweeps -- install
+remains the separate gated conversation (spec's library replacement).
+Slice 1 refuses multi-document plans, reordering, and merges with
+stated messages; nav hierarchy rebuilds are #316's reviewed surface.
 ## The quality mode (read-only, #288, v1.43.0)
 
 `bindery audit quality PATH [--profile NAME] [--validator-report FILE]
