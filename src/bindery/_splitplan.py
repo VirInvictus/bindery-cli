@@ -19,8 +19,11 @@ rebuilds are later slices and are refused here with explicit messages.
 The offsets are RAW character offsets into the decoded document text
 (``book.docs[doc]``) -- the same string the engine slices -- and every
 offset points AT a heading start tag, so an executed split never cuts
-inside an element. The scanner mirrors the graph's tag-soup tolerance:
-an unparseable document reports what it found and flags partial.
+inside an element. A heading inside another element (a ``<div>`` or
+``<section>`` wrapper) is not a split point: cutting there would leave the
+wrapper open in one output and closed in the next. The scanner mirrors the
+graph's tag-soup tolerance: an unparseable document reports what it found
+and flags partial.
 """
 
 from __future__ import annotations
@@ -33,16 +36,21 @@ from html.parser import HTMLParser
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from ._verify import VOID_TAGS
+
 if TYPE_CHECKING:
     from bindery._audit_book import Book
 
 PLAN_VERSION = 1
 _HEADING_RE = re.compile(r"^h[1-3]$", re.IGNORECASE)
 _CONTEXT_CHARS = 60
+_COMMENT_RE = re.compile(r"<!--.*?-->", re.DOTALL)
 
 __all__ = [
     "PLAN_VERSION",
     "HeadingAnchor",
+    "DocumentScan",
+    "scan_document",
     "scan_heading_anchors",
     "draft_plan",
     "load_plan",
@@ -63,9 +71,11 @@ class HeadingAnchor:
     id: str | None
 
 
-class _HeadingOffsetScanner(HTMLParser):
-    """One pass over a content document: the raw offset of every
-    h1..h3 start tag, its collapsed text, and its id. Tolerates tag
+class DocumentScan(HTMLParser):
+    """One pass over a content document: the body's bounds, the raw offset
+    of every h1..h3 start tag and the element it is nested in, and each
+    heading's collapsed text and id. Offsets index the text as given, so
+    comments, CDATA, and scripts never pose as markup. Tolerates tag
     soup like the graph's DocScan; a failed scan keeps what it found
     and flags partial."""
 
@@ -76,6 +86,14 @@ class _HeadingOffsetScanner(HTMLParser):
         for i, ch in enumerate(text):
             if ch == "\n":
                 self.line_starts.append(i + 1)
+        # The body's tag, content, and end: None when it has none.
+        self.body_tag: int | None = None
+        self.body_start: int | None = None
+        self.body_end: int | None = None
+        # Every h1..h3 start tag's offset -> the innermost element open
+        # around it inside the body, or None for a direct child.
+        self.heading_parents: dict[int, str | None] = {}
+        self._elements: list[str] = []
         self.anchors: list[HeadingAnchor] = []
         self.partial = False
         self._open: tuple[int, int, str | None, list[str]] | None = None
@@ -88,11 +106,28 @@ class _HeadingOffsetScanner(HTMLParser):
 
     def handle_starttag(self, tag, attrs):
         low = tag.lower()
+        if low == "body" and self.body_tag is None:
+            self.body_tag = self._offset()
+            self.body_start = self.body_tag + len(self.get_starttag_text() or "")
+            return
         if _HEADING_RE.match(low):
             attr = dict(attrs)
             self._open = (self._offset(), int(low[1]), attr.get("id"), [])
+            self.heading_parents[self._offset()] = (
+                self._elements[-1] if self._elements else None
+            )
+        if self.body_tag is not None and low not in VOID_TAGS:
+            self._elements.append(low)
 
     def handle_endtag(self, tag):
+        low = tag.lower()
+        if low == "body":
+            self.body_end = self._offset()
+        elif self._elements and low not in VOID_TAGS:
+            # Only a properly nested document has cuttable headings: after a
+            # stray end tag everything that follows reads as nested.
+            if self._elements[-1] == low:
+                self._elements.pop()
         if _HEADING_RE.match(tag.lower()) and self._open is not None:
             offset, level, anchor_id, chunks = self._open
             self._open = None
@@ -104,6 +139,12 @@ class _HeadingOffsetScanner(HTMLParser):
         if self._open is not None:
             self._open[3].append(data)
 
+    def starts_empty(self, offset: int) -> bool:
+        """True when nothing but whitespace and comments sits between the
+        start of the body and `offset`."""
+        lead = self.text[self.body_start or 0 : offset]
+        return not _COMMENT_RE.sub("", lead).strip()
+
     def feed_text(self) -> None:
         try:
             self.feed(self.text)
@@ -112,10 +153,16 @@ class _HeadingOffsetScanner(HTMLParser):
             self.partial = True
 
 
+def scan_document(doc_text: str) -> DocumentScan:
+    """The scan drafting, validation, and the engine all read."""
+    scanner = DocumentScan(doc_text)
+    scanner.feed_text()
+    return scanner
+
+
 def scan_heading_anchors(doc_text: str) -> tuple[list[HeadingAnchor], bool]:
     """(anchors, partial) for one decoded document, in document order."""
-    scanner = _HeadingOffsetScanner(doc_text)
-    scanner.feed_text()
+    scanner = scan_document(doc_text)
     return scanner.anchors, scanner.partial
 
 
@@ -130,24 +177,22 @@ def draft_plan(
     chosen levels becomes an UNAPPROVED boundary (``approved`` is false
     because a draft is evidence, not a decision). The caller -- a human
     -- deletes boundaries, edits titles, and sets approvals; the
-    engine refuses anything else."""
+    engine refuses anything else. Headings nested in another element
+    cannot be split points: they are left out and counted."""
     if book.opf is None:
         raise PlanError("the book's package does not parse; nothing to plan against")
     if doc not in book.spine:
         raise PlanError(f"{doc!r} is not a spine document of this book")
+    _refuse_navigation(doc, book)
     doc_text = book.docs.get(doc, "")
-    anchors, partial = scan_heading_anchors(doc_text)
-    chosen = [a for a in anchors if a.level in levels]
+    scan = scan_document(doc_text)
     # A boundary at the very start of the body would cut an EMPTY first
     # chapter (the census has the same rule: the document's first
     # heading IS its start, not a split point).
-    body_at = doc_text.lower().find("<body")
-    body_start = doc_text.find(">", body_at) + 1 if body_at >= 0 else 0
-    chosen = [
-        a
-        for a in chosen
-        if a.offset > body_start and doc_text[body_start : a.offset].strip()
+    candidates = [
+        a for a in scan.anchors if a.level in levels and not scan.starts_empty(a.offset)
     ]
+    chosen = [a for a in candidates if scan.heading_parents[a.offset] is None]
     return {
         "plan_version": PLAN_VERSION,
         "source_sha256": "",
@@ -171,14 +216,24 @@ def draft_plan(
                 ],
             }
         ],
-        "partial_scan": partial,
+        "partial_scan": scan.partial,
+        "nested_headings_skipped": len(candidates) - len(chosen),
         "note": "draft: approve boundaries explicitly before running",
     }
 
 
 def _stem_of(doc: str) -> str:
-    base = doc.rsplit("/", 1)[-1]
-    return base.rsplit(".", 1)[0]
+    """The document's own name in the characters a plan's output_stem allows."""
+    stem = doc.rsplit("/", 1)[-1].rsplit(".", 1)[0]
+    return re.sub(r"[^A-Za-z0-9._-]+", "-", stem).strip("-")
+
+
+def _refuse_navigation(doc: str, book: Book) -> None:
+    if doc == book.nav:
+        raise PlanError(
+            f"{doc!r} is the book's navigation document, and a package can "
+            "declare only one"
+        )
 
 
 def load_plan(path: str | Path) -> dict[str, Any]:
@@ -229,6 +284,7 @@ def validate_plan(plan: dict[str, Any], *, source_sha256: str, book: Book) -> li
             raise PlanError(
                 f"{where}: planned doc {doc!r} is not a spine document of this book"
             )
+        _refuse_navigation(doc, book)
         if doc in seen_docs:
             raise PlanError(f"{where}: {doc!r} is planned twice")
         seen_docs.add(doc)
@@ -257,13 +313,16 @@ def _validate_split(split: dict[str, Any], book: Book, *, where: str) -> None:
     if not isinstance(boundaries, list) or not boundaries:
         raise PlanError(f"{where} carries no boundaries: nothing to split")
     doc_text = book.docs.get(doc, "")
+    scan = scan_document(doc_text)
+    if scan.body_start is None or scan.body_end is None:
+        raise PlanError(f"{where}: {doc!r} has no complete <body>; nothing to split")
     prev = -1
     for index, boundary in enumerate(boundaries):
         where_b = f"{where}.boundaries[{index}]"
         if not isinstance(boundary, dict):
             raise PlanError(f"{where_b} must be an object")
         offset = boundary.get("offset")
-        if not isinstance(offset, int) or offset <= prev:
+        if type(offset) is not int or offset <= prev:
             raise PlanError(
                 f"{where_b}.offset must be a positive integer, strictly "
                 "greater than the previous boundary's"
@@ -279,12 +338,21 @@ def _validate_split(split: dict[str, Any], book: Book, *, where: str) -> None:
                 "document text at that offset; the plan is stale or the "
                 "offset was hand-edited"
             )
-        if offset >= len(doc_text) or not _at_heading_start(doc_text, offset):
+        if not scan.body_start <= offset < scan.body_end:
+            raise PlanError(f"{where_b}: the offset is outside the document body")
+        if offset not in scan.heading_parents:
             raise PlanError(
                 f"{where_b}: the offset does not point at a heading start "
                 "tag; splits happen at heading elements only"
             )
-        if doc_text[:offset].strip() == "":
+        parent = scan.heading_parents[offset]
+        if parent is not None:
+            raise PlanError(
+                f"{where_b}: the heading is inside a <{parent}> element, and "
+                "a cut there would break the markup; splits happen only at "
+                "headings directly under <body>"
+            )
+        if scan.starts_empty(offset):
             raise PlanError(
                 f"{where_b}: the offset sits at the start of the document "
                 "body; that boundary would cut an empty first chapter"
@@ -301,17 +369,6 @@ def _validate_split(split: dict[str, Any], book: Book, *, where: str) -> None:
         title = boundary.get("title")
         if not isinstance(title, str) or not title.strip():
             raise PlanError(f"{where_b}.title names the output chapter title")
-
-
-def _at_heading_start(doc_text: str, offset: int) -> bool:
-    """True when `offset` sits at the '<' of an h1..h3 start tag."""
-    if doc_text[offset : offset + 2] != "<h":
-        return False
-    m = _HEADING_RE.match(doc_text[offset + 1 : offset + 3])
-    if m is None:
-        return False
-    tail = doc_text[offset + 3 : offset + 4]
-    return tail in (" ", ">", "\t", "\n", "\r")
 
 
 def plan_digest(plan: dict[str, Any]) -> str:

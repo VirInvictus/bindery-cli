@@ -3199,6 +3199,11 @@ def run_plan_draft(args: argparse.Namespace) -> int:
         "every one is UNAPPROVED -- edit titles, set approved/approver "
         "per boundary, then `bindery plan check`."
     )
+    if skipped := plan["nested_headings_skipped"]:
+        print(
+            f"{skipped} heading(s) skipped: they sit inside another element, "
+            "such as a <div>, and cannot be split points."
+        )
     return 0
 
 
@@ -3241,6 +3246,7 @@ def run_split(args: argparse.Namespace) -> int:
     EPUB. This writes ONE new file; it never installs, never tags, and
     refuses plans the validator rejects."""
     from bindery._audit_book import load_book
+    from bindery._protection import ProtectedBook
     from bindery._splitengine import split_book
     from bindery._splitplan import PlanError, load_plan, plan_digest, validate_plan
 
@@ -3280,8 +3286,11 @@ def run_split(args: argparse.Namespace) -> int:
         return 1
     try:
         result = split_book(source, plan, docs=docs, output=output)
-    except (ValueError, KeyError) as e:
+    except (ValueError, KeyError, ProtectedBook) as e:
         print(f"error: the engine refused: {e}", file=sys.stderr)
+        return 1
+    except (OSError, RuntimeError, EOFError, zipfile.BadZipFile, zlib.error) as e:
+        print(f"error: cannot write the candidate: {e}", file=sys.stderr)
         return 1
     receipt = {
         "tool": "bindery",
