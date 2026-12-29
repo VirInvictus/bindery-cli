@@ -346,6 +346,34 @@ class TestGraphFixes(unittest.TestCase):
         self.assertEqual(refs["in_page"], 2)
         self.assertNotIn("", refs["by_target"])
 
+    def test_whitespace_and_encoded_fragments_keep_the_original_target(self):
+        opf = _opf(
+            '<item id="c1" href="c1.xhtml" media-type="application/xhtml+xml"/>'
+            '<item id="c2" href="c2.xhtml" media-type="application/xhtml+xml"/>',
+            '<itemref idref="c1"/><itemref idref="c2"/>',
+        )
+        c1 = (
+            '<html><body><p id="café">note</p>'
+            '<a href=" #café ">padded</a>'
+            '<a href="#caf%C3%A9">encoded</a>'
+            '<a href="c2.xhtml#caf%C3%A9">cross-document</a>'
+            '<a href="c2.xhtml#literal%20id">literal percent</a>'
+            '<a href="c2.xhtml#caf%25C3%25A9">double encoded</a>'
+            "</body></html>"
+        )
+        c2 = '<html><body><p id="café"/><p id="literal%20id"/></body></html>'
+        refs = self._graph(opf, {"c1.xhtml": c1, "c2.xhtml": c2})["references"]
+        rows = {row["target"]: row for row in refs["records"]}
+        self.assertEqual(refs["in_page"], 2)
+        self.assertEqual(refs["unresolved"], 0)
+        self.assertTrue(rows[" #café "]["in_page"])
+        self.assertTrue(rows[" #café "]["fragment_found"])
+        self.assertTrue(rows["#caf%C3%A9"]["fragment_found"])
+        self.assertTrue(rows["c2.xhtml#caf%C3%A9"]["fragment_found"])
+        self.assertEqual(rows["c2.xhtml#caf%C3%A9"]["fragment"], "caf%C3%A9")
+        self.assertTrue(rows["c2.xhtml#literal%20id"]["fragment_found"])
+        self.assertIs(rows["c2.xhtml#caf%25C3%25A9"]["fragment_found"], False)
+
     def test_svg_references_are_collected(self):
         opf = _opf(
             '<item id="c1" href="c1.xhtml" media-type="application/xhtml+xml"/>',
