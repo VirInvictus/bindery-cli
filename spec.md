@@ -805,14 +805,16 @@ EPUB 2 declaration).
   single-colon, CSS3 named colors outside CSS 2.1's 17-color table to exact hex
   in color properties, redundant `currentColor` in `border`/`outline`
   shorthands, unreferenced prefixed `@namespace` rules, and obsolete CSS Fonts
-  Level 4 descriptors inside `@font-face`.
+  Level 4 descriptors inside `@font-face`. The contents of `url(...)` are never
+  read as color names, and `currentColor` stays when `!important` would be the
+  only thing left.
 - **`--fix-css-images`** recovers missing local image URLs in `background`,
   `background-image`, `list-style`, and `list-style-image` (standalone CSS,
   inline `<style>`, and `style` attributes) when a unique archive image shares
   the basename, or replaces only the absent `url(...)` with `none` so
   multi-layer alignment and fallback values survive. Also strips provably dead
   `@font-face` blocks inside inline `<style>` blocks. Live undeclared assets,
-  remote URLs, `mask`, `filter`, `cursor`, `content`, and unsupported image
+  remote URLs (protocol-relative `//host/...` included), `mask`, `filter`, `cursor`, `content`, and unsupported image
   functions stay untouched.
 - **`--fix-svg-casing`** (`no_worse` bar) restores recognized camelCase SVG
   element and attribute names in SVG namespaces (both standalone `.svg` files
@@ -864,8 +866,9 @@ EPUB 2 declaration).
   recover unambiguous legacy HTML named entities missing a trailing `;` at safe
   boundaries in text and non-URL attributes, converting them to XML-valid
   numeric references or XML predefined entities. Refuses DTD internal subsets,
-  protected spans, word prefixes (`&nbspworld`), `=`-followed attribute
-  references, and URL query strings.
+  protected spans, `<script>` and `<style>` contents, word prefixes
+  (`&nbspworld`), `=`-followed references in text or attributes, and URL query
+  strings.
 - **`--normalize-epub2-nfc`** (EPUB 2 only, `no_worse` bar) applies Unicode NFC
   canonical normalization strictly to verified XHTML prose text nodes, safe SVG
   `<text>`/`<tspan>`/`<title>`/`<desc>` elements, and human-readable OPF Dublin

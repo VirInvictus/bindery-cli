@@ -29,7 +29,7 @@ from ._markup_repairs import (
 )
 from .transforms import (
     _has_internal_subset,
-    outside_protected_map,
+    outside_raw_text_map,
     walk_attrs,
 )
 
@@ -448,6 +448,9 @@ def _recover_entities_in_text(text: str) -> tuple[str, int]:
         # Refuse if immediately preceded by another `&` (e.g. `&&nbsp`)
         if m.start() > 0 and text[m.start() - 1] == "&":
             return m.group(0)
+        # A displayed URL (`?a=1&copy=2`) carries a query key, not a sign.
+        if text[m.end() : m.end() + 1] == "=":
+            return m.group(0)
         count += 1
         return rep
 
@@ -486,7 +489,7 @@ def fix_unterminated_entities(text: str) -> tuple[str, int]:
 
     Refuses documents with internal DTD subsets, protected spans (comments,
     CDATA, ``<script>``, ``<style>``), prefixes of longer names or words
-    (``&nbspworld``), attribute references followed by ``=``, URL query
+    (``&nbspworld``), references followed by ``=``, URL query
     parameters, and unknown/ambiguous names.
     """
     if "&" not in text or _has_internal_subset(text):
@@ -528,7 +531,7 @@ def fix_unterminated_entities(text: str) -> tuple[str, int]:
             total += n_tail
         return ("".join(out), total) if total else (part, 0)
 
-    return outside_protected_map(text, fix_part)
+    return outside_raw_text_map(text, fix_part)
 
 
 # ---------------------------------------------------------------------------

@@ -1,5 +1,28 @@
 # bindery-cli Patch Notes
 
+## v1.47.4 (2026-12-29): Keep repaired attributes, scripts, and stylesheets well-formed
+
+Several opt-in repairs could damage a book that was fine before they ran.
+
+- **Rewritten attributes are escaped** (#371). `--fix-missing-scripts`,
+  `--fix-charset-encoding`, and `--fix-uri-refs` wrote `&` and quotes
+  straight into the tag, which made the page unparseable (RSC-016).
+- **Script and style contents are left alone** (#371).
+  `--fix-unterminated-entities` rewrote `&copy=2` inside JavaScript
+  strings, and the inline CSS repairs edited `<style>` text and `style`
+  attributes spelled inside a script. A displayed URL such as
+  `?a=1&copy=2` now keeps its query key too.
+- **Image names are not colors** (#372). `--fix-legacy-css` turned
+  `url(pink.png)` into `url(#ffc0cb.png)`. It also no longer reduces
+  `border: currentColor !important` to a bare `!important`.
+- **Protocol-relative images are remote** (#372). `--fix-css-images`
+  replaced `url("//host/a.png")` with `none`.
+- **Transcoded stylesheets stay transcoded** (#372). When another CSS
+  repair ran in the same pass, a cached copy of the original text
+  overwrote the UTF-8 version while the report still counted the fix.
+
+Suite: 1859 tests.
+
 ## v1.47.3 (2026-12-29): Refuse report overwrites and empty recovery selectors
 
 Two ways a mistyped or unset argument could destroy data are closed.

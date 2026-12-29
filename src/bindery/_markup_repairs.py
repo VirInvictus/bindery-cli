@@ -12,7 +12,7 @@ from dataclasses import dataclass, field
 from xml.parsers import expat
 
 from ._epub2_markup import _CSS_NOISE, _CSS_RULE
-from .transforms import walk_attrs
+from .transforms import _attr_escape, walk_attrs
 
 _XHTML_NS = "http://www.w3.org/1999/xhtml"
 _SVG_NS = "http://www.w3.org/2000/svg"
@@ -168,7 +168,11 @@ def _rewrite_start_tag_attrs(
     add_attrs: list[tuple[str, str]] | None = None,
 ) -> str | None:
     """Apply attribute deletions, value updates, renames, and additions to one
-    start tag without disturbing unrelated formatting or quotes."""
+    start tag without disturbing unrelated formatting or quotes.
+
+    `replace_values` and `add_attrs` carry decoded values, as expat reports
+    them; they are escaped here for the quote they land in. An attribute that
+    is only renamed keeps its source spelling."""
     drop = drop_names or set()
     repl_vals = replace_values or {}
     renames = rename_attrs or {}
@@ -185,15 +189,15 @@ def _rewrite_start_tag_attrs(
             changed = True
             continue
         new_name = renames.get(name, name)
-        new_val = repl_vals.get(name, value)
+        q = quote or '"'
+        new_val = _attr_escape(repl_vals[name], q) if name in repl_vals else value
         if new_name != name or new_val != value:
-            q = quote or '"'
             cuts.append((start, end, f"{new_name}={q}{new_val}{q}"))
             changed = True
 
     if adds:
         insert_at = len(tag) - 2 if tag.endswith("/>") else len(tag) - 1
-        addition = "".join(f' {k}="{v}"' for k, v in adds)
+        addition = "".join(f' {k}="{_attr_escape(v, chr(34))}"' for k, v in adds)
         cuts.append((insert_at, insert_at, addition))
         changed = True
 

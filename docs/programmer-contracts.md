@@ -57,6 +57,13 @@ The rules that bite. Each states the rule and the one reason behind it.
   ; `META-INF/` entries are never content. The strip's collection and the copy
   loop's dispatch read the same `_is_content_doc` closure, so their views
   cannot disagree.
+- **Script and style contents are another language.** A text transform that must
+  skip them uses `outside_raw_text_map`, which also handles a close tag spelled
+  inside the element's own CDATA. The inline-CSS rewriters skip scripts, CDATA,
+  and comments the same way.
+- **A rewritten attribute value is escaped for the quote it lands in.**
+  `_rewrite_start_tag_attrs` takes decoded values and escapes them itself;
+  escaping before the call would double-encode.
 - **CDATA and comments are never rewritten**, except comment bodies under the opt-in
   `--fix-comment-double-hyphen`. `_PROTECTED_RE` protects the Calibre
   `/*<![CDATA[*/ ... /*]]>*/` wrapper as one unit: a bare CDATA span ends inside the
@@ -158,7 +165,9 @@ The rules that bite. Each states the rule and the one reason behind it.
 
 - Repeated source text passes share a bounded cache keyed by `ZipInfo` identity.
   Raw and decoded values share the 24 MiB budget, and binary payloads bypass it.
-  A forgiving decode never supplies the text for a strict rewrite.
+  A forgiving decode never supplies the text for a strict rewrite, and the cache
+  answers only for the source bytes: `read_text(data=...)` with edited bytes
+  decodes those bytes.
 - **Every `zout.writestr` gets a private `ZipInfo`** (a `copy.copy` of the source's,
   a fresh one on a rename). `writestr` stamps the info it is handed with the
   destination's offsets. A shared info repoints the open source archive's name

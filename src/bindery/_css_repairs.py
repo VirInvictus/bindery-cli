@@ -533,6 +533,28 @@ def _split_top_level_decls(block_body: str) -> list[tuple[int, int]]:
     return spans
 
 
+def _css_url_end(text: str, i: int) -> int:
+    """The end of the ``url(...)`` token whose body starts at `i`."""
+    quote = ""
+    while i < len(text):
+        ch = text[i]
+        if ch == "\\":
+            i += 2
+            continue
+        if quote:
+            if ch == quote:
+                quote = ""
+        elif ch in ('"', "'"):
+            quote = ch
+        elif ch == ")":
+            return i + 1
+        i += 1
+    return len(text)
+
+
+_IMPORTANT_RE = re.compile(r"!\s*important\b", re.IGNORECASE)
+
+
 def _map_css_value_tokens(
     val_text: str, transform: Callable[[str], str]
 ) -> tuple[str, int]:
@@ -569,6 +591,11 @@ def _map_css_value_tokens(
             while j < n and (val_text[j].isalnum() or val_text[j] in ("_", "-")):
                 j += 1
             word = val_text[i:j]
+            if word.lower() == "url" and val_text[j : j + 1] == "(":
+                j = _css_url_end(val_text, j + 1)
+                out.append(val_text[i:j])
+                i = j
+                continue
             # Skip function names (followed by '(') and CSS hex/dimension units.
             prev_ch = val_text[i - 1] if i > 0 else " "
             next_ch = val_text[j] if j < n else " "
@@ -616,11 +643,13 @@ def _normalize_decl_block(body: str, *, is_font_face: bool) -> tuple[str, int]:
 
         new_val = raw_val
         if prop in _BORDER_SHORTHAND_PROPS and "currentcolor" in new_val.lower():
-            # Strip redundant `currentColor` only when other non-empty tokens remain.
+            # Strip redundant `currentColor` only when a real value remains:
+            # `!important` alone is not one (CSS-008).
             stripped_val, n_cc = _map_css_value_tokens(
                 new_val, lambda w: "" if w.lower() == "currentcolor" else w
             )
-            if n_cc and _strip_comments_and_strings(stripped_val).strip():
+            remaining = _IMPORTANT_RE.sub("", _strip_comments_and_strings(stripped_val))
+            if n_cc and remaining.strip():
                 # Collapse double space introduced by token removal
                 cleaned = re.sub(r"[ \t]{2,}", " ", stripped_val).rstrip(" \t")
                 if cleaned.strip():
@@ -936,7 +965,7 @@ def _repair_image_decls(
             cooked = _unescape_css(raw_url).strip()
             if (
                 not cooked
-                or cooked.startswith("#")
+                or cooked.startswith(("#", "//"))
                 or _URL_SCHEME_RE.match(cooked)
                 or "#" in cooked
                 or "?" in cooked

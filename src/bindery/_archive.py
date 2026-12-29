@@ -101,6 +101,9 @@ class EpubArchive(zipfile.ZipFile):
         if not self._cache_limit:
             return (self.read(member) if data is None else data).decode("utf-8", errors)
         entry = self._entry(member)
+        if data is not None and data is not self._cache.get((entry, "bytes")):
+            # The caller edited the bytes: the cache speaks for the source only.
+            return data.decode("utf-8", errors)
         strict_key = (entry, "strict")
         cached = self._cache.get(strict_key)
         if isinstance(cached, str):

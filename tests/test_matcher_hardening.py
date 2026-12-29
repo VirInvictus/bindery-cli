@@ -283,6 +283,31 @@ class AttrWalkerSpin(unittest.TestCase):
         self.assertEqual(found, [("title", "see id='c1' here"), ("id", "c1")])
 
 
+class RawTextElementSpin(unittest.TestCase):
+    """The script and style matchers (issue #371) run on every content doc
+    their repairs touch: a truncated element must fail without spinning."""
+
+    def test_truncated_elements_finish(self):
+        cdata = "<![CDATA[ x ]]> < <!-- y --> </scrip> "
+        for doc in (
+            "<script>" + cdata * 400,
+            "<script>" * 400,
+            "<style>" + _apostrophe_run() + "<",
+            "<script a='" + _apostrophe_run(),
+        ):
+            for matcher in (transforms._RAW_TEXT_RE, epub._STYLE_OR_SKIPPED_RE):
+                with self.subTest(doc=doc[:20], matcher=matcher.pattern[:20]):
+                    signal.alarm(20)
+                    try:
+                        t0 = time.perf_counter()
+                        for _ in matcher.finditer(doc):
+                            pass
+                        elapsed = time.perf_counter() - t0
+                    finally:
+                        signal.alarm(0)
+                    self.assertLess(elapsed, 5.0)
+
+
 class ReferenceMatcherBoundaries(unittest.TestCase):
     def test_completed_tokens_match_but_truncated_tokens_do_not(self):
         for matcher, complete, truncated in (
