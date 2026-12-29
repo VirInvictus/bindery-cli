@@ -1,5 +1,29 @@
 # bindery-cli Patch Notes
 
+## v1.47.5 (2026-12-29): Enforce repair-plan consent and match search text in any case
+
+- **`bindery search` finds capitalized text** (#365). The default search
+  ignored case in the query but not in the book, so "hello" never found
+  "Hello" and the report said there was no match. Offsets still slice the
+  exact text, and the nearest heading is now right after characters such
+  as "ß".
+- **`--all` cannot widen a repair plan** (#366). `repair --plan` checked
+  the flags as typed, so adding `--all` ran every repair, lossy strips
+  included, under a plan that approved one. It now checks what would run.
+- **A plan is held to the installed validator** (#366). The version is read
+  from EPUBCheck or epubveri itself. `--oracle-version` is no longer needed
+  on a validating run, and a value that disagrees with the installed
+  validator is refused. It is still needed with `--no-validate`.
+- **Plan files fail cleanly** (#366). A missing or malformed plan is one
+  error line. Flags recorded as false are accepted, and blank consent is
+  refused both when the plan is written and when it is used.
+- **`bindery deltas` labels new errors correctly** (#366). An error is
+  NEW-UNMASKED only when the fatal that hid it is gone, and only within the
+  same code family (`NCX` no longer matches `NAV`). Records with more than
+  400 messages are counted in full.
+
+Suite: 1871 tests.
+
 ## v1.47.4 (2026-12-29): Keep repaired attributes, scripts, and stylesheets well-formed
 
 Several opt-in repairs could damage a book that was fine before they ran.

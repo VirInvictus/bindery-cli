@@ -78,6 +78,46 @@ class TestLocators(unittest.TestCase):
         self.assertEqual(strict["matches_total"], 0)
         self.assertTrue(strict["coverage"]["no_match"])
 
+    def test_default_search_finds_capitalized_text(self):
+        # Issue #365: only the query was folded, so any match containing an
+        # uppercase letter was reported as "no match".
+        with tempfile.TemporaryDirectory() as td:
+            book = load_book(
+                build_epub(
+                    Path(td) / "a.epub",
+                    _opf(
+                        '<item id="c1" href="c1.xhtml" '
+                        'media-type="application/xhtml+xml"/>',
+                        '<itemref idref="c1"/>',
+                    ),
+                    {
+                        "c1.xhtml": _doc(
+                            "<p>Stra\u00dfe \u0130stanbul \ufb01n. Hello World (a.b).</p>"
+                            "<h2>Second</h2><p>HELLO again.</p>",
+                            "Chapter One",
+                        )
+                    },
+                )
+            )
+            text = book.visible_texts()[0]
+            for query, matches in (
+                ("Chapter", ["Chapter", "Chapter"]),  # the title, then the heading
+                ("chapter one", ["Chapter One", "Chapter One"]),
+                ("hello", ["Hello", "HELLO"]),
+                ("stra\u00dfe", ["Stra\u00dfe"]),
+                ("(A.B)", ["(a.b)"]),
+                ("a.b).x", []),
+            ):
+                with self.subTest(query=query):
+                    result = search_passages(book, query)
+                    hits = result["hits"]
+                    self.assertEqual([h["match"] for h in hits], matches)
+                    for h in hits:
+                        self.assertEqual(text[h["offset"] : h["end"]], h["match"])
+            # The heading is found by offset too, past length-changing characters.
+            headings = [h["heading"] for h in search_passages(book, "hello")["hits"]]
+            self.assertEqual(headings, ["Chapter One", "Second"])
+
     def test_regex_mode_and_compile_refusal(self):
         with tempfile.TemporaryDirectory() as td:
             book = _two_chapter_book(Path(td) / "a.epub")
@@ -131,6 +171,9 @@ class TestBoundsAndCoverage(unittest.TestCase):
                 search_passages(book, "alpha", max_hits=MAX_HITS + 1)
             with self.assertRaises(ValueError):
                 search_passages(book, "alpha", context_chars=100000)
+            for bound in ("max_hits", "context_chars"):
+                with self.subTest(bound=bound), self.assertRaises(ValueError):
+                    search_passages(book, "alpha", **{bound: True})
             with self.assertRaises(ValueError):
                 search_passages(book, "")
             with self.assertRaises(ValueError):

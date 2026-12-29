@@ -22,7 +22,9 @@ are later slices on the same engine (recorded here so nobody mistakes
 this slice for the whole issue). Nothing writes; nothing executes.
 
 The default match mode is literal (case-insensitive unless
-`case_sensitive`). `regex=True` compiles a bounded pattern (length
+`case_sensitive`), matched against the original text: folding the text
+first would shift every offset after a character whose folded form is
+longer. `regex=True` compiles a bounded pattern (length
 capped, matched per document against the visible text with a match
 cap); a pathological pattern wastes at most one document's scan, and
 compile errors are strict ValueErrors, not silent empty results.
@@ -31,6 +33,7 @@ compile errors are strict ValueErrors, not silent empty results.
 from __future__ import annotations
 
 import re
+from itertools import islice
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
@@ -55,9 +58,9 @@ __all__ = [
 ]
 
 
-def _compile(pattern: str, regex: bool, case_sensitive: bool):
-    """The matcher: literal substring (casefolded by default) or a
-    bounded compiled regex. Strict on bad input."""
+def _compile(pattern: str, regex: bool, case_sensitive: bool) -> re.Pattern[str]:
+    """The matcher: an escaped literal or a bounded regex, ignoring case
+    unless told otherwise. Strict on bad input."""
     if not isinstance(pattern, str) or not pattern:
         raise ValueError("pattern must be a non-empty string")
     if len(pattern) > MAX_PATTERN_CHARS:
@@ -65,58 +68,40 @@ def _compile(pattern: str, regex: bool, case_sensitive: bool):
             f"pattern of {len(pattern)} chars exceeds the "
             f"{MAX_PATTERN_CHARS}-char bound"
         )
-    if regex:
-        try:
-            return re.compile(pattern, 0 if case_sensitive else re.IGNORECASE)
-        except re.error as e:
-            raise ValueError(f"pattern does not compile: {e}") from None
-    if case_sensitive:
-        return pattern
-    return pattern.casefold()
+    source = pattern if regex else re.escape(pattern)
+    try:
+        return re.compile(source, 0 if case_sensitive else re.IGNORECASE)
+    except re.error as e:
+        raise ValueError(f"pattern does not compile: {e}") from None
 
 
 def _find_in_doc(
-    matcher, text: str, regex: bool, cap: int
+    matcher: re.Pattern[str], text: str, cap: int
 ) -> list[tuple[int, int, str]]:
     """Non-overlapping (start, end, matched-text) rows in one document,
     at most `cap` of them."""
-    out: list[tuple[int, int, str]] = []
-    if regex:
-        for m in matcher.finditer(text):
-            out.append((m.start(), m.end(), m.group(0)))
-            if len(out) >= cap:
-                break
-        return out
-    needle = matcher
-    haystack = text
-    start = 0
-    while len(out) < cap:
-        at = haystack.find(needle, start)
-        if at < 0:
-            break
-        out.append((at, at + len(needle), haystack[at : at + len(needle)]))
-        start = at + max(len(needle), 1)
-    return out
+    return [
+        (m.start(), m.end(), m.group(0)) for m in islice(matcher.finditer(text), cap)
+    ]
 
 
 def _nearest_heading(heading_texts: list[str], text: str, at: int) -> str | None:
     """The nearest outline heading at or before offset `at`, located by
     a monotone scan of the visible text (advisory context, never the
-    primary locator)."""
-    haystack = text.casefold()
+    primary locator). Both strings come from the same document, so the
+    match is exact and its offset is comparable with `at`."""
     cursor = 0
     best: str | None = None
     for heading in heading_texts:
         if not heading:
             continue
-        probe = heading.casefold()
-        found = haystack.find(probe, cursor)
+        found = text.find(heading, cursor)
         if found < 0:
             continue
         if found > at:
             break
         best = heading
-        cursor = found + len(probe)
+        cursor = found + len(heading)
     return best
 
 
@@ -132,12 +117,9 @@ def search_passages(
     """Search one loaded book's rendered spine text. The returned
     envelope carries the query echo, the bounded hits, and the coverage
     block that separates no-match from did-not-look."""
-    if not isinstance(max_hits, int) or not 1 <= max_hits <= MAX_HITS:
+    if type(max_hits) is not int or not 1 <= max_hits <= MAX_HITS:
         raise ValueError(f"max_hits must be 1..{MAX_HITS}")
-    if (
-        not isinstance(context_chars, int)
-        or not 1 <= context_chars <= MAX_CONTEXT_CHARS
-    ):
+    if type(context_chars) is not int or not 1 <= context_chars <= MAX_CONTEXT_CHARS:
         raise ValueError(f"context_chars must be 1..{MAX_CONTEXT_CHARS}")
     matcher = _compile(pattern, regex, case_sensitive)
 
@@ -161,7 +143,7 @@ def search_passages(
         scanned.append(doc)
         if not text:
             continue
-        found = _find_in_doc(matcher, text, regex, max_hits - len(hits) + 1)
+        found = _find_in_doc(matcher, text, max_hits - len(hits) + 1)
         if len(hits) + len(found) > max_hits:
             found = found[: max_hits - len(hits)]
             truncated_hit_cap = True

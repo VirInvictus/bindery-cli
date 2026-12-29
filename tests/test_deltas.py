@@ -1,11 +1,15 @@
 """The per-code finding deltas and source-bound repair plans (#315
 slice 1): classification, unmasking, staleness refusals, consent."""
 
+import io
 import json
+import shutil
 import sys
 import tempfile
 import unittest
+from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
+from unittest import mock
 
 from bindery._deltas import (
     PlanError,
@@ -98,6 +102,38 @@ class TestFindingDelta(unittest.TestCase):
         self.assertEqual(row["status"], "NEW-UNMASKED")
         self.assertEqual(delta["counts"]["new"], 0)
         self.assertEqual(delta["counts"]["new_unmasked"], 1)
+
+    def _statuses(self, before, after):
+        rows = finding_delta(_record(*before), _record(*after))["rows"]
+        return {row["code"]: row["status"] for row in rows}
+
+    def test_a_persisting_fatal_unmasks_nothing(self):
+        # Issue #366: while a fatal of the family remains, a new error is new.
+        fatal = {"ID": "RSC-016", "severity": "FATAL", "message": "x"}
+        error = {"ID": "RSC-005", "severity": "ERROR", "message": "y"}
+        self.assertEqual(
+            self._statuses([fatal], [fatal, error]),
+            {"RSC-005": "NEW", "RSC-016": "PERSISTING"},
+        )
+        moved = {**fatal, "ID": "RSC-001"}
+        self.assertEqual(self._statuses([fatal], [moved, error])["RSC-005"], "NEW")
+        self.assertEqual(self._statuses([fatal], [error])["RSC-005"], "NEW-UNMASKED")
+
+    def test_families_are_code_prefixes_not_first_letters(self):
+        fatal = {"ID": "NCX-001", "severity": "fatal", "message": "x"}
+        for code, status in (("NAV-001", "NEW"), ("NCX-004", "NEW-UNMASKED")):
+            error = {"ID": code, "severity": "error", "message": "y"}
+            self.assertEqual(self._statuses([fatal], [error])[code], status)
+
+    def test_every_message_counts_past_the_row_cap(self):
+        many = [
+            {"ID": "HTM-003", "severity": "error", "message": str(i)}
+            for i in range(500)
+        ]
+        late = {"ID": "RSC-016", "severity": "fatal", "message": "last"}
+        findings = findings_from_record(_record(*many, late))
+        self.assertEqual(findings["HTM-003"].occurrences, 500)
+        self.assertIn("RSC-016", findings)
 
     def test_identical_records_delta_to_all_persisting_zero(self):
         record = _record(
@@ -275,6 +311,62 @@ if __name__ == "__main__":
     unittest.main()
 
 
+class TestReplayShapes(unittest.TestCase):
+    """Issue #366: what replay accepts and refuses about the plan itself."""
+
+    def _replay(self, enabled=None, version="5.4.0", **changes):
+        with tempfile.TemporaryDirectory() as td:
+            source = _epub(Path(td) / "a.epub")
+            plan = export_plan(
+                source_path=source,
+                oracle="epubcheck",
+                oracle_version="5.4.0",
+                flags={"fix_ids": True, "fix_cover": False},
+                expected_codes={},
+                consent={"fix_ids": "alice"},
+            )
+            return replay_plan(
+                {**plan, **changes},
+                source_path=source,
+                oracle="epubcheck",
+                oracle_version=version,
+                enabled_flags=enabled or {"fix_ids": True, "fix_cover": False},
+            )
+
+    def test_disabled_plan_entries_are_not_part_of_the_selection(self):
+        self.assertEqual(self._replay()["flags_replayed"], ["fix_ids"])
+        with self.assertRaisesRegex(PlanError, "fix_cover.*not in the plan"):
+            self._replay(enabled={"fix_ids": True, "fix_cover": True})
+
+    def test_malformed_fields_and_blank_consent_are_refused(self):
+        for changes in (
+            {"flags": ["fix_ids"]},
+            {"flags": None},
+            {"consent": "alice"},
+            {"expected": [1]},
+            {"consent": {"fix_ids": "  "}},
+            {"consent": {"fix_ids": True}},
+            {"consent": {}},
+        ):
+            with self.subTest(changes=changes), self.assertRaises(PlanError):
+                self._replay(**changes)
+        with self.assertRaises(PlanError):
+            replay_plan(
+                [],
+                source_path=Path("unread"),
+                oracle="epubcheck",
+                oracle_version="5.4.0",
+                enabled_flags={},
+            )
+
+    def test_one_release_has_many_spellings(self):
+        for spelling in ("EPUBCheck v5.4.0", " 5.4.0 ", "epubcheck 5.4.0+abc"):
+            self._replay(version=spelling)
+        for other in ("5.4.1", "5.4.0-beta", ""):
+            with self.subTest(other=other), self.assertRaises(PlanError):
+                self._replay(version=other)
+
+
 class TestRepairPlanGate(unittest.TestCase):
     """The `repair --plan` gate: a validated plan admits the run; a
     stale plan or an unplanned flag refuses before any transform."""
@@ -383,3 +475,112 @@ class TestRepairPlanGate(unittest.TestCase):
                 sys.argv = old_argv
         self.assertEqual(rc, 1)
         self.assertFalse(output.exists())
+
+
+class TestRepairPlanCommand(unittest.TestCase):
+    """`bindery repair --plan` through the real parser (issue #366)."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.source = _epub(self.root / "a.epub")
+        self.output = self.root / "out.epub"
+        self.plan = self.root / "plan.json"
+
+    def _write_plan(self, version="5.4.0"):
+        plan = export_plan(
+            source_path=self.source,
+            oracle="epubcheck",
+            oracle_version=version,
+            flags={"fix_ids": True},
+            expected_codes={},
+            consent={"fix_ids": "tester"},
+        )
+        self.plan.write_text(json.dumps(plan), encoding="utf-8")
+
+    def _repair(self, *extra):
+        from bindery import cli
+
+        err = io.StringIO()
+        argv = ["repair", str(self.source), str(self.output), "--fix-ids"]
+        with (
+            mock.patch.object(cli, "process_book", wraps=cli.process_book) as work,
+            redirect_stdout(io.StringIO()),
+            redirect_stderr(err),
+        ):
+            rc = cli.main(
+                [*argv, "--oracle", "epubcheck", "--plan", str(self.plan), *extra]
+            )
+        self.assertNotIn("Traceback", err.getvalue())
+        return rc, err.getvalue(), work.called
+
+    def test_all_cannot_widen_a_reviewed_selection(self):
+        self._write_plan()
+        rc, err, ran = self._repair(
+            "--no-validate", "--oracle-version", "5.4.0", "--all"
+        )
+        self.assertEqual((rc, ran), (1, False))
+        self.assertIn("strip_watermarks", err)
+        self.assertIn("not in the plan", err)
+        self.assertFalse(self.output.exists())
+
+    def test_unreadable_plans_are_one_clean_line(self):
+        missing = "missing"
+        for content in (missing, b"{not json", b"\xff\xfe\x00", b"[]", b"null"):
+            self.plan.unlink(missing_ok=True)
+            if content is not missing:
+                self.plan.write_bytes(content)
+            with self.subTest(content=content):
+                rc, err, ran = self._repair("--no-validate")
+                self.assertEqual((rc, ran), (1, False))
+                self.assertEqual(len(err.strip().splitlines()), 1, err)
+
+    def test_a_validating_run_is_held_to_the_installed_oracle(self):
+        from bindery import cli
+
+        for planned, installed, stated, admitted in (
+            ("5.4.0", "EPUBCheck v5.4.0", None, True),
+            ("5.4.0", "EPUBCheck v5.4.0", "5.4.0", True),
+            ("5.4.0", "EPUBCheck v5.5.0", None, False),
+            ("5.4.0", "EPUBCheck v5.5.0", "5.4.0", False),
+            ("5.4.0", None, "5.4.0", False),
+        ):
+            self._write_plan(planned)
+            with (
+                self.subTest(installed=installed, stated=stated),
+                mock.patch.object(cli, "epubcheck_available", return_value=True),
+                mock.patch.object(cli, "_probe_version", return_value=installed),
+                mock.patch.object(cli, "process_book", side_effect=OSError("ran")),
+                redirect_stderr(io.StringIO()) as err,
+            ):
+                extra = ["--oracle-version", stated] if stated else []
+                rc = cli.main(
+                    ["repair", str(self.source), "--fix-ids", "--oracle", "epubcheck"]
+                    + ["--plan", str(self.plan), *extra]
+                )
+                self.assertEqual(rc, 1)
+                self.assertEqual("repair plan refused" in err.getvalue(), not admitted)
+
+    @unittest.skipUnless(shutil.which("epubcheck"), "epubcheck not on PATH")
+    def test_real_epubcheck_version_admits_a_matching_plan(self):
+        from bindery import cli
+
+        installed = cli._probe_version(["epubcheck", "--version"], timeout=60)
+        self._write_plan(installed)
+        _rc, err, ran = self._repair()
+        self.assertTrue(ran, err)
+        self.assertNotIn("refused", err)
+
+    def test_export_refuses_blank_consent(self):
+        from bindery import cli
+
+        with redirect_stderr(io.StringIO()) as err:
+            rc = cli.main(
+                ["repair-plan", str(self.source), "--flags", "fix_ids"]
+                + ["--consent", "fix_ids= ", "--oracle-version", "5.4.0"]
+                + ["--json", str(self.plan)]
+            )
+        self.assertEqual(rc, 2)
+        self.assertIn("--consent", err.getvalue())
+        self.assertFalse(self.plan.exists())
