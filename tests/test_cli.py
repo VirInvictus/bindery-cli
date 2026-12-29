@@ -4995,6 +4995,192 @@ class TestDiffPreview(unittest.TestCase):
             self.assertIn("block", text)
 
 
+class TestReceiptsDestination(unittest.TestCase):
+    """Issue #369: `--receipts` appends to its destination, so it gets the
+    same preflight as the reports, plus hard links."""
+
+    def _refused(self, root, destination, *extra):
+        err = io.StringIO()
+        with (
+            mock.patch.object(cli, "process_book") as work,
+            redirect_stdout(io.StringIO()),
+            redirect_stderr(err),
+        ):
+            rc = main(
+                [
+                    "library",
+                    str(root),
+                    "--no-validate",
+                    "--install-to-calibre",
+                    "--receipts",
+                    str(destination),
+                    *extra,
+                ]
+            )
+        self.assertEqual(rc, 1, err.getvalue())
+        work.assert_not_called()
+        self.assertNotIn("Traceback", err.getvalue())
+        return err.getvalue()
+
+    def test_inputs_and_aliases_are_refused_untouched(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td) / "lib"
+            root.mkdir()
+            book, db = root / "in.epub", root / "metadata.db"
+            build(book)
+            db.write_bytes(b"catalogue")
+            before = book.read_bytes()
+            soft, hard = Path(td) / "soft.jsonl", Path(td) / "hard.jsonl"
+            soft.symlink_to(db)
+            hard.hardlink_to(db)
+            for destination in (db, soft, hard):
+                self.assertIn("library catalogue", self._refused(root, destination))
+            self.assertIn("scanned EPUB", self._refused(root, book))
+            self.assertEqual(db.read_bytes(), b"catalogue")
+            self.assertEqual(book.read_bytes(), before)
+
+    def test_other_reports_and_bad_paths_are_refused(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td) / "lib"
+            root.mkdir()
+            build(root / "in.epub")
+            out = Path(td) / "out"
+            for flag in ("--json", "--manual-list"):
+                self.assertIn(
+                    f"{flag} report", self._refused(root, out, flag, str(out))
+                )
+            self.assertIn("is a directory", self._refused(root, td))
+            self.assertIn(
+                "no such directory", self._refused(root, Path(td) / "no" / "r.jsonl")
+            )
+            self.assertFalse(out.exists())
+
+
+class TestWorkbenchReportDestinations(unittest.TestCase):
+    """Issue #369: every workbench verb preflights `--json` against what it
+    reads and writes, before any work, and writes it atomically."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.book = self.root / "in.epub"
+        self.other = self.root / "candidate.epub"
+        build(self.book)
+        build(self.other)
+        self.before = self.root / "before.json"
+        self.after = self.root / "after.json"
+        self.plan = self.root / "plan.json"
+        for path in (self.before, self.after):
+            path.write_text('{"messages": []}')
+        self.plan.write_text("{}")
+        self.catalog = self.root / "metadata.db"
+        self.catalog.write_bytes(b"catalogue")
+
+    def _verbs(self):
+        """(argv without --json, files the report must not replace)."""
+        book, other = str(self.book), str(self.other)
+        return {
+            "quality": (["audit", "quality", book], [self.book]),
+            "quality-record": (
+                ["audit", "quality", book, "--validator-report", str(self.before)],
+                [self.before],
+            ),
+            "search": (["search", "One", book], [self.book]),
+            "deltas": (
+                ["deltas", str(self.before), str(self.after)],
+                [self.before, self.after],
+            ),
+            "repair-plan": (
+                ["repair-plan", book, "--flags", "fix_ids", "--consent", "fix_ids=B"]
+                + ["--oracle-version", "5.4.0"],
+                [self.book],
+            ),
+            "plan draft": (["plan", "draft", book, "--doc", "c1.xhtml"], [self.book]),
+            "split": (
+                ["split", "--plan", str(self.plan), book]
+                + ["--output", str(self.root / "new.epub")],
+                [self.book, self.plan, self.root / "new.epub"],
+            ),
+            "verify": (["verify", book, other], [self.book, self.other]),
+        }
+
+    def _run(self, argv, destination):
+        err = io.StringIO()
+        with redirect_stdout(io.StringIO()), redirect_stderr(err):
+            rc = main([*argv, "--json", str(destination)])
+        self.assertNotIn("Traceback", err.getvalue())
+        return rc, err.getvalue()
+
+    def test_inputs_outputs_and_catalogue_survive(self):
+        alias = self.root / "alias.json"
+        for verb, (argv, protected) in self._verbs().items():
+            for path in (*protected, self.catalog):
+                original = path.read_bytes() if path.exists() else None
+                for destination in (path, alias):
+                    alias.unlink(missing_ok=True)
+                    alias.symlink_to(path)
+                    with self.subTest(verb=verb, path=path.name, to=destination.name):
+                        rc, err = self._run(argv, destination)
+                        self.assertEqual(rc, 2, err)
+                        self.assertIn("would overwrite", err)
+                        now = path.read_bytes() if path.exists() else None
+                        self.assertEqual(now, original)
+        self.assertFalse((self.root / "new.epub").exists())
+
+    def test_unwritable_destinations_are_one_clean_line(self):
+        blocked = self.root / "file" / "r.json"
+        blocked.parent.write_text("not a directory")
+        for verb, (argv, _protected) in self._verbs().items():
+            for destination in (self.root, blocked):
+                with self.subTest(verb=verb, destination=destination.name):
+                    rc, err = self._run(argv, destination)
+                    self.assertEqual(rc, 2)
+                    self.assertEqual(len(err.strip().splitlines()), 1, err)
+                    self.assertIn("cannot write --json", err)
+
+    def test_missing_report_directory_is_still_created(self):
+        destination = self.root / "a" / "b" / "r.json"
+        rc, err = self._run(["search", "One", str(self.book)], destination)
+        self.assertEqual(rc, 0, err)
+        self.assertEqual(json.loads(destination.read_text())["tool"], "bindery")
+
+    def test_failed_write_keeps_the_previous_report(self):
+        report = self.root / "r.json"
+        report.write_text("previous")
+        with mock.patch("bindery._reports.os.replace", side_effect=OSError("full")):
+            rc, err = self._run(["search", "One", str(self.book)], report)
+        self.assertEqual(rc, 1)
+        self.assertIn("cannot write --json", err)
+        self.assertEqual(report.read_text(), "previous")
+
+    def test_quality_directory_refuses_json(self):
+        rc, err = self._run(["audit", "quality", str(self.root)], self.root / "r.json")
+        self.assertEqual(rc, 2)
+        self.assertIn("reports one EPUB", err)
+
+    def test_split_output_refuses_a_dangling_symlink(self):
+        output = self.root / "new.epub"
+        output.symlink_to(self.root / "elsewhere.epub")
+        err = io.StringIO()
+        with redirect_stderr(err):
+            rc = main(
+                ["split", "--plan", str(self.plan), str(self.book)]
+                + ["--output", str(output)]
+            )
+        self.assertEqual(rc, 2)
+        self.assertIn("already exists", err.getvalue())
+
+    def test_repair_json_refuses_the_plan(self):
+        rc, err = self._run(
+            ["repair", str(self.book), "--no-validate", "--plan", str(self.plan)],
+            self.plan,
+        )
+        self.assertEqual(rc, 1)
+        self.assertIn("repair plan", err)
+        self.assertEqual(self.plan.read_text(), "{}")
+
+
 class TestLibraryRecoveryMode(unittest.TestCase):
     """The catalog-write recovery surface's CLI guards (#350/#352): usage
     problems are clean stderr lines, the mode dispatches before the walk,
@@ -5003,6 +5189,28 @@ class TestLibraryRecoveryMode(unittest.TestCase):
     def _run(self, *argv):
         args = cli.build_parser().parse_args(["library", *argv])
         return args, cli.run_library(args)
+
+    def test_blank_acknowledge_never_reaches_the_sweep(self):
+        # Issue #370: `--acknowledge-held "$TX"` with TX unset was falsy, so
+        # the dispatch fell through into a full-library repair sweep.
+        with tempfile.TemporaryDirectory() as td:
+            book = Path(td) / "in.epub"
+            build(book)
+            original = book.read_bytes()
+            for value in ("", "  "):
+                for extra in ([], ["--apply"], ["--recover"]):
+                    argv = [td, "--acknowledge-held", value, "--no-validate", *extra]
+                    err = io.StringIO()
+                    with (
+                        self.subTest(value=value, extra=extra),
+                        mock.patch.object(cli, "iter_epubs") as walk,
+                        redirect_stderr(err),
+                    ):
+                        _args, rc = self._run(*argv)
+                        self.assertEqual(rc, 2)
+                        self.assertIn("names no transaction", err.getvalue())
+                        walk.assert_not_called()
+                        self.assertEqual(book.read_bytes(), original)
 
     def test_acknowledge_requires_apply(self):
         buf = io.StringIO()

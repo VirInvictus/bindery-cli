@@ -17,6 +17,7 @@ import sys
 import tempfile
 import zipfile
 import zlib
+from collections.abc import Iterable
 from contextlib import closing
 from dataclasses import replace
 from functools import partial
@@ -119,6 +120,67 @@ def _write_json_report(destination: str, payload: object) -> bool:
         )
         return False
     return True
+
+
+def _refuse_destination(
+    flag: str,
+    destination: str | Path,
+    protected: Iterable[tuple[str, Path]],
+    *,
+    create_parent: bool = False,
+    appends: bool = False,
+) -> bool:
+    """Whether a file a verb is about to write would land on something it must
+    keep: an input, another output, or a Calibre catalogue. Prints the reason.
+
+    `create_parent` is for the verbs that make a missing report directory.
+    `appends` is for writes that go through a hard link instead of replacing
+    the name."""
+    target = Path(destination).expanduser()
+    probe = target
+    if create_parent:
+        while not probe.parent.exists() and probe.parent != probe:
+            probe = probe.parent
+    if problem := destination_problem(probe):
+        print(f"error: cannot write {flag} {destination}: {problem}", file=sys.stderr)
+        return True
+    for kind, path in protected:
+        same = report_collision(target, (path,)) is not None
+        if not same and appends:
+            try:
+                same = target.samefile(path)
+            except OSError:
+                same = False
+        if same:
+            print(
+                f"error: refusing the {flag} destination {destination}: "
+                f"it would overwrite {kind} {path}",
+                file=sys.stderr,
+            )
+            return True
+    resolved = target.resolve()
+    if resolved.name == "metadata.db" and resolved.exists():
+        print(
+            f"error: refusing the {flag} destination {destination}: "
+            f"it would overwrite the library catalogue (metadata.db) {resolved}",
+            file=sys.stderr,
+        )
+        return True
+    return False
+
+
+def _write_workbench_json(destination: str, payload: object) -> bool:
+    """`_write_json_report` for the verbs that create the report directory."""
+    parent = Path(destination).expanduser().parent
+    try:
+        parent.mkdir(parents=True, exist_ok=True)
+    except OSError as exc:
+        print(
+            f"error: cannot write --json {destination}: {exc.strerror or exc}",
+            file=sys.stderr,
+        )
+        return False
+    return _write_json_report(destination, payload)
 
 
 def _epubveri_for_gate(args) -> str | None:
@@ -816,6 +878,13 @@ def _run_recovery_mode(args, root: Path) -> int:
     environment blocks the door."""
     recover = getattr(args, "recover", False)
     ack = getattr(args, "acknowledge_held", None)
+    if ack is not None and not ack.strip():
+        print(
+            "error: --acknowledge-held names no transaction; pass the id "
+            "`library --recover` lists",
+            file=sys.stderr,
+        )
+        return 2
     if recover and ack:
         print(
             "error: --recover and --acknowledge-held are mutually exclusive",
@@ -915,7 +984,12 @@ def run_library(args, *, phase1: bool = False, json_sink: dict | None = None) ->
             file=sys.stderr,
         )
         return 2
-    if getattr(args, "recover", False) or getattr(args, "acknowledge_held", None):
+    if (
+        getattr(args, "recover", False)
+        or getattr(args, "acknowledge_held", None) is not None
+    ):
+        # An explicit empty value (an unset shell variable) stays in recovery
+        # mode and is refused there; it must never widen into the sweep.
         return _run_recovery_mode(args, root)
     if args.apply and args.install_to_calibre:
         rc = _require_closed_calibre("--apply --install-to-calibre")
@@ -1090,6 +1164,21 @@ def run_library(args, *, phase1: bool = False, json_sink: dict | None = None) ->
                 f"it would overwrite the --json report at the same path",
                 file=sys.stderr,
             )
+            return 1
+    if getattr(args, "receipts", None):
+        keep_out: list[tuple[str, Path]] = [
+            ("the library catalogue (metadata.db)", catalog_path),
+            *(("the scanned EPUB", epub) for epub in all_epubs),
+        ]
+        if audit_path is not None:
+            keep_out.append(("the audit CSV", audit_path))
+        for flag, report in (
+            ("--json", args.json),
+            ("--manual-list", args.manual_list),
+        ):
+            if report:
+                keep_out.append((f"the {flag} report", Path(report).expanduser()))
+        if _refuse_destination("--receipts", args.receipts, keep_out, appends=True):
             return 1
     checks: dict[Path, CheckResult] = {}
     digests: dict[Path, str] = {}  # the bytes each sweep measurement describes
@@ -1294,7 +1383,9 @@ def run_library(args, *, phase1: bool = False, json_sink: dict | None = None) ->
                         if getattr(args, "receipts", None):
                             from cquarry.preservation import PreservationStore
 
-                            receipts_store = PreservationStore(args.receipts)
+                            receipts_store = PreservationStore(
+                                str(Path(args.receipts).expanduser())
+                            )
                         install_format(
                             epub,
                             work / "repaired.epub",
@@ -1673,6 +1764,15 @@ def run_repair(args) -> int:
                 print(
                     f"error: refusing the --json report {args.json_path}: "
                     f"it would overwrite the output EPUB {hit}",
+                    file=sys.stderr,
+                )
+                return 1
+        if getattr(args, "plan", None):
+            plan_file = Path(args.plan).expanduser()
+            if report_collision(args.json_path, (plan_file,)) is not None:
+                print(
+                    f"error: refusing the --json report {args.json_path}: "
+                    f"it would overwrite the repair plan {plan_file}",
                     file=sys.stderr,
                 )
                 return 1
@@ -2561,6 +2661,18 @@ def _run_quality(args: argparse.Namespace) -> int:
     else:
         print(f"error: {root} is neither a file nor a directory.", file=sys.stderr)
         return 2
+    if args.json:
+        if not root.is_file():
+            print(
+                "error: quality --json reports one EPUB; pass a file, not a directory",
+                file=sys.stderr,
+            )
+            return 2
+        inputs = [("the graded EPUB", root)]
+        if args.validator_report:
+            inputs.append(("the validator report", Path(args.validator_report)))
+        if _refuse_destination("--json", args.json, inputs, create_parent=True):
+            return 2
     rc = 0
     for path in books:
         digest = hashlib.sha256()
@@ -2596,9 +2708,8 @@ def _run_quality(args: argparse.Namespace) -> int:
             "source": {"path": str(path), "sha256": digest.hexdigest(), "bytes": size},
             "grade": result,
         }
-        if args.json and root.is_file():
-            Path(args.json).parent.mkdir(parents=True, exist_ok=True)
-            Path(args.json).write_text(json.dumps(envelope, indent=1), encoding="utf-8")
+        if args.json and not _write_workbench_json(args.json, envelope):
+            return 1
         dims = result["dimensions"]
         known = ", ".join(
             f"{name}={dims[name]['score']:.0f}" for name in dims if dims[name]["known"]
@@ -2838,6 +2949,10 @@ def run_search(args: argparse.Namespace) -> int:
     if not path.is_file():
         print(f"error: {path} is not a file.", file=sys.stderr)
         return 2
+    if args.json and _refuse_destination(
+        "--json", args.json, [("the searched EPUB", path)], create_parent=True
+    ):
+        return 2
     digest = hashlib.sha256()
     size = 0
     with path.open("rb") as f:
@@ -2872,9 +2987,8 @@ def run_search(args: argparse.Namespace) -> int:
         "source": {"path": str(path), "sha256": digest.hexdigest(), "bytes": size},
         "result": result,
     }
-    if args.json:
-        Path(args.json).parent.mkdir(parents=True, exist_ok=True)
-        Path(args.json).write_text(json.dumps(envelope, indent=1), encoding="utf-8")
+    if args.json and not _write_workbench_json(args.json, envelope):
+        return 1
     coverage = result["coverage"]
     print(
         f"query {args.query!r}: {result['matches_total']} hit(s) across "
@@ -2912,6 +3026,16 @@ def run_deltas(args: argparse.Namespace) -> int:
     bounded classification out."""
     from bindery._deltas import finding_delta
 
+    if args.json and _refuse_destination(
+        "--json",
+        args.json,
+        [
+            (f"the {label} record", Path(getattr(args, label)).expanduser())
+            for label in ("before", "after")
+        ],
+        create_parent=True,
+    ):
+        return 2
     rows = []
     for label in ("before", "after"):
         path = Path(getattr(args, label)).expanduser()
@@ -2924,9 +3048,8 @@ def run_deltas(args: argparse.Namespace) -> int:
             print(f"error: {label} record is unreadable: {e}", file=sys.stderr)
             return 2
     delta = finding_delta(rows[0], rows[1])
-    if args.json:
-        Path(args.json).parent.mkdir(parents=True, exist_ok=True)
-        Path(args.json).write_text(json.dumps(delta, indent=1), encoding="utf-8")
+    if args.json and not _write_workbench_json(args.json, delta):
+        return 1
     counts = delta["counts"]
     print(
         f"codes: {delta['total_codes']} "
@@ -2950,6 +3073,10 @@ def run_repair_plan(args: argparse.Namespace) -> int:
     source = Path(args.path).expanduser()
     if not source.is_file():
         print(f"error: {source} is not a file.", file=sys.stderr)
+        return 2
+    if _refuse_destination(
+        "--json", args.json, [("the source EPUB", source)], create_parent=True
+    ):
         return 2
     flags = [f.strip() for f in args.flags.split(",") if f.strip()]
     expected = {}
@@ -2992,8 +3119,8 @@ def run_repair_plan(args: argparse.Namespace) -> int:
         expected_codes=expected,
         consent=consent,
     )
-    Path(args.json).parent.mkdir(parents=True, exist_ok=True)
-    Path(args.json).write_text(json.dumps(plan, indent=1), encoding="utf-8")
+    if not _write_workbench_json(args.json, plan):
+        return 1
     print(
         f"plan written: {len(flags)} flag(s) bound to {source.name} "
         f"({plan['source_sha256'][:12]}...), oracle {args.oracle} "
@@ -3026,6 +3153,10 @@ def run_plan_draft(args: argparse.Namespace) -> int:
     if not path.is_file():
         print(f"error: {path} is not a file.", file=sys.stderr)
         return 2
+    if _refuse_destination(
+        "--json", args.json, [("the source EPUB", path)], create_parent=True
+    ):
+        return 2
     try:
         book = load_book(path)
         plan = draft_plan(
@@ -3039,8 +3170,8 @@ def run_plan_draft(args: argparse.Namespace) -> int:
         return 2
     sha, size = _file_digest(path)
     plan["source_sha256"] = sha
-    Path(args.json).parent.mkdir(parents=True, exist_ok=True)
-    Path(args.json).write_text(json.dumps(plan, indent=1), encoding="utf-8")
+    if not _write_workbench_json(args.json, plan):
+        return 1
     count = len(plan["splits"][0]["boundaries"])
     print(
         f"draft plan written: {count} boundary candidate(s) in {args.doc}; "
@@ -3092,17 +3223,27 @@ def run_split(args: argparse.Namespace) -> int:
     from bindery._splitengine import split_book
     from bindery._splitplan import PlanError, load_plan, plan_digest, validate_plan
 
-    plan_path = Path(args.plan)
+    plan_path = Path(args.plan).expanduser()
     source = Path(args.path).expanduser()
     output = Path(args.output).expanduser()
     if not plan_path.is_file() or not source.is_file():
         print("error: plan and source must both be files.", file=sys.stderr)
         return 2
-    if output.exists():
+    if os.path.lexists(output):
         print(
             f"error: {output} already exists; pick a new candidate path.",
             file=sys.stderr,
         )
+        return 2
+    inputs = [("the source EPUB", source), ("the split plan", plan_path)]
+    if _refuse_destination("--output", output, inputs):
+        return 2
+    if args.json and _refuse_destination(
+        "--json",
+        args.json,
+        [*inputs, ("the candidate EPUB", output)],
+        create_parent=True,
+    ):
         return 2
     try:
         plan = load_plan(plan_path)
@@ -3129,9 +3270,8 @@ def run_split(args: argparse.Namespace) -> int:
         "candidate": {"path": str(output), "sha256": result.candidate_sha256},
         "result": result.to_dict(),
     }
-    if args.json:
-        Path(args.json).parent.mkdir(parents=True, exist_ok=True)
-        Path(args.json).write_text(json.dumps(receipt, indent=1), encoding="utf-8")
+    if args.json and not _write_workbench_json(args.json, receipt):
+        return 1
     print(
         f"candidate written: {output} ({len(result.outputs)} outputs, "
         f"{result.references_rewritten} reference(s) remapped, "
@@ -3161,6 +3301,12 @@ def run_verify(args: argparse.Namespace) -> int:
         if not path.is_file():
             print(f"error: {label} {path} is not a file.", file=sys.stderr)
             return 2
+    if args.json_path and _refuse_destination(
+        "--json",
+        args.json_path,
+        [("the source EPUB", source), ("the candidate EPUB", candidate)],
+    ):
+        return 2
     try:
         report = compare_books(
             source,
@@ -3173,12 +3319,8 @@ def run_verify(args: argparse.Namespace) -> int:
         print(f"error: cannot compare: {e}", file=sys.stderr)
         return 1
     envelope = {"tool": "bindery", "version": __version__, "report": report}
-    if args.json_path:
-        out = Path(args.json_path).expanduser()
-        if out.is_dir() or not out.parent.is_dir():
-            print(f"error: --json {out} is not a writable file path.", file=sys.stderr)
-            return 2
-        out.write_text(json.dumps(envelope, indent=1), encoding="utf-8")
+    if args.json_path and not _write_json_report(args.json_path, envelope):
+        return 1
     _render_verify_summary(report)
     loss = report["verdict"] == "loss"
     if args.strict and loss and not report["approved"]:

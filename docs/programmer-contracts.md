@@ -247,6 +247,14 @@ The rules that bite. Each states the rule and the one reason behind it.
   wiring test's selection count ignores it. Its colors come from argparse's own
   `_colorize.can_colorize` detection, so the two help levels always agree. Colored
   output with codes stripped must equal plain output byte for byte.
+- **Every file a verb writes is checked against what it must keep, before any
+  work.** `_refuse_destination` is the shared preflight for the workbench verbs
+  and `--receipts`: inputs, other outputs, and any existing `metadata.db`. Pass
+  `appends=True` when the write goes through a hard link instead of replacing
+  the name. Reports go through `_write_json_report`, never a bare `write_text`.
+- **An optional value is tested with `is not None`, never truthiness, when an
+  empty string would widen the scope.** `--id ""`, `--acknowledge-held ""`, and
+  `--from-file ""` are what an unset shell variable produces. Each is refused.
 - `_require_closed_calibre` (pgrep, fail-closed, exit 1) guards `audit --tag` and
   `library --apply --install-to-calibre`. `run phase3` reaches the second
   transitively.

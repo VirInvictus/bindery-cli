@@ -131,6 +131,17 @@ class TestCollectPaths(unittest.TestCase):
                 [f"{tmp}/a.epub", f"{tmp}/b.epub"],
             )
 
+    def test_blank_list_path_never_walks_the_root(self):
+        # Issue #370: an empty --from-file was read as "not given".
+        with tempfile.TemporaryDirectory() as tmp:
+            _fixture_epub(Path(tmp), "a.epub")
+            for value in ("", "  "):
+                for root in (Path(tmp), None):
+                    with self.assertRaisesRegex(
+                        fastsweep.FastSweepError, "names no file"
+                    ):
+                        fastsweep.collect_paths(root, value)
+
     def test_directory_and_list_are_mutually_exclusive(self):
         with self.assertRaisesRegex(fastsweep.FastSweepError, "not both"):
             fastsweep.collect_paths(Path("/nonexistent"), "list.txt")
