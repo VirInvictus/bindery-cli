@@ -12,9 +12,11 @@ import unicodedata
 import unittest
 import zipfile
 from pathlib import Path
+from xml.etree import ElementTree as ET
 
 from bindery import _text_uri_repairs
-from bindery.epub import RepairFlags, repair_epub
+from bindery.epub import RepairFlags, _resolve_href, repair_epub
+from bindery.transforms import _attr_escape
 
 CONTAINER = (
     '<?xml version="1.0"?><container version="1.0" '
@@ -277,6 +279,35 @@ class FixCharsetEncodingTests(unittest.TestCase):
         )
 
 
+class TranscodedCssSurvivesLaterPasses(unittest.TestCase):
+    def test_cached_source_never_replaces_transcoded_bytes(self) -> None:
+        # Issue #372: an earlier census cached the source text, and the CSS
+        # pass then wrote that text back over the transcoded stylesheet.
+        with tempfile.TemporaryDirectory() as tmp:
+            src = _write_epub(
+                Path(tmp) / "in.epub",
+                {
+                    "OEBPS/content.opf": OPF2,
+                    "OEBPS/toc.ncx": NCX2,
+                    "OEBPS/c1.xhtml": _doc2("<p>Hi</p>"),
+                    "OEBPS/style.css": '@charset "iso-8859-1";\np { color: red;',
+                },
+            )
+            dst = Path(tmp) / "out.epub"
+            report = repair_epub(
+                src,
+                dst,
+                RepairFlags(
+                    fix_charset_encoding=True, fix_css_syntax=True, declare_missing=True
+                ),
+            )
+            self.assertEqual(report.fixes.get("css_transcoded_utf8"), 1)
+            with zipfile.ZipFile(dst) as z:
+                css = z.read("OEBPS/style.css").decode("utf-8")
+            self.assertTrue(css.startswith('@charset "utf-8";'), css)
+            self.assertTrue(css.rstrip().endswith("}"), css)
+
+
 class FixUnterminatedEntitiesTests(unittest.TestCase):
     """Issue #306: unambiguous missing-semicolon named entity recovery."""
 
@@ -299,6 +330,121 @@ class FixUnterminatedEntitiesTests(unittest.TestCase):
         # Internal DTD subset refused wholesale
         dtd = '<!DOCTYPE html [<!ENTITY nbsp "X">]><html><body>&nbsp </body></html>'
         self.assertEqual(_text_uri_repairs.fix_unterminated_entities(dtd), (dtd, 0))
+
+
+XHTML = '<html xmlns="http://www.w3.org/1999/xhtml">'
+
+
+class RewrittenAttributesStayWellFormed(unittest.TestCase):
+    """Issue #371: repaired attribute values were written unescaped, so a
+    well-formed document came out unparseable (RSC-016)."""
+
+    def test_repointed_script_names_are_escaped(self) -> None:
+        for name in ("a&b.js", "it's.js", 'say"hi".js'):
+            for quote in ('"', "'"):
+                present = f"OEBPS/js/{name}"
+                old = _attr_escape(name, quote)
+                doc = f"{XHTML}<head><script src={quote}{old}{quote}></script></head></html>"
+                with self.subTest(name=name, quote=quote):
+                    ET.fromstring(doc)
+                    out, counts = _text_uri_repairs.fix_missing_scripts(
+                        doc,
+                        "OEBPS",
+                        frozenset({present}),
+                        _text_uri_repairs.collect_unique_archive_scripts([present]),
+                        _resolve_href,
+                    )
+                    self.assertEqual(counts, {"missing_scripts_repointed": 1})
+                    script = next(
+                        e for e in ET.fromstring(out).iter() if e.tag.endswith("script")
+                    )
+                    self.assertEqual(script.get("src"), f"js/{name}")
+
+    def test_reconciled_meta_content_keeps_its_escapes(self) -> None:
+        for spelled, decoded in (("&quot;1&quot;", '"1"'), ("a&amp;b", "a&b")):
+            doc = (
+                f'{XHTML}<head><meta http-equiv="Content-Type" '
+                f'content="text/html; charset=iso-8859-1; x={spelled}"/></head></html>'
+            )
+            out, n = _text_uri_repairs.reconcile_xhtml_charset_meta(doc)
+            self.assertEqual(n, 1)
+            meta = next(e for e in ET.fromstring(out).iter() if e.tag.endswith("meta"))
+            self.assertEqual(
+                meta.get("content"), f"text/html; charset=utf-8; x={decoded}"
+            )
+
+    def test_recovered_mailto_escapes_the_quote_it_lands_in(self) -> None:
+        for quote, spelled in (("'", "o&apos;reilly"), ('"', "o'reilly")):
+            doc = (
+                f"{XHTML}<body><a href={quote}http://{spelled}@example.com{quote}>"
+                "o'reilly@example.com</a></body></html>"
+            )
+            out, n = _text_uri_repairs.recover_external_links(doc)
+            self.assertEqual(n, 1)
+            link = next(e for e in ET.fromstring(out).iter() if e.tag.endswith("}a"))
+            self.assertEqual(link.get("href"), "mailto:o'reilly@example.com")
+
+    def test_epubcheck_sees_no_fatal_after_an_escaped_repoint(self) -> None:
+        if not _epubcheck_usable():
+            self.skipTest("epubcheck not available")
+        with tempfile.TemporaryDirectory() as tmp:
+            src = _write_epub(
+                Path(tmp) / "in.epub",
+                {
+                    "OEBPS/content.opf": OPF3.replace(
+                        'href="c1.xhtml" media-type="application/xhtml+xml"',
+                        'href="c1.xhtml" media-type="application/xhtml+xml" '
+                        'properties="scripted"',
+                    ).replace(
+                        "</manifest>",
+                        '<item id="js1" href="js/a&amp;b.js" '
+                        'media-type="text/javascript"/></manifest>',
+                    ),
+                    "OEBPS/nav.xhtml": NAV3,
+                    "OEBPS/js/a&b.js": "console.log(1);",
+                    "OEBPS/c1.xhtml": _doc3(
+                        "<p>Hi</p>", head_extra='<script src="a&amp;b.js"></script>'
+                    ),
+                },
+            )
+            dst = Path(tmp) / "out.epub"
+            repair_epub(src, dst, RepairFlags(fix_missing_scripts=True))
+            self.assertNotIn("FATAL", [sev for _id, sev in _epubcheck_codes(dst)])
+
+
+class ScriptAndStyleContentsAreNotMarkup(unittest.TestCase):
+    """Issue #371: the entity repair promised to leave script and style
+    contents alone and did not."""
+
+    def test_entity_repair_leaves_raw_text_alone(self) -> None:
+        fix = _text_uri_repairs.fix_unterminated_entities
+        for inert in (
+            '<script>var u = "x?a=1&copy; &nbsp x";</script>',
+            '<SCRIPT type="a>b">x &nbsp y</SCRIPT>',
+            '<svg:style>a:after{content:"&nbsp x"}</svg:style>',
+            "<script>a &nbsp b /*<![CDATA[*/ '</script>' /*]]>*/ c &nbsp d</script>",
+        ):
+            with self.subTest(inert=inert):
+                doc = f"{XHTML}<head>{inert}</head><body><p>a &nbsp b</p></body></html>"
+                out, n = fix(doc)
+                self.assertEqual(n, 1)
+                self.assertIn(inert, out)
+                self.assertIn("<p>a &#160; b</p>", out)
+
+    def test_entity_repair_still_reads_around_scripts(self) -> None:
+        # A self-closing script has no contents, and a start tag's own
+        # attributes are ordinary markup.
+        fix = _text_uri_repairs.fix_unterminated_entities
+        out, n = fix(
+            f'{XHTML}<head><script src="a.js"/></head><body title="a &nbsp b">'
+            '<p>a &nbsp b</p><script title="a &nbsp b">x &nbsp y</script></body></html>'
+        )
+        self.assertEqual(n, 3)
+        self.assertIn('<script title="a &#160; b">x &nbsp y</script>', out)
+
+    def test_displayed_query_strings_keep_their_keys(self) -> None:
+        text = f"{XHTML}<body><p>http://x.example/?a=1&copy=2</p></body></html>"
+        self.assertEqual(_text_uri_repairs.fix_unterminated_entities(text), (text, 0))
 
 
 class NormalizeEpub2NfcTests(unittest.TestCase):

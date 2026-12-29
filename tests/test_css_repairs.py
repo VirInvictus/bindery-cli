@@ -220,6 +220,75 @@ class FixLegacyCssTests(unittest.TestCase):
             self.assertEqual(rep.fixes.get("legacy_css_normalized", 0), 0)
 
 
+class CssValuesKeepTheirMeaning(unittest.TestCase):
+    """Issue #372."""
+
+    def test_color_words_inside_url_are_not_colors(self) -> None:
+        fix = _css_repairs.fix_legacy_epub2_css
+        for value in (
+            "url(pink.png)",
+            "url(images/gold.jpg) no-repeat",
+            "URL( a\\)pink.png )",
+            'url("gold.png")',
+            "url('it)s pink.png')",
+        ):
+            css = f"p {{ background: {value}; }}"
+            with self.subTest(css=css):
+                self.assertEqual(fix(css), (css, 0))
+        self.assertEqual(
+            fix("p { background: url(pink.png) pink; }"),
+            ("p { background: url(pink.png) #ffc0cb; }", 1),
+        )
+
+    def test_currentcolor_removal_never_leaves_a_bare_important(self) -> None:
+        fix = _css_repairs.fix_legacy_epub2_css
+        for value in ("currentColor !important", "currentColor ! /* x */ important"):
+            css = f"p {{ border: {value}; }}"
+            with self.subTest(css=css):
+                self.assertEqual(fix(css), (css, 0))
+        out, n = fix("p { border: 1px solid currentColor !important; }")
+        self.assertEqual((out, n), ("p { border: 1px solid !important; }", 1))
+
+    def test_protocol_relative_images_are_remote(self) -> None:
+        css = 'p { background-image: url("//example.com/a.png"); }'
+        for images in ({}, {"a.png": "OEBPS/img/a.png"}):
+            self.assertEqual(
+                _css_repairs.fix_missing_css_images(
+                    css, "OEBPS", frozenset(), images, epub._resolve_href
+                ),
+                (css, {}),
+            )
+
+    def test_inline_css_repairs_skip_scripts_cdata_and_comments(self) -> None:
+        # Issue #371: a `<style>` in a JavaScript string is not a stylesheet.
+        def transform(css: str) -> tuple[str, dict[str, int]]:
+            return css + "/*x*/", {"n": 1}
+
+        block = "<style>p { color: red;</style>"
+        for inert in (
+            f'<script>//<![CDATA[\nvar s = "{block}";\n//]]></script>',
+            f'<script>var s = "{block}";</script>',
+            f"<p><![CDATA[{block}]]></p>",
+            f"<!-- {block} -->",
+            "<style><!-- p {} --></style>",
+        ):
+            with self.subTest(inert=inert):
+                self.assertEqual(
+                    epub._rewrite_inline_style_blocks(inert, transform), (inert, {})
+                )
+                out, n = epub._rewrite_inline_style_blocks(inert + block, transform)
+                self.assertEqual(n, {"n": 1})
+                self.assertTrue(out.startswith(inert))
+        script = """<script>var s = '<p style="color: pink">';</script>"""
+        self.assertEqual(
+            epub._rewrite_inline_style_attrs(script, transform), (script, {})
+        )
+        wrapped = "<style>/*<![CDATA[*/ p {} /*]]>*/</style>"
+        self.assertEqual(
+            epub._rewrite_inline_style_blocks(wrapped, transform)[1], {"n": 1}
+        )
+
+
 class FixCssImagesTests(unittest.TestCase):
     """Issue #295: missing CSS image recovery/neutralization and inline dead @font-face."""
 

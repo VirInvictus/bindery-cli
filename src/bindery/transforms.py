@@ -128,6 +128,60 @@ def outside_protected_map(s: str, fn: Transform) -> tuple[str, int]:
     return "".join(parts), total
 
 
+def raw_text_element(names: str) -> str:
+    """The pattern source for one whole element among `names` (alternatives),
+    for text that XHTML readers hand to another language. A close tag inside
+    the element's own CDATA or comment does not end it, and a self-closing
+    tag has no content to protect."""
+    return (
+        rf"<(?P<raw>(?:[\w.-]+:)?(?:{names}))(?=[\s>])"
+        r"(?:\"[^\"]*\"|'[^']*'|[^>\"'])*+(?<!/)>"
+        r"(?P<raw_body>(?:[^<]++|(?!</(?P=raw)\s*>)"
+        r"(?><!\[CDATA\[.*?\]\]>|<!--.*?-->|<))*+)"
+        r"</(?P=raw)\s*>"
+    )
+
+
+_RAW_TEXT_RE = re.compile(
+    _PROTECTED_RE.pattern + "|" + raw_text_element("script|style"),
+    re.IGNORECASE | re.DOTALL,
+)
+
+
+def outside_raw_text_map(s: str, fn: Transform) -> tuple[str, int]:
+    """`outside_protected_map` that also leaves script and style contents
+    alone. The elements' own start tags are still handed to `fn`."""
+    out: list[str] = []
+    total = cursor = 0
+    for m in _RAW_TEXT_RE.finditer(s):
+        start, end = m.span("raw_body") if m["raw"] else m.span()
+        fixed, n = fn(s[cursor:start])
+        out += (fixed, s[start:end])
+        total += n
+        cursor = end
+    fixed, n = fn(s[cursor:])
+    out.append(fixed)
+    return "".join(out), total + n
+
+
+def _attr_escape(value: str, quote: str) -> str:
+    """XML-attribute-escape the decoded `value` for an attribute quoted with
+    `quote`.
+
+    A decoded uid value's spellings are legal as element text and illegal
+    inside an attribute: a raw `"` or `<`, a bare `&`. Encoding the VALUE
+    once for the destination quote (issue #222) makes the sync a fixed
+    point: the re-read attribute decodes back to the value, so a second pass
+    compares equal and writes nothing. The caller decodes the uid's
+    serialized spelling first; escaping the serialized text would
+    double-encode (`&amp;` becoming `&amp;amp;`).
+    """
+    escaped = value.replace("&", "&amp;").replace("<", "&lt;")
+    if quote == "'":
+        return escaped.replace("'", "&apos;")
+    return escaped.replace('"', "&quot;")
+
+
 def _outside_protected(fn: Callable) -> Callable:
     """Wrap a transform so it never touches CDATA sections or comments.
 

@@ -85,6 +85,7 @@ from .transforms import (
     _STYLE_BLOCK_RE,
     HTML_TRANSFORMS,
     XML_TRANSFORMS,
+    _attr_escape,
     _is_invalid_ncname,
     _iter_content_markup,
     _mask_protected,
@@ -114,6 +115,8 @@ from .transforms import (
     has_image_element,
     is_bare_fragment,
     outside_protected_map,
+    outside_raw_text_map,
+    raw_text_element,
     rewrite_css_references,
     rewrite_markup_references,
     strip_attrs_in_start_tags,
@@ -5788,24 +5791,6 @@ def _uid_text_eq(left: str, right: str) -> bool:
     return decoded_left == decoded_right
 
 
-def _attr_escape(value: str, quote: str) -> str:
-    """XML-attribute-escape the decoded `value` for an attribute quoted with
-    `quote`.
-
-    A decoded uid value's spellings are legal as element text and illegal
-    inside an attribute: a raw `"` or `<`, a bare `&`. Encoding the VALUE
-    once for the destination quote (issue #222) makes the sync a fixed
-    point: the re-read attribute decodes back to the value, so a second pass
-    compares equal and writes nothing. The caller decodes the uid's
-    serialized spelling first; escaping the serialized text would
-    double-encode (`&amp;` becoming `&amp;amp;`).
-    """
-    escaped = value.replace("&", "&amp;").replace("<", "&lt;")
-    if quote == "'":
-        return escaped.replace("'", "&apos;")
-    return escaped.replace('"', "&quot;")
-
-
 def sync_ncx_uid(ncx_text: str, uid: str) -> tuple[str, bool]:
     """Set the NCX dtb:uid meta to `uid`. Returns (text, changed).
 
@@ -6016,8 +6001,12 @@ def _fxl_layout_flags(
     return pkg_fxl, frozenset(fxl_items), frozenset(reflow_items)
 
 
-_STYLE_ELEM_RE = re.compile(
-    r"(<(?:[\w.-]+:)?style(?=[\s>])(?:\"[^\"]*\"|'[^']*'|[^>\"'])*+(?<!/)>)(.*?)(</(?:[\w.-]+:)?style\s*>)",
+# Whichever construct opens first owns its text, so a `<style>` spelled inside a
+# comment, a CDATA section, or a script string is never read as an element.
+_STYLE_OR_SKIPPED_RE = re.compile(
+    r"<!--.*?-->|<!\[CDATA\[.*?\]\]>|" + raw_text_element("script") + r"|"
+    r"(?P<open><(?:[\w.-]+:)?style(?=[\s>])(?:\"[^\"]*\"|'[^']*'|[^>\"'])*+(?<!/)>)"
+    r"(?P<body>.*?)(?P<close></(?:[\w.-]+:)?style\s*>)",
     re.IGNORECASE | re.DOTALL,
 )
 _STYLE_CDATA_WRAP_RE = re.compile(
@@ -6029,14 +6018,16 @@ _STYLE_CDATA_WRAP_RE = re.compile(
 def _rewrite_inline_style_blocks(
     doc_text: str, transform: Callable[[str], tuple[str, dict[str, int]]]
 ) -> tuple[str, dict[str, int]]:
-    """Apply `transform` to each ``<style>`` block body outside XML comments,
-    preserving any ``/*<![CDATA[*/ ... /*]]>*/`` wrapper."""
+    """Apply `transform` to each ``<style>`` block body outside comments, CDATA,
+    and ``<script>``, preserving any ``/*<![CDATA[*/ ... /*]]>*/`` wrapper."""
     if "<style" not in doc_text.lower():
         return doc_text, {}
     total: dict[str, int] = {}
 
     def repl(m: re.Match[str]) -> str:
-        open_tag, body, close_tag = m.group(1), m.group(2), m.group(3)
+        open_tag, body, close_tag = m.group("open"), m.group("body"), m.group("close")
+        if open_tag is None or "<!--" in body:
+            return m.group(0)
         cdata = _STYLE_CDATA_WRAP_RE.match(body)
         if cdata is not None:
             lead, inner, tail = cdata.group(1), cdata.group(2), cdata.group(3)
@@ -6049,16 +6040,8 @@ def _rewrite_inline_style_blocks(
             return open_tag + lead + new_inner + tail + close_tag
         return m.group(0)
 
-    # Mask XML comments only (NOT CDATA, which lives inside <style> blocks).
-    comment_re = re.compile(r"<!--.*?-->", re.DOTALL)
-    parts: list[str] = []
-    cursor = 0
-    for cm in comment_re.finditer(doc_text):
-        parts.append(_STYLE_ELEM_RE.sub(repl, doc_text[cursor : cm.start()]))
-        parts.append(cm.group(0))
-        cursor = cm.end()
-    parts.append(_STYLE_ELEM_RE.sub(repl, doc_text[cursor:]))
-    return ("".join(parts), total) if total else (doc_text, {})
+    out = _STYLE_OR_SKIPPED_RE.sub(repl, doc_text)
+    return (out, total) if total else (doc_text, {})
 
 
 def _rewrite_inline_style_attrs(
@@ -6097,7 +6080,7 @@ def _rewrite_inline_style_attrs(
 
         return _START_TAG_RE.sub(tag_repl, seg), changed
 
-    out, _ = outside_protected_map(doc_text, rewrite_segment)
+    out, _ = outside_raw_text_map(doc_text, rewrite_segment)
     return (out, total) if total else (doc_text, {})
 
 
