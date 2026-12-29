@@ -11,11 +11,13 @@ import json
 import tempfile
 import unittest
 import zipfile
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
+from unittest import mock
 
-from bindery import cli
-from bindery._verify import compare_books
+from bindery import _verify, cli
+from bindery._audit_book import load_book
+from bindery._verify import VerifyRefused, compare_books
 from tests.helpers import build_epub
 
 XHTML_NS = 'xmlns="http://www.w3.org/1999/xhtml"'
@@ -594,6 +596,321 @@ class TestMultiplicity(unittest.TestCase):
             report = compare_books(a, b, strict=True)
             self.assertEqual(report["multiplicity"]["changed_total"], 0)
             self.assertEqual(report["verdict"], "identical")
+
+
+NCX_NS = 'xmlns="http://www.daisy.org/z3986/2005/ncx/"'
+
+
+def _package(
+    path: Path,
+    docs: dict[str, str],
+    *,
+    ncx: str | None = None,
+    nav: list[tuple[str, str]] | None = None,
+    images: dict[str, bytes] | None = None,
+) -> Path:
+    """A book whose package, navigation, and documents sit in different
+    folders. `docs` maps paths under OEBPS to bodies, in spine order."""
+    entries: dict[str, str | bytes] = {
+        f"OEBPS/{name}": _doc(body) for name, body in docs.items()
+    }
+    manifest = "".join(
+        f'<item id="d{i}" href="{name}" media-type="application/xhtml+xml"/>'
+        for i, name in enumerate(docs)
+    )
+    if ncx is not None:
+        manifest += (
+            '<item id="ncx" href="nav/toc.ncx" media-type="application/x-dtbncx+xml"/>'
+        )
+        entries["OEBPS/nav/toc.ncx"] = ncx
+    if nav is not None:
+        manifest += (
+            '<item id="nav" href="nav/nav.xhtml" properties="nav" '
+            'media-type="application/xhtml+xml"/>'
+        )
+        items = "".join(f'<li><a href="{h}">{label}</a></li>' for label, h in nav)
+        entries["OEBPS/nav/nav.xhtml"] = _doc(
+            f'<nav epub:type="toc"><ol>{items}</ol></nav>'
+        )
+    for i, (name, data) in enumerate((images or {}).items()):
+        manifest += f'<item id="i{i}" href="{name}" media-type="image/png"/>'
+        entries[f"OEBPS/{name}"] = data
+    spine = "".join(f'<itemref idref="d{i}"/>' for i in range(len(docs)))
+    version = "3.0" if nav is not None else "2.0"
+    return build_epub(
+        path,
+        _opf(manifest, spine, version=version),
+        entries,
+        opf_path="OEBPS/content.opf",
+    )
+
+
+def _ncx(points: str, prefix: str = "") -> str:
+    ns = f'xmlns:{prefix}="http://www.daisy.org/z3986/2005/ncx/"' if prefix else NCX_NS
+    p = f"{prefix}:" if prefix else ""
+    return (
+        f'<?xml version="1.0"?><{p}ncx {ns} version="2005-1"><{p}head/>'
+        f"<{p}docTitle><{p}text>Book</{p}text></{p}docTitle>"
+        f"<{p}navMap>{points}</{p}navMap>"
+        f"<{p}pageList><{p}pageTarget><{p}navLabel><{p}text>1</{p}text></{p}navLabel>"
+        f'<{p}content src="../ch1.xhtml#p1"/></{p}pageTarget></{p}pageList></{p}ncx>'
+    )
+
+
+def _point(label: str, src: str, inner: str = "", prefix: str = "") -> str:
+    p = f"{prefix}:" if prefix else ""
+    return (
+        f"<{p}navPoint><{p}navLabel><{p}text>{label}</{p}text></{p}navLabel>"
+        f'<{p}content src="{src}"/>{inner}</{p}navPoint>'
+    )
+
+
+class _PairCase(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+
+    def strict(self, a: Path, b: Path) -> tuple[int, dict]:
+        """The verify verb's exit code and report for one pair."""
+        report = self.root / "report.json"
+        with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+            rc = cli.main(["verify", str(a), str(b), "--strict", "--json", str(report)])
+        return rc, json.loads(report.read_text(encoding="utf-8"))["report"]
+
+
+class TestNcxNavigation(_PairCase):
+    """Issue #367: the EPUB 2 table of contents was never compared."""
+
+    DOCS = {"ch1.xhtml": "<p>first words.</p>", "ch2.xhtml": "<p>second words.</p>"}
+    TARGETS = [
+        ("Chapter One", "OEBPS/ch1.xhtml"),
+        ("Section", "OEBPS/ch1.xhtml"),
+        ("Chapter Two", "OEBPS/ch2.xhtml"),
+    ]
+
+    def _points(self, prefix: str = "") -> str:
+        section = _point("Section", "../ch1.xhtml#s", prefix=prefix)
+        return _point("Chapter  One", "../ch1.xhtml", section, prefix) + _point(
+            "Chapter Two", "../ch2.xhtml", prefix=prefix
+        )
+
+    def test_entries_pair_each_label_with_its_own_target(self):
+        for prefix in ("", "ncx"):
+            with self.subTest(prefix=prefix):
+                book = _package(
+                    self.root / f"a{prefix}.epub",
+                    self.DOCS,
+                    ncx=_ncx(self._points(prefix), prefix),
+                )
+                self.assertEqual(
+                    _verify._nav_entries(load_book(book)), ("ncx", self.TARGETS)
+                )
+
+    def test_a_dropped_or_retargeted_entry_gates(self):
+        a = _package(self.root / "a.epub", self.DOCS, ncx=_ncx(self._points()))
+        rc, report = self.strict(a, a)
+        self.assertEqual((rc, report["verdict"]), (0, "identical"))
+        self.assertEqual(report["nav"]["source_entries"], 3)
+        for name, points in {
+            "dropped": _point("Chapter One", "../ch1.xhtml")
+            + _point("Chapter Two", "../ch2.xhtml"),
+            "retargeted": self._points().replace("ch2.xhtml", "ch1.xhtml"),
+        }.items():
+            with self.subTest(name=name):
+                b = _package(self.root / f"{name}.epub", self.DOCS, ncx=_ncx(points))
+                rc, report = self.strict(a, b)
+                self.assertEqual((rc, report["nav"]["lost_total"]), (1, 1))
+        rc, report = self.strict(a, _package(self.root / "none.epub", self.DOCS))
+        self.assertEqual((rc, report["nav"]["lost_total"]), (1, 3))
+
+    def test_a_textless_page_keeps_its_own_identity(self):
+        # A plate has no text to align, so nothing maps it but its name.
+        docs = {**self.DOCS, "plate.xhtml": '<div><img src="p.png" alt=""/></div>'}
+        docs["ch1.xhtml"] = '<p>first words, <a href="plate.xhtml">plate</a>.</p>'
+        a = _package(
+            self.root / "a.epub", docs, ncx=_ncx(_point("Plate", "../plate.xhtml"))
+        )
+        rc, report = self.strict(a, a)
+        self.assertEqual((rc, report["verdict"]), (0, "identical"))
+
+
+class TestSplitBooks(_PairCase):
+    """Issue #367: a clean split was reported as lost links."""
+
+    SOURCE = {
+        "intro.xhtml": '<p>Opening, <a href="text/ch1.xhtml#two">jump</a>.</p>',
+        "text/ch1.xhtml": (
+            '<h1>One</h1><p>First, <a href="../intro.xhtml">back</a>.</p>'
+            '<h1 id="two">Two</h1><p>Second, <a href="../intro.xhtml">back again</a>.</p>'
+            "<h1>Three</h1><p>Third.</p>"
+        ),
+    }
+
+    def _split(self, **changes: str) -> dict[str, str]:
+        return {
+            "intro.xhtml": '<p>Opening, <a href="text/ch1-002.xhtml#two">jump</a>.</p>',
+            "text/ch1-001.xhtml": (
+                '<h1>One</h1><p>First, <a href="../intro.xhtml">back</a>.</p>'
+            ),
+            "text/ch1-002.xhtml": (
+                '<h1 id="two">Two</h1>'
+                '<p>Second, <a href="../intro.xhtml">back again</a>.</p>'
+            ),
+            "text/ch1-003.xhtml": "<h1>Three</h1><p>Third.</p>",
+            **changes,
+        }
+
+    def _candidate(self, name: str, docs: dict[str, str]) -> Path:
+        nav = [("Opening", "../intro.xhtml"), ("Two", "../text/ch1-002.xhtml")]
+        return _package(self.root / name, docs, nav=nav)
+
+    def setUp(self):
+        super().setUp()
+        nav = [("Opening", "../intro.xhtml"), ("Two", "../text/ch1.xhtml#two")]
+        self.source = _package(self.root / "a.epub", self.SOURCE, nav=nav)
+
+    def test_links_into_and_out_of_every_piece_are_preserved(self):
+        rc, report = self.strict(self.source, self._candidate("b.epub", self._split()))
+        self.assertEqual(rc, 0, report["links"])
+        self.assertEqual(report["links"]["lost"], [])
+        self.assertEqual(report["links"]["source_internal"], 3)
+        self.assertEqual(report["nav"]["lost"], [])
+
+    def test_links_the_split_really_broke_still_gate(self):
+        for name, changes, source_doc in (
+            (
+                "outbound from a later piece",
+                {
+                    "text/ch1-002.xhtml": (
+                        '<h1 id="two">Two</h1><p>Second, <a>back again</a>.</p>'
+                    )
+                },
+                "OEBPS/text/ch1.xhtml",
+            ),
+            (
+                "inbound to a missing file",
+                {
+                    "intro.xhtml": (
+                        '<p>Opening, <a href="text/ch1.xhtml#two">jump</a>.</p>'
+                    )
+                },
+                "OEBPS/intro.xhtml",
+            ),
+        ):
+            with self.subTest(name=name):
+                docs = self._split(**changes)
+                rc, report = self.strict(self.source, self._candidate("b.epub", docs))
+                self.assertEqual(rc, 1)
+                (row,) = report["links"]["lost"]
+                self.assertEqual(row["from_source_doc"], source_doc)
+
+    def test_a_document_that_only_moved_in_the_spine_is_still_mapped(self):
+        docs = {
+            "a.xhtml": '<p>Alpha <a href="b.xhtml">b</a>.</p><p>More alpha.</p>',
+            "b.xhtml": '<p>Beta <a href="a.xhtml">a</a>.</p>',
+        }
+        a = _package(self.root / "m1.epub", docs)
+        b = _package(self.root / "m2.epub", dict(reversed(docs.items())))
+        rc, report = self.strict(a, b)
+        self.assertEqual((rc, report["links"]["unmapped_links"]), (0, 0))
+
+
+class TestMarkupScope(_PairCase):
+    """Issue #367: void tags, nested formatting, and image-only blocks."""
+
+    def _pair(self, before: str, after: str) -> tuple[int, dict]:
+        a = _book(self.root / "a.epub", body=before)
+        return self.strict(a, _book(self.root / "b.epub", body=after))
+
+    def test_closing_a_void_tag_is_not_a_verse_loss(self):
+        body = (
+            '<section epub:type="verse"><p>one{0}two</p>{1}</section>'
+            "<p>prose after.</p>"
+        )
+        for before in (("<br>", "<hr>"), ("<br></br>", "<img src='i.png' alt=''>")):
+            after = ("<br/>", before[1].replace(">", "/>"))
+            with self.subTest(before=before):
+                rc, report = self._pair(body.format(*before), body.format(*after))
+                self.assertEqual((rc, report["markup"]["losses"]), (0, []))
+                self.assertEqual(report["markup"]["changed_units"], 0)
+
+    def test_verse_survives_deep_nesting_and_real_loss_gates(self):
+        deep = "<div>" * 80 + "<p>a line</p>" + "</div>" * 80
+        verse = f'<section epub:type="z3998:verse">{deep}<p>last</p></section>'
+        rc, report = self._pair(verse, verse.replace("z3998:verse", "chapter"))
+        self.assertEqual(rc, 1)
+        kinds = [row["kinds"] for row in report["markup"]["losses"]]
+        self.assertEqual(kinds, [["verse-lost"], ["verse-lost"]])
+
+    def test_losing_an_outer_tag_of_a_nested_pair_gates(self):
+        for before, after, kind in (
+            ("<code><em>x</em></code>", "<em>x</em>", "code-lost"),
+            ("<code><em>x</em></code>", "<code>x</code>", "emphasis-lost"),
+            ("<sup><i>x</i></sup>", "<i>x</i>", "sup-lost"),
+        ):
+            with self.subTest(before=before, after=after):
+                rc, report = self._pair(f"<p>a {before}</p>", f"<p>a {after}</p>")
+                self.assertEqual(rc, 1)
+                self.assertEqual(report["markup"]["losses"][0]["kinds"], [kind])
+
+    def test_alt_text_of_an_image_only_paragraph_gates(self):
+        image = '<p>text</p><p><img src="i.png" alt="a  chart"/></p>'
+        rc, report = self._pair(image, image)
+        self.assertEqual((rc, report["verdict"]), (0, "identical"))
+        rc, report = self._pair(image, image.replace("a  chart", ""))
+        self.assertEqual(rc, 1)
+        (row,) = report["text"]["lost"]
+        self.assertEqual((row["kind"], row["text"]), ("image", "a chart"))
+
+
+class TestUnreadableImages(_PairCase):
+    """Issue #367: a damaged image ended the compare in a traceback."""
+
+    DOCS = {"ch1.xhtml": "<p>first words.</p>"}
+
+    def _refusal(self, a: Path, b: Path) -> str:
+        with self.assertRaises(VerifyRefused):
+            compare_books(a, b)
+        err = io.StringIO()
+        with redirect_stdout(io.StringIO()), redirect_stderr(err):
+            self.assertEqual(cli.main(["verify", str(a), str(b)]), 1)
+        self.assertEqual(len(err.getvalue().strip().splitlines()), 1)
+        return err.getvalue()
+
+    def test_a_corrupt_image_is_a_clean_refusal(self):
+        data = bytes(range(256)) * 40
+        good = _package(self.root / "a.epub", self.DOCS, images={"i.png": data})
+        bad = self.root / "b.epub"
+        with zipfile.ZipFile(good) as z:
+            info = z.getinfo("OEBPS/i.png")
+        blob = bytearray(good.read_bytes())
+        start = info.header_offset + 30 + len(info.filename)
+        blob[start : start + 24] = b"\xff" * 24
+        bad.write_bytes(blob)
+        for a, b in ((good, bad), (bad, good)):
+            message = self._refusal(a, b)
+            self.assertIn("OEBPS/i.png", message)
+            self.assertIn("b.epub", message)
+
+    def test_an_oversized_image_is_refused_unread(self):
+        book = _package(self.root / "a.epub", self.DOCS, images={"i.png": PNG})
+        with mock.patch.object(_verify, "_MAX_ENTRY_BYTES", len(PNG) - 1):
+            self.assertIn("entry limit", self._refusal(book, book))
+
+    def test_multiplicity_reads_the_declared_package(self):
+        # A stray package document stored first must not be the one counted.
+        images = {"i.png": PNG, "j.png": PNG}
+        a = _package(self.root / "a.epub", self.DOCS, images=images)
+        b = self.root / "b.epub"
+        with zipfile.ZipFile(a) as src, zipfile.ZipFile(b, "w") as dst:
+            dst.writestr("mimetype", src.read("mimetype"))
+            dst.writestr("old.opf", "<package/>")
+            for name in src.namelist()[1:]:
+                dst.writestr(name, src.read(name))
+        report = compare_books(a, b)
+        self.assertEqual(report["multiplicity"]["candidate_digests"], 1)
+        self.assertEqual(report["multiplicity"]["changed_total"], 0)
 
 
 if __name__ == "__main__":
