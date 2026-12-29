@@ -20,6 +20,7 @@ import os
 import re
 from collections import Counter
 from html.parser import HTMLParser
+from urllib.parse import unquote
 
 from ._archive import resolve_href
 from ._audit_book import OPF_NS, Book
@@ -255,6 +256,13 @@ def _norm_toc_target(target: str, base_dir: str) -> tuple[str, str | None]:
     return path, (frag or None)
 
 
+def _fragment_found(frag: str | None, ids: Counter[str] | None) -> bool | None:
+    """Keep literal percent signs in ids valid and decode URI escapes once."""
+    if not frag or ids is None:
+        return None
+    return frag in ids or unquote(frag) in ids
+
+
 def _bounded(records: list, count: int) -> dict:
     return {
         "records": records[:_MAX_LISTED],
@@ -477,6 +485,7 @@ def _collect_references(
     ) -> None:
         refs["count"] += 1
         row: dict = {"from": from_doc, "kind": kind, "target": target}
+        target = target.strip()
         if target.startswith("#"):
             # an in-page anchor: the loader's ToC accounting rules these
             # "not an archive target", so they are neither unresolved nor
@@ -485,12 +494,9 @@ def _collect_references(
             frag = target[1:] or None
             row["in_page"] = True
             row["fragment"] = frag
-            if frag and from_ids is not None:
-                row["fragment_found"] = frag in from_ids
-            else:
-                row["fragment_found"] = None
+            row["fragment_found"] = _fragment_found(frag, from_ids)
             refs["in_page"] += 1
-        elif _EXTERNAL_RE.match(target.strip()):
+        elif _EXTERNAL_RE.match(target):
             row["external"] = True
             refs["external"] += 1
         else:
@@ -499,11 +505,8 @@ def _collect_references(
             row["resolves"] = path in nameset
             refs["by_target"][path] = refs["by_target"].get(path, 0) + 1
             row["fragment"] = frag
-            if frag:
-                ids = scans.get(path).ids if scans.get(path) else None
-                row["fragment_found"] = (frag in ids) if ids is not None else None
-            else:
-                row["fragment_found"] = None
+            scan = scans.get(path)
+            row["fragment_found"] = _fragment_found(frag, scan.ids if scan else None)
             if not row["resolves"]:
                 refs["unresolved"] += 1
         if len(refs["records"]) < _MAX_REFERENCES:

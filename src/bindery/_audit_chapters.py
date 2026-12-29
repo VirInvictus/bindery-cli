@@ -164,7 +164,7 @@ def analyze_chapters(book: Book) -> dict:
             if not node.get("children"):
                 continue
             docs: set[str] = set()
-            _subtree_docs(node.get("children") or [], docs, base, 0)
+            _subtree_docs([node], docs, base, 0)
             key = frozenset(docs)
             if len(docs) > 1 and key not in spanned_seen:
                 spanned_seen.add(key)

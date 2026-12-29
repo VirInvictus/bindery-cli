@@ -140,6 +140,33 @@ class TestChaptersFixes(unittest.TestCase):
         self.assertEqual(r["spanned_sections"]["count"], 1)
         self.assertEqual(r["spanned_sections"]["records"][0]["label"], "Part One")
 
+    def test_spanned_section_includes_the_parent_target(self):
+        nav = _nav(
+            '<li><a href="c1.xhtml">Chapter 1</a><ol>'
+            '<li><a href="c2.xhtml">Section 2</a></li></ol></li>'
+        )
+        ncx = _ncx(
+            _ncx_point(
+                "n1", "Chapter 1", "c1.xhtml", _ncx_point("n2", "Section 2", "c2.xhtml")
+            )
+        )
+        for item, name, toc in (
+            (NAV_ITEM, "nav.xhtml", nav),
+            (NCX_ITEM, "toc.ncx", ncx),
+        ):
+            with self.subTest(name=name), tempfile.TemporaryDirectory() as td:
+                opf = _opf(
+                    item + C1_ITEM + C2_ITEM,
+                    '<itemref idref="c1"/><itemref idref="c2"/>',
+                )
+                book = _book(
+                    td, opf, {name: toc, "c1.xhtml": _doc("a"), "c2.xhtml": _doc("b")}
+                )
+                self.assertEqual(
+                    analyze_chapters(book)["spanned_sections"]["records"],
+                    [{"label": "Chapter 1", "docs": ["c1.xhtml", "c2.xhtml"]}],
+                )
+
     def test_idless_headings_in_fragment_addressed_docs_are_not_candidates(self):
         nav = _nav('<li><a href="c1.xhtml#wrap">Chapter 1</a></li>')
         opf = _opf(NAV_ITEM + C1_ITEM, '<itemref idref="c1"/>')

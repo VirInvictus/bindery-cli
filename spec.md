@@ -1827,7 +1827,8 @@ never flags a book and never moves the exit code. Built on the shared inspection
 parser, it dedupes the nav and NCX tables of contents into one logical-anchor census (an
 EPUB 3 book describes its chapters twice; one anchor counts once) and reports the
 mappings the evidence shows: documents carrying multiple nav targets, sections whose
-subtree spans multiple documents, the maximum ToC depth, and the size evidence for the
+subtree spans multiple documents (including the top-level entry's own target and
+its descendants), the maximum ToC depth, and the size evidence for the
 largest document with the count of nav targets landing in it (the size verdict stays the
 `monolithic` analyzer's). Its boundary evidence is the derived part, marked as such: an
 h1 or h2 heading whose text matches the chapter-name grammar
@@ -1907,7 +1908,9 @@ with its resolution state: external (a URL scheme or protocol-relative target), 
 in-page anchor (a fragment-only target, checked against the referencing document's own
 ids and never counted as an unresolved archive target), or an archive target with its
 resolution and, for fragmented targets, whether the fragment id exists in the target
-document (unknown when the target is not readable). The graph names orphans (readable content documents off
+document (unknown when the target is not readable). Resolution ignores surrounding
+whitespace while retaining the original target in the record. A fragment matches an
+id either literally or after one pass of percent-decoding. The graph names orphans (readable content documents off
 the spine), archive entries the manifest never declares (the mimetype, `META-INF/`,
 and the package itself excluded), duplicate archive entry names, duplicate manifest
 ids, and duplicate html ids, and carries a coverage block (parse failures, corrupt and
