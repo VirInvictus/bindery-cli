@@ -223,6 +223,8 @@ def find_jar(explicit: str | None = None) -> Path:
 def collect_paths(root: Path | None, from_file: str | None) -> list[str]:
     """The EPUB paths to sweep: --from-file (a file or '-', stdin) or
     iter_epubs over the root, so .caltrash stays excluded (#67)."""
+    if from_file is not None and not from_file.strip():
+        raise FastSweepError("--from-file names no file; pass a path or '-'")
     if from_file and root is not None:
         raise FastSweepError("pass a directory or --from-file, not both")
     if from_file:

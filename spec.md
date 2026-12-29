@@ -1578,7 +1578,11 @@ stray (the accepted candidate's digest), each carrying the book and library
 UUIDs, bindery's name and version as the tool identity, and the completion
 instant. Receipts record commits only: a draft built inside a batch that
 later rolls back never becomes one, and a ledger refusal or write failure
-warns on stderr without failing the install it describes.
+warns on stderr without failing the install it describes. The ledger path is
+checked before any book runs: a directory, a missing parent, a scanned EPUB,
+`metadata.db`, the `--audit` CSV, or the `--json` or `--manual-list` report is
+refused with exit 1. Because the ledger is appended to in place, a hard link to
+one of those files is refused as well as a symlink.
 
 The Calibre ID is resolved through one read-only path-to-ID map per run.
 Without a catalogue match, a directory name ending in `(N)` supplies a
@@ -1608,7 +1612,9 @@ converged through the write tier. Held records (an OPF sidecar showing new
 bytes without its committed marker, or a marker-absent cover journal) are
 never replayed and never guessed around: they stay until
 `--acknowledge-held TX --apply` releases exactly the named record after a
-person has read it; an unknown id is a refused acknowledge (exit 2). Exit 0
+person has read it; an unknown id is a refused acknowledge (exit 2). An
+empty or blank id is a usage error (exit 2) and never falls through to the
+repair walk. Exit 0
 only when no unresolved journal remains, 2 when some do (or a guard
 refused), 1 when the environment blocks the door (missing `metadata.db`,
 Calibre running over an apply). `--json` is refused in recovery mode. The
@@ -1637,6 +1643,19 @@ remap across ALL outputs, and the manifest/spine fan-out applies per
 document at each original position. Reordering, merging, and
 inventing content stay out of scope: the engine moves verbatim slices
 and rewrites only references.
+## Workbench report destinations
+
+`audit quality`, `search`, `deltas`, `repair-plan`, `plan draft`, `split`, and
+`verify` check `--json FILE` before any work runs. A directory, an unwritable
+path, any file the verb reads (EPUBs, plans, validator records), the `split`
+candidate, or an existing `metadata.db` is refused with exit 2 and one stderr
+line, whether it is named directly or through a symlink. `repair --json` refuses
+the `--plan` file with exit 1. Reports are written atomically, so a failed write
+keeps the previous file and exits 1. Every one of these verbs except `verify`
+creates a missing report directory. `split --output` refuses an existing name,
+including a dangling symlink, and a missing parent directory. `audit quality
+--json` reports one EPUB; a directory is refused with exit 2.
+
 ## Finding deltas and repair plans (#315, v1.45.0)
 
 `bindery deltas BEFORE AFTER [--json FILE]` diffs two validator records
@@ -2161,7 +2180,8 @@ validator, output inside the scanned root, output resolving onto the
 under ROOT, paying JVM startup once instead of per book. Paths ride
 `library.iter_epubs`, so `.caltrash` (deletions pending Calibre's own cleanup) is
 never swept; `--from-file` names the paths directly instead (a file, or `-` for
-stdin), and passing both ROOT and `--from-file` is a usage error. Each resolved
+stdin), passing both ROOT and `--from-file` is a usage error, and so is an empty
+or blank `--from-file` value, which never falls back to walking ROOT. Each resolved
 path is swept once, so repeated entries and symlink aliases contribute only one
 book to the census and the per-code summary.
 The harness embeds its Java like the census and the FastDaemon do (JEP 330,

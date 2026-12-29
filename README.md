@@ -430,7 +430,8 @@ bindery library ~/MyLibrary --id 5071,5072 --sweep --only all --apply --all --in
   preservation receipt per committed install to the ledger: which bytes were there
   before, which bytes were installed, and which book and library they belong to.
   The ledger is plain JSON lines and appends only; a ledger problem warns, it never
-  fails the install it describes.
+  fails the install it describes. A ledger path that names a book, `metadata.db`, or
+  another report is refused before the sweep starts.
 
 ## Auditing
 

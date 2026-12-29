@@ -1,5 +1,30 @@
 # bindery-cli Patch Notes
 
+## v1.47.3 (2026-12-29): Refuse report overwrites and empty recovery selectors
+
+Two ways a mistyped or unset argument could destroy data are closed.
+
+- **Report destinations are checked before any work** (#369). `audit
+  quality`, `search`, `deltas`, `repair-plan`, `plan draft`, `split`, and
+  `verify` wrote `--json` straight over whatever the path named, so
+  `bindery search TEXT book.epub --json book.epub` replaced the book with a
+  report. They now refuse an input, the split candidate, or `metadata.db`,
+  directly or through a symlink, and leave the file untouched. Unwritable
+  paths give one error line instead of a traceback, and a failed write
+  keeps the previous report. `repair --json` also refuses its `--plan` file.
+- **`library --receipts` gets the same check** (#369). It refuses scanned
+  books, `metadata.db`, the audit CSV, and the other reports. The ledger is
+  appended to in place, so hard links are refused too. `~` now expands.
+- **An empty `--acknowledge-held` is refused** (#370). `library DIR
+  --acknowledge-held "$TX" --apply` with `TX` unset skipped recovery mode
+  and started a repair sweep of the whole library. It is now a usage error
+  (exit 2). `fast-sweep --from-file ""` is refused the same way instead of
+  walking the directory.
+- `audit quality DIRECTORY --json FILE` is now an error. It used to grade
+  the directory and silently never write the file.
+
+Suite: 1846 tests.
+
 ## v1.47.2 (2026-12-29): Correct inspection anchors and chapter spans
 
 - `bindery inspect` ignores surrounding whitespace on references and
