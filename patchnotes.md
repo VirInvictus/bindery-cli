@@ -1,5 +1,40 @@
 # bindery-cli Patch Notes
 
+## v1.47.7 (2026-12-29): Keep links and markup intact in reviewed splits
+
+All of these are in the reviewed split: `bindery plan` and `bindery split`
+(#368).
+
+- **Links follow the content they point to.** Links between the pieces of a
+  split were left pointing at the deleted file, links from another folder
+  lost their folder, and two split documents that shared an id could swap
+  targets. Links are now worked out per document and written relative to
+  the file that holds them. The NCX and the guide are updated too, and the
+  report counts every link that moved.
+- **A split no longer breaks markup.** A heading inside a `<div>` or
+  `<section>` is not a safe place to cut, and cutting there produced broken
+  XHTML. `plan check` and `split` now refuse it. `plan draft` leaves those
+  headings out and says how many it skipped, so books that wrap every
+  chapter in a `<div>` may get no split points.
+- **Book details survive a split.** The package file was rewritten in a way
+  that dropped the `opf:` prefix, which made author roles, sort names, and
+  identifier types invalid in EPUB 2 books. Only the entries for the split
+  document change now.
+- **Signed and encrypted books are refused** before any file is created.
+- **A failed split leaves nothing behind.** The new book appears only when
+  it is complete.
+- **`plan draft` and `plan check` agree.** Uppercase headings and file
+  names with spaces are accepted, and a boundary that would create an empty
+  first chapter or falls outside the body is refused. So is splitting the
+  book's own navigation page.
+- The report now gives each piece its own title. Titles were off by one.
+- `bindery verify` recognizes a piece with no text, such as an image before
+  the first heading, as part of the page it was cut from. Removing a cover
+  page passes `--strict` again when its image has alt text; 1.47.6 counted
+  that as lost text.
+
+Suite: 1900 tests.
+
 ## v1.47.6 (2026-12-29): Verify NCX navigation and split books correctly
 
 All of these are in `bindery verify`, the proof that a changed book kept its

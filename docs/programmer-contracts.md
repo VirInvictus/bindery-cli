@@ -298,7 +298,8 @@ The rules that bite. Each states the rule and the one reason behind it.
 ### Protected books (_protection.py)
 
 - **The preflight is the only permission to write a candidate.** It runs inside
-  `repair_epub` before the output is opened, so no caller or flag can skip it. Audit
+  `repair_epub` and `split_book` before the output is opened, so no caller or flag can
+  skip it. Audit
   reads the same declarations through the same module; do not grow a second classifier.
 - An obfuscation algorithm is a claim, not proof. `is_font_target` decides, and an
   unclear target is not a font.

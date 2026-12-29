@@ -1699,17 +1699,32 @@ PLAN PATH` validates the plan against the exact bytes: the whole plan
 is bound to the source sha256, every offset carries a context
 fingerprint re-verified against the decoded text, every boundary must
 point at a heading start tag and name its approver; stale or
-hand-edited plans refuse with the reason. `bindery split --plan PLAN
+hand-edited plans refuse with the reason. A boundary must sit inside the
+body, after some content, at a heading that is a direct child of
+`<body>`: a heading inside a wrapper such as a `<div>` or `<section>` is
+refused, because the cut would leave the wrapper unclosed. `plan draft`
+leaves those headings out, records how many as `nested_headings_skipped`,
+and prints the count. Tag case does not matter. The EPUB 3 navigation
+document cannot be planned. `bindery split --plan PLAN
 PATH --output CANDIDATE [--json FILE]` executes a VALIDATED plan into
 a NEW candidate EPUB: whole-element cuts at heading boundaries sharing
-the original head, fragment references remapped to the output that now
-holds each target (including the nav's own links), the manifest item
-and spine itemref fanned out at the original position, every other
-archive entry byte-identical (mimetype stays stored first). The engine
+the original head, the manifest item
+and spine itemref fanned out at the original position with the rest of the
+package's bytes kept, every entry with
+nothing to rewrite byte-identical (mimetype stays stored first). Every
+reference to a planned document, in other documents, the nav, the NCX,
+the guide, and the outputs themselves, moves to the output that now holds
+its target, spelled relative to the file that holds the reference. Ids are
+tracked per document, so two planned documents may share one. A reference
+with no fragment, or with one no element carries, goes to the first
+output; a bare `#fragment` that was already dangling is left alone.
+`references_rewritten` counts them. A signed or encrypted book is refused
+before any file is created (obfuscated fonts are not a refusal), and the
+candidate is written to a temporary file beside `--output` that takes its
+name only when complete. The engine
 stops at the candidate: no install, no tagging, no sweeps -- install
 remains the separate gated conversation (spec's library replacement).
-Slice 1 refuses multi-document plans, reordering, and merges with
-stated messages; nav hierarchy rebuilds are #316's reviewed surface.
+Reordering and merges are refused with stated messages; nav hierarchy rebuilds are #316's reviewed surface.
 ## The quality mode (read-only, #288, v1.43.0)
 
 `bindery audit quality PATH [--profile NAME] [--validator-report FILE]
@@ -1983,7 +1998,9 @@ reported with their own coverage. **Ordered text alignment**: every spine
 document's block-level text (paragraphs, headings, list items, table
 cells, captions; text never crosses a block boundary and inline markup is
 transparent) becomes a comparison unit in spine order, and a block that
-holds nothing but images compares on their alt text; `<pre>` blocks
+holds nothing but images compares on their alt text (the alt text of a
+cover image that goes away is counted as `cover_alt_lost`, never gated);
+`<pre>` blocks
 compare byte-exact (collapse-then-compare would bless exactly the damage
 whitespace-sensitivity exists to catch), prose blocks compare on
 collapsed inner whitespace; the two sequences align patience-style
@@ -2015,7 +2032,7 @@ target documents, normalized through the movement map the text
 alignment builds. The map covers every candidate document a source
 document became, so links into and out of each piece of a split count,
 and a page with no text to align maps to the source page of the same
-name. A link whose target document the candidate lost, or
+name, or to the page its neighbors were cut from when that page is gone. A link whose target document the candidate lost, or
 that no longer reaches the mapped target, gates; fragments are
 re-anchoring work, not compared. **Nav mapping** (slice 2): the reading
 TOC (EPUB 3 nav toc, falling back to the toc.ncx navMap) compares as (label,

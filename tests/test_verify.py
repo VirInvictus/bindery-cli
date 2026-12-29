@@ -805,6 +805,31 @@ class TestSplitBooks(_PairCase):
                 (row,) = report["links"]["lost"]
                 self.assertEqual(row["from_source_doc"], source_doc)
 
+    def test_a_piece_without_text_belongs_to_the_page_it_was_cut_from(self):
+        plate = '<div id="top"><img src="p.png" alt=""/></div>'
+        link = '<p>See <a href="{}#top">the plate</a>.</p>'
+        a = _package(
+            self.root / "p1.epub",
+            {
+                "intro.xhtml": link.format("ch1.xhtml"),
+                "ch1.xhtml": f"{plate}<h1>One</h1><p>First.</p>{plate}",
+            },
+        )
+        pieces = {"ch1-1.xhtml": plate, "ch1-2.xhtml": "<h1>One</h1><p>First.</p>"}
+        for target in ("ch1-1.xhtml", "ch1-3.xhtml"):
+            docs = {"intro.xhtml": link.format(target), **pieces, "ch1-3.xhtml": plate}
+            with self.subTest(target=target):
+                rc, report = self.strict(a, _package(self.root / "p2.epub", docs))
+                self.assertEqual((rc, report["links"]["lost"]), (0, []))
+        # A page with no text beside a chapter that is still there is new.
+        docs = {
+            "intro.xhtml": link.format("new.xhtml"),
+            "new.xhtml": plate,
+            "ch1.xhtml": "<h1>One</h1><p>First.</p>",
+        }
+        rc, report = self.strict(a, _package(self.root / "p3.epub", docs))
+        self.assertEqual((rc, report["links"]["lost_total"]), (1, 1))
+
     def test_a_document_that_only_moved_in_the_spine_is_still_mapped(self):
         docs = {
             "a.xhtml": '<p>Alpha <a href="b.xhtml">b</a>.</p><p>More alpha.</p>',
@@ -862,6 +887,34 @@ class TestMarkupScope(_PairCase):
         self.assertEqual(rc, 1)
         (row,) = report["text"]["lost"]
         self.assertEqual((row["kind"], row["text"]), ("image", "a chart"))
+
+    def test_cover_alt_text_may_go_with_the_cover(self):
+        # Cover changes are reported, never gated, and so is their alt text.
+        def book(name: str, *pages: str, cover: str = "") -> Path:
+            manifest = '<item id="p" href="p.png" media-type="image/png"/>'
+            entries: dict[str, str | bytes] = {"p.png": PNG}
+            for i, page in enumerate(pages):
+                manifest += (
+                    f'<item id="c{i}" href="c{i}.xhtml" '
+                    'media-type="application/xhtml+xml"/>'
+                )
+                entries[f"c{i}.xhtml"] = _doc(page)
+            spine = "".join(f'<itemref idref="c{i}"/>' for i in range(len(pages)))
+            opf = _opf(manifest, spine, cover_meta=cover)
+            return build_epub(self.root / name, opf, entries)
+
+        page = '<p><img src="p.png" alt="Cover"/></p>'
+        meta = '<meta name="cover" content="p"/>'
+        for cover, expected in ((meta, (0, 0, 1)), ("", (1, 1, 0))):
+            with self.subTest(cover=cover):
+                a = book("a.epub", "<p>words.</p>", page, cover=cover)
+                b = book("b.epub", "<p>words.</p>", cover=cover)
+                rc, report = self.strict(a, b)
+                text = report["text"]
+                self.assertEqual(
+                    (rc, text["lost_total"], text["cover_alt_lost"]), expected
+                )
+                self.assertEqual(report["verdict"], "loss" if rc else "changed")
 
 
 class TestUnreadableImages(_PairCase):

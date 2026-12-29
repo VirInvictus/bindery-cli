@@ -15,25 +15,26 @@ Mechanics, in the order they matter:
   slice of the source document sharing the original ``<head>``: markup
   between boundaries moves byte-exact, and nothing is ever cut inside
   an element.
-* **Reference remapping.** The engine builds an id -> output-file map
-  for every fragment the moved content defines, then rewrites every
-  ``doc#fragment`` reference elsewhere in the book (and between the
-  outputs) to point at the output file that now holds the target.
-  Cross-chapter internal links survive; dangling ones were already
-  dangling and stay reported, not invented.
+* **Reference remapping.** The engine first maps every (planned
+  document, id) pair to the output file that now holds it, then rewrites
+  every reference to a planned document, in the book's other documents,
+  its NCX and guide, and the outputs themselves, as a path relative to
+  the file that holds the reference. A reference without a fragment, or
+  with one no element carries, goes to the first output. A bare
+  ``#fragment`` that was already dangling is left as it is.
 * **Package surgery.** The OPF's manifest item for the planned doc is
   replaced by one item per output (same media-type, sequential hrefs
-  beside the original), the spine itemref fans out at the original
-  position, and the nav/NCX entries that named the doc grow one child
-  per chapter (label = the plan's boundary title). Other entries are
-  untouched.
-* **Byte-exact elsewhere.** Every archive entry the plan does not
-  name is copied verbatim, same compression; mimetype stays stored
-  first.
+  beside the original) and the spine itemref fans out at the original
+  position; the rest of the package keeps its bytes. The nav and NCX keep their entries, retargeted; rebuilding
+  their hierarchy is #316's surface.
+* **Byte-exact elsewhere.** Every archive entry with nothing to rewrite
+  is copied verbatim, same compression; mimetype stays stored first.
+* **All or nothing.** A signed or encrypted book is refused before any
+  output exists, and the candidate is built in a sibling temporary file
+  that takes its name only when complete.
 
-Slice-1 refusals (later slices own these): multi-document plans,
-document reordering, and merged chapters -- each a strict PlanError
-from the validator; this module simply never sees one.
+Document reordering and merged chapters are refused by the validator with
+a strict PlanError; this module simply never sees one.
 
 The engine produces a candidate and a receipt; it does NOT install
 anything, does not touch Calibre, and never runs in sweeps or --all
@@ -43,18 +44,41 @@ anything, does not touch Calibre, and never runs in sweeps or --all
 from __future__ import annotations
 
 import hashlib
+import html
+import os
+import posixpath
 import re
+import shutil
 import zipfile
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
+from urllib.parse import quote, unquote
 from xml.etree import ElementTree as ET
+
+from ._archive import resolve_href
+from ._audit_book import _MAX_ENTRY_BYTES, _safe_xml_parse
+from ._protection import require_repairable
+from ._splitplan import scan_document
+from .transforms import _attr_escape, outside_protected_map, outside_raw_text_map
 
 __all__ = ["SplitResult", "split_book"]
 
 OPF_NS = "http://www.idpf.org/2007/opf"
-_NCX_NS = "http://www.daisy.org/z3986/2005/ncx/"
-_XHTML_NS = "http://www.w3.org/1999/xhtml"
-_EPUB_TYPE = "{http://www.idpf.org/2007/ops}type"
+
+# Members that can point into a content document, by name or declared type.
+_REFERRER_SUFFIXES = (".xhtml", ".html", ".htm", ".xht", ".ncx", ".svg", ".smil")
+_REFERRER_TYPES = frozenset(
+    {
+        "application/xhtml+xml",
+        "application/x-dtbncx+xml",
+        "application/smil+xml",
+        "image/svg+xml",
+    }
+)
+_TAG_RE = re.compile(r"""<([a-zA-Z][\w:.-]*)((?:"[^"]*"|'[^']*'|[^>"'])*+)>""")
+_ATTR_RE = re.compile(r"""(?<=\s)([\w:.-]+)(\s*=\s*)("[^"]*"|'[^']*')""")
+_REFERENCE_ATTRS = frozenset({"href", "xlink:href", "src", "data", "epub:textref"})
 
 
 class SplitResult:
@@ -64,6 +88,8 @@ class SplitResult:
     def __init__(self) -> None:
         self.outputs: list[dict[str, Any]] = []
         self.references_rewritten = 0
+        # The nav/NCX hierarchy rewrite lands with the navigation slice;
+        # these stay zero and honest here rather than pretending.
         self.nav_entries_added = 0
         self.ncx_entries_added = 0
         self.untouched_entries = 0
@@ -80,6 +106,37 @@ class SplitResult:
         }
 
 
+class _Moves:
+    """Where the planned documents' content went."""
+
+    def __init__(self) -> None:
+        self.outputs: dict[str, list[str]] = {}
+        self._ids: dict[tuple[str, str], str] = {}
+
+    def add(self, doc: str, pieces: list[tuple[str, str]]) -> None:
+        """Record `doc`'s (output name, text) pieces, in reading order. The
+        first element to carry an id is the one a link reaches."""
+        self.outputs[doc] = [name for name, _text in pieces]
+        for name, text in pieces:
+            for element_id in _collect_ids(text):
+                self._ids.setdefault((doc, element_id), name)
+
+    def retarget(self, href: str, referrer: str, output: str | None) -> str | None:
+        """The new spelling of a decoded reference, or None to leave it. A
+        reference inside a planned document resolves against the original
+        `referrer` and is written for the `output` that now holds it."""
+        path, mark, fragment = href.partition("#")
+        doc = resolve_href(path, posixpath.dirname(referrer)) if path else referrer
+        if doc not in self.outputs:
+            return None
+        target = self._ids.get((doc, fragment)) or self._ids.get(
+            (doc, unquote(fragment))
+        )
+        if not path and target in (None, output):
+            return None
+        return _relative(target or self.outputs[doc][0], referrer) + mark + fragment
+
+
 def split_book(
     source: Path,
     plan: dict[str, Any],
@@ -89,333 +146,318 @@ def split_book(
 ) -> SplitResult:
     """Execute a validated plan: read the source archive, cut every
     planned document (in the plan's spine order), write the candidate.
-    `output` must not exist."""
-    if output.exists():
+    `output` must not exist, and appears only once it is complete."""
+    if os.path.lexists(output):
         raise ValueError(f"refusing to overwrite {output}; pick a new candidate path")
     result = SplitResult()
     with zipfile.ZipFile(source) as zin:
-        names = zin.namelist()
-        # --- per-doc cutting: each planned doc yields its outputs ------
-        # id -> output file across ALL outputs (a fragment that moved
-        # anywhere in the plan resolves to the file holding it)
-        id_map: dict[str, str] = {}
-        id_rewrites: dict[str, str] = {}
-        written: dict[str, str] = {}
-        replaced_docs: list[str] = []
-        opf_new_texts: dict[str, str] = {}
-        outputs_by_doc: dict[str, list[str]] = {}
-        titles_by_doc: dict[str, list[str]] = {}
+        opf_name = _find_opf(zin)
+        if opf_name is None:
+            raise ValueError("no OPF package found; the archive is not an EPUB")
+        opf_data = _read(zin, opf_name)
+        package = _safe_xml_parse(opf_data)
+        if package is None:
+            raise ValueError(f"the package document {opf_name!r} does not parse")
+        media_types = _media_types(package, opf_name)
+        require_repairable(zin, media_types)
+
+        names = set(zin.namelist())
+        moves = _Moves()
+        pieces: dict[str, list[tuple[str, str]]] = {}
+        frames: dict[str, tuple[str, str]] = {}
+        titles: dict[str, str] = {}
+        taken = set(names)
         for split in plan["splits"]:
             doc = split["doc"]
             if doc not in names:
                 raise ValueError(f"planned doc {doc!r} is not in the archive")
-            raw = zin.read(doc).decode("utf-8")
             boundaries = sorted(split["boundaries"], key=lambda b: b["offset"])
-            cuts = [b["offset"] for b in boundaries]
-            titles = [b["title"] for b in boundaries]
-
-            head, body_open, body_close, _body = _decompose(raw)
-            segments = _segments(raw, cuts, body_open)
-
-            out_dir = doc.rsplit("/", 1)[0] if "/" in doc else ""
-            stem = split["output_stem"]
-            suffix = _suffix_of(doc)
+            head, segments, tail, first_title = _cut(
+                _read(zin, doc).decode("utf-8"), [b["offset"] for b in boundaries]
+            )
+            suffix = posixpath.splitext(doc)[1] or ".xhtml"
             new_names = [
-                "/".join(filter(None, [out_dir, f"{stem}-{i + 1:03d}{suffix}"]))
-                for i in range(len(segments))
+                posixpath.join(
+                    posixpath.dirname(doc), f"{split['output_stem']}-{i:03d}{suffix}"
+                )
+                for i in range(1, len(segments) + 1)
             ]
-            if any(n in written or n in names for n in new_names):
+            if taken.intersection(new_names):
                 raise ValueError(
                     f"output name collision for {doc!r}; give the plan a "
                     "distinct output_stem"
                 )
+            taken.update(new_names)
+            pieces[doc] = list(zip(new_names, segments, strict=True))
+            frames[doc] = (head, tail)
+            # A boundary titles the output it starts. The first output starts
+            # at the top of the document, before any boundary.
+            boundary_titles = [b["title"] for b in boundaries]
+            titles.update(
+                zip(new_names, [first_title or "Part 1", *boundary_titles], strict=True)
+            )
+            # Every output repeats the head, so an id there reads as the
+            # first output's.
+            (first, text), *rest = pieces[doc]
+            moves.add(doc, [(first, head + text), *rest])
 
-            for seg_text, new_name in zip(segments, new_names, strict=True):
-                for element_id in _collect_ids(seg_text):
-                    id_map.setdefault(element_id, new_name)
+        # Every id's new home is known: references can move now.
+        def rewrite(text: str, referrer: str, output_name: str | None = None) -> str:
+            text, count = _rewrite_references(
+                text, lambda href: moves.retarget(href, referrer, output_name)
+            )
+            result.references_rewritten += count
+            return text
 
-            for index, (seg_text, new_name) in enumerate(
-                zip(segments, new_names, strict=True)
-            ):
-                title = titles[index] if index < len(titles) else f"Part {index + 1}"
-                fixed = _rewrite_own_links(seg_text, doc, new_name, id_map, id_rewrites)
-                out_doc = f"{head}{body_open}{fixed}{body_close}"
-                written[new_name] = out_doc
+        # surrogateescape hands back every byte it cannot decode.
+        opf_text = opf_data.decode("utf-8", "surrogateescape")
+        written: dict[str, list[tuple[str, bytes]]] = {}
+        for doc, parts in pieces.items():
+            head, tail = frames[doc]
+            written[doc] = []
+            for new_name, segment in parts:
+                data = rewrite(head + segment + tail, doc, new_name).encode("utf-8")
+                written[doc].append((new_name, data))
                 result.outputs.append(
                     {
                         "path": new_name,
-                        "title": title,
-                        "sha256": hashlib.sha256(out_doc.encode("utf-8")).hexdigest(),
-                        "bytes": len(out_doc.encode("utf-8")),
+                        "title": titles[new_name],
+                        "sha256": hashlib.sha256(data).hexdigest(),
+                        "bytes": len(data),
                     }
                 )
-            replaced_docs.append(doc)
-            outputs_by_doc[doc] = new_names
-            titles_by_doc[doc] = titles
+            opf_text = _fan_out(opf_text, package, opf_name, doc, moves.outputs[doc])
+        opf_text = rewrite(opf_text, opf_name)
+        replaced = {opf_name: opf_text.encode("utf-8", "surrogateescape")}
+        for name in sorted(names - pieces.keys() - {opf_name}):
+            if (
+                name.lower().endswith(_REFERRER_SUFFIXES)
+                or media_types.get(name) in _REFERRER_TYPES
+            ):
+                before = result.references_rewritten
+                text = _read(zin, name).decode("utf-8", "surrogateescape")
+                text = rewrite(text, name)
+                if result.references_rewritten != before:
+                    replaced[name] = text.encode("utf-8", "surrogateescape")
 
-        # --- package surgery over the replaced set ----------------------
-        opf_name = _find_opf(zin)
-        if opf_name is None:
-            raise ValueError("no OPF package found; the archive is not an EPUB")
-        opf_text = zin.read(opf_name).decode("utf-8")
-        opf_dir = _dir_of(opf_name)
-        for _split, doc in zip(plan["splits"], replaced_docs, strict=True):
-            opf_new_texts[opf_name] = _rewrite_opf(
-                opf_new_texts.get(opf_name, opf_text),
-                doc,
-                outputs_by_doc[doc],
-                titles_by_doc[doc],
-                id_map,
-                result,
-                opf_dir=opf_dir,
-            )
-        rewritten_docs = _rewrite_references(
-            zin, replaced_docs, id_map, written, id_rewrites
-        )
-
-        with zipfile.ZipFile(output, "w") as zout:
-            for name in names:
-                data = zin.read(name)
-                info = zipfile.ZipInfo(name, date_time=zin.getinfo(name).date_time)
-                info.compress_type = zin.getinfo(name).compress_type
-                info.external_attr = zin.getinfo(name).external_attr
-                if name == "mimetype":
-                    info.compress_type = zipfile.ZIP_STORED
-                if name in opf_new_texts:
-                    zout.writestr(info, opf_new_texts[name])
-                elif name in replaced_docs:
-                    for new_name in outputs_by_doc[name]:
-                        out_info = zipfile.ZipInfo(
-                            new_name, date_time=zin.getinfo(name).date_time
-                        )
-                        out_info.compress_type = zipfile.ZIP_DEFLATED
-                        zout.writestr(out_info, written[new_name].encode("utf-8"))
-                elif name in rewritten_docs:
-                    zout.writestr(info, rewritten_docs[name].encode("utf-8"))
-                else:
-                    zout.writestr(info, data)
-                    result.untouched_entries += 1
-    result.candidate_sha256 = _file_sha256(output)
+        _write_candidate(zin, output, written, replaced, result)
     return result
 
 
-def _decompose(raw: str) -> tuple[str, str, str, str]:
-    """(head, body_open, body_close, body) of one XHTML document."""
-    lower = raw.lower()
-    open_at = lower.find("<body")
-    if open_at < 0:
-        raise ValueError("the document has no <body>; it is not a content document")
-    open_end = lower.find(">", open_at) + 1
-    close_at = lower.rfind("</body>")
-    if close_at < 0:
-        raise ValueError("the document has no </body> close")
-    return raw[:open_at], raw[open_at:open_end], raw[close_at:], raw[open_end:close_at]
+def _write_candidate(
+    zin: zipfile.ZipFile,
+    output: Path,
+    written: dict[str, list[tuple[str, bytes]]],
+    replaced: dict[str, bytes],
+    result: SplitResult,
+) -> None:
+    """Build the candidate beside `output`, then give it that name."""
+    temporary = output.with_name(f".{output.name}.{os.getpid()}.tmp")
+    try:
+        with temporary.open("xb") as raw, zipfile.ZipFile(raw, "w") as zout:
+            for entry in zin.infolist():
+                name = entry.filename
+                if zin.getinfo(name) is not entry:
+                    continue  # shadowed by a later entry of the same name
+                if name in written:
+                    for new_name, data in written[name]:
+                        info = zipfile.ZipInfo(new_name, date_time=entry.date_time)
+                        info.compress_type = zipfile.ZIP_DEFLATED
+                        info.external_attr = entry.external_attr
+                        zout.writestr(info, data)
+                    continue
+                info = zipfile.ZipInfo(name, date_time=entry.date_time)
+                info.external_attr = entry.external_attr
+                info.compress_type = (
+                    zipfile.ZIP_STORED if name == "mimetype" else entry.compress_type
+                )
+                if name in replaced:
+                    zout.writestr(info, replaced[name])
+                    continue
+                info.file_size = entry.file_size
+                with zin.open(entry) as reader, zout.open(info, "w") as writer:
+                    shutil.copyfileobj(reader, writer)
+                result.untouched_entries += 1
+        result.candidate_sha256 = _file_sha256(temporary)
+        if os.path.lexists(output):
+            raise ValueError(f"refusing to overwrite {output}; it now exists")
+        os.replace(temporary, output)
+    finally:
+        temporary.unlink(missing_ok=True)
 
 
-def _segments(raw: str, cuts: list[int], body_open: str) -> list[str]:
-    """The raw slices between cuts, each beginning with its heading."""
-    body_at = raw.lower().find("<body")
-    body_end = raw.find(">", body_at) + 1
-    close_at = raw.rfind("</body>")
-    body = raw[body_end:close_at]
-    edges = [0] + [c - body_end for c in cuts] + [len(body)]
-    return [body[edges[i] : edges[i + 1]] for i in range(len(edges) - 1)]
+def _read(zin: zipfile.ZipFile, name: str) -> bytes:
+    """One text member, within the entry size the loader accepts."""
+    with zin.open(name) as f:
+        data = f.read(_MAX_ENTRY_BYTES + 1)
+    if len(data) > _MAX_ENTRY_BYTES:
+        raise ValueError(f"{name!r} is too large to be a content document")
+    return data
 
 
-def _suffix_of(doc: str) -> str:
-    base = doc.rsplit(".", 1)[-1]
-    return f".{base}" if "." in doc else ".xhtml"
-
-
-def _dir_of(path: str) -> str:
-    return path.rsplit("/", 1)[0] if "/" in path else ""
+def _cut(raw: str, cuts: list[int]) -> tuple[str, list[str], str, str]:
+    """(everything through the body tag, the body's slices, everything from
+    the body's end, the first heading's text) for one document."""
+    scan = scan_document(raw)
+    if scan.body_start is None or scan.body_end is None:
+        raise ValueError("the document has no complete <body>")
+    edges = [scan.body_start, *cuts, scan.body_end]
+    if any(a >= b for a, b in zip(edges, edges[1:], strict=False)):
+        raise ValueError("a boundary is outside the document body")
+    segments = [raw[a:b] for a, b in zip(edges, edges[1:], strict=False)]
+    first = scan.anchors[0] if scan.anchors else None
+    title = first.text if first is not None and first.offset < edges[1] else ""
+    return raw[: edges[0]], segments, raw[edges[-1] :], title
 
 
 def _find_opf(zin: zipfile.ZipFile) -> str | None:
-    for name in zin.namelist():
-        if name.startswith("META-INF/container.xml"):
-            root = ET.fromstring(zin.read(name))
-            for rootfile in root.iter():
-                tag = rootfile.tag.rsplit("}", 1)[-1]
-                if tag == "rootfile":
-                    full = rootfile.get("full-path")
-                    if full:
-                        return full
+    if "META-INF/container.xml" not in zin.namelist():
+        return None
+    root = _safe_xml_parse(_read(zin, "META-INF/container.xml"))
+    if root is None:
+        return None
+    for element in root.iter():
+        if element.tag.rsplit("}", 1)[-1] == "rootfile" and element.get("full-path"):
+            return element.get("full-path")
     return None
 
 
-def _collect_ids(segment: str) -> list[str]:
+def _media_types(package: ET.Element, opf_name: str) -> dict[str, str]:
+    base = posixpath.dirname(opf_name)
+    return {
+        resolve_href(item.get("href") or "", base): (
+            item.get("media-type") or ""
+        ).lower()
+        for item in package.iter(f"{{{OPF_NS}}}item")
+    }
+
+
+def _collect_ids(markup: str) -> list[str]:
+    """Every link target `markup` defines, in document order."""
     ids: list[str] = []
-    for m in re.finditer(r"\bid\s*=\s*[\"']([^\"']+)[\"']", segment):
-        ids.append(m.group(1))
+
+    def collect(span: str) -> tuple[str, int]:
+        for tag in _TAG_RE.finditer(span):
+            for attr in _ATTR_RE.finditer(tag[2]):
+                if attr[1] in ("id", "xml:id") or (
+                    attr[1] == "name" and tag[1].lower() == "a"
+                ):
+                    ids.append(html.unescape(attr[3][1:-1]))
+        return span, 0
+
+    outside_raw_text_map(markup, collect)
     return ids
 
 
-def _rewrite_own_links(
-    segment: str,
-    doc: str,
-    own_name: str,
-    id_map: dict[str, str],
-    id_rewrites: dict[str, str],
-) -> str:
-    """Rewrite self-referential hrefs inside one output segment."""
-
-    def sub(m: re.Match[str]) -> str:
-        href = m.group(2)
-        if "#" not in href:
-            return m.group(0)
-        target, _, frag = href.partition("#")
-        target = target.lstrip("./")
-        if target and target != doc:
-            return m.group(0)
-        new_doc = id_map.get(frag, doc)
-        if new_doc == own_name:
-            return m.group(0)
-        id_rewrites[href] = f"{_basename(new_doc)}#{frag}"
-        return f"{m.group(1)}{_basename(new_doc)}#{frag}{m.group(3)}"
-
-    return re.sub(
-        r"""(href\s*=\s*["'])([^"']+)(["'])""",
-        sub,
-        segment,
-    )
-
-
 def _rewrite_references(
-    zin: zipfile.ZipFile,
-    docs: list[str],
-    id_map: dict[str, str],
-    written: dict[str, str],
-    id_rewrites: dict[str, str],
-) -> dict[str, str]:
-    """Rewrite docs#fragment hrefs (any planned document's fragments)
-    in the book's OTHER content documents and across the new outputs,
-    to the output that now holds each target."""
-    out: dict[str, str] = {}
-    doc_bases = [_basename(d) for d in docs]
-    pattern = re.compile(
-        r'(href\s*=\s*["\'])([^"\']*(?:'
-        + "|".join(_re_escape(b) for b in doc_bases)
-        + r')#)([^"\']+)(["\'])'
-    )
+    markup: str, retarget: Callable[[str], str | None]
+) -> tuple[str, int]:
+    """Apply `retarget` to every reference attribute outside comments,
+    CDATA, scripts, and styles."""
+    count = 0
 
-    def sub(m: re.Match[str]) -> str:
-        frag = m.group(3)
-        new_doc = id_map.get(frag)
-        if new_doc is None:
-            return m.group(0)
-        id_rewrites[f"{m.group(2)}{frag}"] = f"{_basename(new_doc)}#{frag}"
-        return f"{m.group(1)}{_basename(new_doc)}#{frag}{m.group(4)}"
+    def attribute(m: re.Match[str]) -> str:
+        nonlocal count
+        if m[1].lower() not in _REFERENCE_ATTRS:
+            return m[0]
+        quoted = m[3]
+        new = retarget(html.unescape(quoted[1:-1]).strip())
+        if new is None:
+            return m[0]
+        count += 1
+        mark = quoted[0]
+        return f"{m[1]}{m[2]}{mark}{_attr_escape(new, mark)}{mark}"
 
-    for name in zin.namelist():
-        if name.endswith((".xhtml", ".html", ".htm")) and name not in written:
-            try:
-                text = zin.read(name).decode("utf-8")
-            except (UnicodeDecodeError, KeyError):
-                continue
-            new_text, count = pattern.subn(sub, text)
-            if count:
-                out[name] = new_text
-    # Cross-output references (chapter N linking back to chapter 1).
-    for new_name, text in written.items():
-        new_text, count = pattern.subn(sub, text)
-        if count:
-            out[new_name] = new_text
-    return out
+    def tags(span: str) -> tuple[str, int]:
+        return _TAG_RE.sub(
+            lambda t: f"<{t[1]}{_ATTR_RE.sub(attribute, t[2])}>", span
+        ), 0
+
+    return outside_raw_text_map(markup, tags)[0], count
 
 
-def _re_escape(text: str) -> str:
-    return re.escape(text)
+def _relative(target: str, referrer: str) -> str:
+    """The URL that names archive member `target` from `referrer`."""
+    base = "/" + posixpath.dirname(referrer)
+    return quote(posixpath.relpath("/" + target, base), safe="/!$&'()*+,;=@~")
 
 
-def _rewrite_opf(
-    opf_text: str,
-    doc: str,
-    new_names: list[str],
-    titles: list[str],
-    id_map: dict[str, str],
-    result: SplitResult,
-    *,
-    opf_dir: str,
+def _fan_out(
+    opf_text: str, package: ET.Element, opf_name: str, doc: str, new_names: list[str]
 ) -> str:
     """Replace the doc's manifest item and spine itemref with one per
-    output; record nav/NCX additions on the result."""
-    ET.register_namespace("", OPF_NS)
-    root = ET.fromstring(opf_text)
-
-    manifest = root.find(f"{{{OPF_NS}}}manifest")
-    spine = root.find(f"{{{OPF_NS}}}spine")
-    if manifest is None or spine is None:
-        raise ValueError("the OPF lacks manifest/spine; not a content package")
-    media_type = None
-    target_item = None
-    for item in manifest.findall(f"{{{OPF_NS}}}item"):
-        href = item.get("href") or ""
-        resolved = href if not opf_dir else f"{opf_dir}/{href}"
-        if resolved.lstrip("./") == doc.lstrip("./"):
-            target_item = item
-            media_type = item.get("media-type") or "application/xhtml+xml"
-            break
-    if target_item is None:
+    output. The tags are edited in place, because serializing the parsed
+    package would drop the prefixes of attributes such as `opf:role`."""
+    base = posixpath.dirname(opf_name)
+    used = {element.get("id") for element in package.iter()}
+    item_id = next(
+        (
+            item.get("id") or ""
+            for item in package.iter(f"{{{OPF_NS}}}item")
+            if resolve_href(item.get("href") or "", base) == doc
+        ),
+        None,
+    )
+    if item_id is None:
         raise ValueError(f"the manifest has no item for {doc!r}")
-    base_id = target_item.get("id") or "doc"
-    properties = target_item.get("properties") or ""
+    new_ids: list[str] = []
+    for i in range(1, len(new_names) + 1):
+        new_id = f"{item_id}-s{i:03d}"
+        while new_id in used:
+            new_id += "x"
+        used.add(new_id)
+        new_ids.append(new_id)
+    items = [
+        {"id": new_id, "href": _relative(name, opf_name)}
+        for new_id, name in zip(new_ids, new_names, strict=True)
+    ]
+    # Only the first itemref can keep an id, or a page-spread property.
+    refs = [{"idref": new_ids[0]}] + [
+        {"idref": new_id, "id": None, "properties": None} for new_id in new_ids[1:]
+    ]
+    opf_text = _repeat_tag(opf_text, "item", "id", item_id, items)
+    return _repeat_tag(opf_text, "itemref", "idref", item_id, refs)
 
-    index = list(manifest).index(target_item)
-    manifest.remove(target_item)
-    new_ids = []
-    for i, new_name in enumerate(new_names):
-        item_id = f"{base_id}-s{i + 1:03d}"
-        item = ET.SubElement(manifest, f"{{{OPF_NS}}}item")
-        item.set("id", item_id)
-        item.set(
-            "href",
-            new_name[len(opf_dir) + 1 :]
-            if opf_dir and new_name.startswith(opf_dir)
-            else new_name,
+
+def _repeat_tag(
+    markup: str, element: str, key: str, value: str, copies: list[dict[str, str | None]]
+) -> str:
+    """Replace the first `element` whose `key` is `value` with one copy per
+    entry of `copies`, which maps attributes to new values, or to None to
+    drop them."""
+    tag_re = re.compile(
+        rf"(\s*)<((?:[\w.-]+:)?{element})(?=\s)"
+        r"""((?:"[^"]*"|'[^']*'|[^>"'])*+)(>(?:\s*</\2\s*>)?)"""
+    )
+    done = False
+
+    def tag(m: re.Match[str]) -> str:
+        nonlocal done
+        attributes = {a[1]: html.unescape(a[3][1:-1]) for a in _ATTR_RE.finditer(m[3])}
+        if done or attributes.get(key) != value:
+            return m[0]
+        done = True
+        return "".join(
+            f"{m[1]}<{m[2]}{_set_attributes(m[3], changes)}{m[4]}" for changes in copies
         )
-        item.set("media-type", media_type)
-        if properties:
-            item.set("properties", properties)
-        manifest.remove(item)
-        manifest.insert(index + i, item)
-        new_ids.append(item_id)
 
-    target_ref = None
-    for itemref in spine.findall(f"{{{OPF_NS}}}itemref"):
-        if (itemref.get("idref") or "") == base_id:
-            target_ref = itemref
-            break
-    if target_ref is None:
-        raise ValueError(f"the spine has no itemref for {base_id!r}")
-    ref_index = list(spine).index(target_ref)
-    linear = target_ref.get("linear")
-    spine.remove(target_ref)
-    for i, item_id in enumerate(new_ids):
-        ref = ET.SubElement(spine, f"{{{OPF_NS}}}itemref")
-        ref.set("idref", item_id)
-        if linear is not None:
-            ref.set("linear", linear)
-        spine.remove(ref)
-        spine.insert(ref_index + i, ref)
-
-    result.nav_entries_added, result.ncx_entries_added = _count_placeholder()
-    return _serialize(root)
+    markup, _ = outside_protected_map(markup, lambda span: (tag_re.sub(tag, span), 0))
+    if not done:
+        raise ValueError(f"the package has no {element} with {key} {value!r}")
+    return markup
 
 
-def _count_placeholder() -> tuple[int, int]:
-    # The nav/NCX rewrite lands with the navigation slice; the count
-    # stays zero and honest here rather than pretending.
-    return 0, 0
+def _set_attributes(attributes: str, changes: dict[str, str | None]) -> str:
+    def attribute(m: re.Match[str]) -> str:
+        if m[1] not in changes:
+            return m[0]
+        new = changes[m[1]]
+        mark = m[3][0]
+        return (
+            "" if new is None else f"{m[1]}{m[2]}{mark}{_attr_escape(new, mark)}{mark}"
+        )
 
-
-def _serialize(root: ET.Element) -> str:
-    body = ET.tostring(root, encoding="unicode")
-    return '<?xml version="1.0" encoding="utf-8"?>\n' + body
-
-
-def _basename(path: str) -> str:
-    return path.rsplit("/", 1)[-1]
+    return _ATTR_RE.sub(attribute, attributes)
 
 
 def _file_sha256(path: Path) -> str:

@@ -99,7 +99,7 @@ _HEADING_TAGS = frozenset({"h1", "h2", "h3", "h4", "h5", "h6"})
 
 # HTML elements that never have an end tag: they hold no content, so they are
 # never an ancestor of anything.
-_VOID_TAGS = frozenset(
+VOID_TAGS = frozenset(
     {
         "area",
         "base",
@@ -153,6 +153,8 @@ class _Unit:
     # <code> run), "verse" (an epub:type verse token on the block or an
     # ancestor), "alt" (an image inside the block carries alt text).
     flags: frozenset[str] = frozenset()
+    # The archive paths of an "image" unit's pictures.
+    images: tuple[str, ...] = ()
 
     @property
     def heading_level(self) -> int | None:
@@ -184,13 +186,14 @@ class _BlockCollector(HTMLParser):
         self._ancestry: list[tuple[str, bool]] = []
         self._open_tags: Counter[str] = Counter()
         self._inline: list[str] = []  # open inline formatting tags
+        self._images: list[str] = []  # pictures since the last unit
 
     def _verse_open(self) -> bool:
         return bool(self._ancestry) and self._ancestry[-1][1]
 
     def handle_starttag(self, tag, attrs):
         low = tag.lower()
-        if low not in _VOID_TAGS:
+        if low not in VOID_TAGS:
             types = ""
             for name, value in attrs:
                 if (name or "").lower() in ("epub:type", "type"):
@@ -207,6 +210,9 @@ class _BlockCollector(HTMLParser):
         elif low in _INLINE_TAGS:
             self._inline.append(low)
         elif low == "img":
+            src = dict(attrs).get("src")
+            if src and self._stack:
+                self._images.append(resolve_href(src, posixpath.dirname(self.doc)))
             alt = ""
             for name, value in attrs:
                 if (name or "").lower() == "alt":
@@ -257,6 +263,7 @@ class _BlockCollector(HTMLParser):
     def _emit(self, tag: str, chunks: list[str], runs: list[tuple[str, str]]) -> None:
         raw = "".join(chunks)
         flags: set[str] = set()
+        images, self._images = tuple(self._images), []
         if tag == "pre":
             text = raw.strip("\n")
             kind = "pre"
@@ -291,6 +298,7 @@ class _BlockCollector(HTMLParser):
                 tag,
                 tuple(runs),
                 frozenset(flags),
+                images if kind == "image" else (),
             )
         )
 
@@ -805,12 +813,17 @@ def _doc_origins(
     source_spine: list[str],
     candidate_spine: list[str],
     moves: list[tuple[str, str]],
+    candidate_texts: set[str],
 ) -> tuple[dict[str, str], dict[str, list[str]]]:
     """The doc movement map from the aligner's preserved units: which
     source document each candidate document's content came from (majority
     vote), and every candidate document each source document became, in
-    reading order. A page with no text to align (a plate, a cover) maps to
-    the source page of the same name."""
+    reading order.
+
+    A page with no text to align (a plate, a cover, the lead-in a split cut
+    off) has only its place to go by: the source page of the same name, or,
+    among the pieces of a source page that no longer exists, that page.
+    `candidate_texts` names the candidate documents that do have text."""
     votes: dict[str, Counter[str]] = {}
     for origin, cand in moves:
         votes.setdefault(cand, Counter())[origin] += 1
@@ -818,11 +831,23 @@ def _doc_origins(
         cand: min(counter.items(), key=lambda kv: (-kv[1], kv[0]))[0]
         for cand, counter in votes.items()
     }
-    unaligned = set(source_spine) - {origin for origin, _cand in moves}
+    kept = set(candidate_spine)
+    sources = set(source_spine)
+    unaligned = sources - {origin for origin, _cand in moves}
+    spine = list(dict.fromkeys(candidate_spine))
+    # Pieces before a mapped one in the first pass, after it in the second.
+    for order in (reversed(spine), iter(spine)):
+        neighbor = None
+        for cand in order:
+            if cand not in b_to_a:
+                silent = cand not in candidate_texts
+                if cand in unaligned or (silent and cand in sources):
+                    b_to_a[cand] = cand
+                elif silent and neighbor is not None and neighbor not in kept:
+                    b_to_a[cand] = neighbor
+            neighbor = b_to_a.get(cand)
     a_to_b: dict[str, list[str]] = {}
-    for cand in dict.fromkeys(candidate_spine):
-        if cand not in b_to_a and cand in unaligned:
-            b_to_a[cand] = cand
+    for cand in spine:
         if cand in b_to_a:
             a_to_b.setdefault(b_to_a[cand], []).append(cand)
     return b_to_a, a_to_b
@@ -1138,6 +1163,12 @@ def compare_books(
         moves,
     ) = _align(a_units, b_units)
 
+    covers = _cover_paths(source) | _cover_paths(candidate)
+    # A cover page may be replaced or removed: its alt text goes with it.
+    kept_lost = [u for u in lost if not u.images or not covers.issuperset(u.images)]
+    cover_alt_lost = len(lost) - len(kept_lost)
+    lost = kept_lost
+
     lost_rows, lost_total = _rows(lost, max_rows)
     added_rows, added_total = _rows(added, max_rows)
     pre_changed = sum(1 for u in lost if u.kind == "pre") + sum(
@@ -1155,7 +1186,6 @@ def compare_books(
         for n in set(source_images) & set(candidate_images)
         if source_images[n] != candidate_images[n]
     )
-    covers = _cover_paths(source) | _cover_paths(candidate)
     missing_noncover = [n for n in missing if n not in covers]
 
     meta_a = _metadata(source.opf)
@@ -1164,7 +1194,9 @@ def compare_books(
     # Slice 2 (#314): markup semantics, linked targets, nav mapping, and
     # multiplicity on the same engine. Each reports its own coverage.
     markup = _markup_compare(a_units, b_units, matched, runs, max_rows)
-    b_to_a, a_to_b = _doc_origins(source.spine, candidate.spine, moves)
+    b_to_a, a_to_b = _doc_origins(
+        source.spine, candidate.spine, moves, {u.doc for u in b_units}
+    )
     links = _link_compare(
         _internal_links(source),
         _internal_links(candidate),
@@ -1228,6 +1260,7 @@ def compare_books(
             "reordered": reordered,
             "lost": lost_rows,
             "lost_total": lost_total,
+            "cover_alt_lost": cover_alt_lost,
             "added": added_rows,
             "added_total": added_total,
             "duplicated": duplicated,
