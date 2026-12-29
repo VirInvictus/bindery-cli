@@ -1,5 +1,17 @@
 # bindery-cli Patch Notes
 
+## v1.47.2 (2026-12-29): Correct inspection anchors and chapter spans
+
+- `bindery inspect` ignores surrounding whitespace on references and
+  recognizes literal or once-percent-decoded fragment IDs without altering
+  the recorded target. Unreadable destinations remain unknown.
+- `bindery audit chapters` includes the parent navigation target in its
+  spanning-document census and retains nav/NCX deduplication.
+
+Thanks to @bbckfy for the fix and regression coverage (PR #388, issue #375).
+
+Suite: 1835 tests.
+
 ## v1.47.1 (2026-12-28): Update the pinned GitHub release action
 
 Refresh the release workflow's SHA-pinned `softprops/action-gh-release`
