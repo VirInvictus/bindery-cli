@@ -40,7 +40,7 @@ from pathlib import Path
 from xml.etree import ElementTree as ET
 
 from ._archive import resolve_href
-from ._audit_book import Book, load_book
+from ._audit_book import _MAX_ENTRY_BYTES, Book, load_book
 
 OPF_NS = "{http://www.idpf.org/2007/opf}"
 DC_NS = "{http://purl.org/dc/elements/1.1/}"
@@ -97,6 +97,27 @@ _INLINE_TAGS = frozenset(
 # reading for the verse flag; anything else contributes nothing.
 _HEADING_TAGS = frozenset({"h1", "h2", "h3", "h4", "h5", "h6"})
 
+# HTML elements that never have an end tag: they hold no content, so they are
+# never an ancestor of anything.
+_VOID_TAGS = frozenset(
+    {
+        "area",
+        "base",
+        "br",
+        "col",
+        "embed",
+        "hr",
+        "img",
+        "input",
+        "link",
+        "meta",
+        "param",
+        "source",
+        "track",
+        "wbr",
+    }
+)
+
 # Bounds: a unit cap per document... the budget is one shared counter per
 # book (a hostile or absurd file cannot burn the compare); crossing it
 # records coverage rather than raising, so the report says what it did
@@ -120,8 +141,10 @@ class _Unit:
 
     doc: str
     index: int
-    kind: str  # "block" | "pre"
-    text: str  # collapsed for blocks, byte-exact for pre
+    kind: str  # "block" | "pre" | "image"
+    # collapsed for blocks, byte-exact for pre, the alt text for a block
+    # that holds nothing but images
+    text: str
     tag: str = "p"
     # One entry per formatted run: ("em", "these words"). Runs appear in
     # document order; plain text contributes nothing.
@@ -148,10 +171,6 @@ class _BlockCollector(HTMLParser):
     fingerprint so slice 2 compares emphasis, stress, inline code, and
     alt text on aligned pairs instead of declaring markup uncompared."""
 
-    # How deep the all-elements ancestry stack may grow before epub:type
-    # stops being tracked (hostile nesting cannot burn the compare).
-    _MAX_ANCESTRY = 64
-
     def __init__(self, doc: str, budget: list[int]) -> None:
         super().__init__(convert_charrefs=True)
         self.doc = doc
@@ -160,26 +179,29 @@ class _BlockCollector(HTMLParser):
         self.partial = False
         self._budget = budget
         self._stack: list[tuple[str, list[str], list[tuple[str, str]]]] = []
-        # Every open element's (tag, epub:type) for the verse flag.
-        self._ancestry: list[tuple[str, str]] = []
+        # Every open element's tag and whether it sits in verse, itself
+        # included, plus how many of each tag are open.
+        self._ancestry: list[tuple[str, bool]] = []
+        self._open_tags: Counter[str] = Counter()
         self._inline: list[str] = []  # open inline formatting tags
 
     def _verse_open(self) -> bool:
-        for _tag, types in self._ancestry:
-            for token in (types or "").lower().split():
-                if token == "verse" or token.endswith(":verse"):
-                    return True
-        return False
+        return bool(self._ancestry) and self._ancestry[-1][1]
 
     def handle_starttag(self, tag, attrs):
         low = tag.lower()
-        if len(self._ancestry) < self._MAX_ANCESTRY:
+        if low not in _VOID_TAGS:
             types = ""
             for name, value in attrs:
                 if (name or "").lower() in ("epub:type", "type"):
                     types = value or ""
                     break
-            self._ancestry.append((low, types))
+            verse = self._verse_open() or any(
+                token == "verse" or token.endswith(":verse")
+                for token in types.lower().split()
+            )
+            self._ancestry.append((low, verse))
+            self._open_tags[low] += 1
         if low in _BLOCK_TAGS:
             self._stack.append((low, [], []))
         elif low in _INLINE_TAGS:
@@ -211,8 +233,14 @@ class _BlockCollector(HTMLParser):
                 self._emit(open_tag, chunks, runs)
                 if open_tag == low:
                     break
-        if self._ancestry:
-            self._ancestry.pop()
+        # Close the matching element and anything left open inside it. An end
+        # tag that matches nothing closes nothing.
+        if self._open_tags[low]:
+            while True:
+                closed, _verse = self._ancestry.pop()
+                self._open_tags[closed] -= 1
+                if closed == low:
+                    break
 
     def handle_data(self, data):
         if self._stack:
@@ -221,7 +249,10 @@ class _BlockCollector(HTMLParser):
             if self._inline:
                 collapsed = " ".join(data.split())
                 if collapsed:
-                    frame[2].append((self._inline[-1], collapsed))
+                    # Nested formatting is all in force at once.
+                    frame[2].extend(
+                        (name, collapsed) for name in dict.fromkeys(self._inline)
+                    )
 
     def _emit(self, tag: str, chunks: list[str], runs: list[tuple[str, str]]) -> None:
         raw = "".join(chunks)
@@ -229,14 +260,18 @@ class _BlockCollector(HTMLParser):
         if tag == "pre":
             text = raw.strip("\n")
             kind = "pre"
-            flags.add("code")
-            if not text.strip():
-                return
         else:
             text = " ".join(raw.split())
             kind = "block"
+        if not text.strip():
+            # A block of images alone still says something when they carry
+            # alt text, and that text is what the unit compares on.
+            text = " ".join(" ".join(t.split()) for name, t in runs if name == "alt")
+            kind = "image"
             if not text:
                 return
+        elif tag == "pre":
+            flags.add("code")
         if any(name == "code" for name, _t in runs):
             flags.add("code")
         if self._verse_open():
@@ -336,6 +371,7 @@ def _align(
     int,
     list[tuple[int, int]],
     list[tuple[tuple[int, int], tuple[int, int]]],
+    list[tuple[str, str]],
 ]:
     """Classify the two unit sequences: preserved (equal, including
     split/merge runs whose collapsed joins agree), reordered (the same
@@ -343,7 +379,9 @@ def _align(
     no replacement), added (new), duplicated (added text that also occurs
     more than once in the candidate). Also returns the 1:1 matched pairs
     and the split/merge runs whose joins agree, so the slice-2 compare
-    reads markup on exactly the pairs the aligner already trusts."""
+    reads markup on exactly the pairs the aligner already trusts, and the
+    (source document, candidate document) of every preserved unit, moved
+    ones included."""
     preserved = 0
     restructured = 0
     lost: list[_Unit] = []
@@ -399,6 +437,10 @@ def _align(
     # increasing subsequence; and units difflib broke into delete+insert
     # are matched back by equal text (multiset, so repeated paragraphs
     # keep their counts honest).
+    moves = [(a[i].doc, b[j].doc) for i, j in matched]
+    for (i1, i2), (j1, j2) in runs:
+        origins = {u.doc for u in a[i1:i2]}
+        moves.extend((origin, u.doc) for u in b[j1:j2] for origin in origins)
     matched.sort()
     lis_len = _lis_length([j for _i, j in matched])
     repositioned = len(matched) - lis_len
@@ -415,6 +457,10 @@ def _align(
         if group and counterpart:
             moved = min(len(group), len(counterpart))
             reordered += moved
+            moves.extend(
+                (u.doc, v.doc)
+                for u, v in zip(group[:moved], counterpart[:moved], strict=True)
+            )
             del group[:moved]
             del counterpart[:moved]
             if not group:
@@ -425,7 +471,17 @@ def _align(
     added = [u for group in added_norms.values() for u in group]
     candidate_counts = Counter(u.text for u in b)
     duplicated = sum(1 for u in added if candidate_counts[u.text] > 1)
-    return preserved, restructured, reordered, lost, added, duplicated, matched, runs
+    return (
+        preserved,
+        restructured,
+        reordered,
+        lost,
+        added,
+        duplicated,
+        matched,
+        runs,
+        moves,
+    )
 
 
 def _lis_length(seq: list[int]) -> int:
@@ -458,13 +514,44 @@ def _digest(path: Path) -> str:
 def _image_hashes(path: Path) -> dict[str, str]:
     """Name -> sha256 for every image-format entry in the archive. Read
     straight from the file so cover vs noncover stays a package question,
-    not an extraction one."""
+    not an extraction one. An image that cannot be read whole within the
+    loader's entry bound refuses the compare: its bytes would otherwise go
+    unproven."""
     out: dict[str, str] = {}
-    with zipfile.ZipFile(path) as z:
-        for name in z.namelist():
-            if name.lower().endswith(_IMAGE_SUFFIXES):
-                out[name] = hashlib.sha256(z.read(name)).hexdigest()
+    try:
+        with zipfile.ZipFile(path) as z:
+            for name in z.namelist():
+                if name.lower().endswith(_IMAGE_SUFFIXES):
+                    out[name] = _entry_sha256(z, name, path)
+    except VerifyRefused:
+        raise
+    except Exception as e:
+        raise VerifyRefused(f"cannot read {path}: {type(e).__name__}: {e}") from e
     return out
+
+
+def _entry_sha256(z: zipfile.ZipFile, name: str, path: Path) -> str:
+    too_big = f"cannot compare image {name!r} in {path}: it is over the " + (
+        f"{_MAX_ENTRY_BYTES // (1024 * 1024)} MiB entry limit"
+    )
+    if z.getinfo(name).file_size > _MAX_ENTRY_BYTES:
+        raise VerifyRefused(too_big)
+    digest = hashlib.sha256()
+    read = 0
+    try:
+        with z.open(name) as f:
+            while chunk := f.read(1 << 20):
+                read += len(chunk)
+                if read > _MAX_ENTRY_BYTES:
+                    raise VerifyRefused(too_big)
+                digest.update(chunk)
+    except VerifyRefused:
+        raise
+    except Exception as e:
+        raise VerifyRefused(
+            f"cannot read image {name!r} in {path}: {type(e).__name__}: {e}"
+        ) from e
+    return digest.hexdigest()
 
 
 def _cover_paths(book: Book) -> set[str]:
@@ -715,43 +802,43 @@ def _internal_links(book: Book) -> dict[str, list[str]]:
 
 
 def _doc_origins(
-    a: list[_Unit],
-    b: list[_Unit],
-    matched: list[tuple[int, int]],
-) -> tuple[dict[str, str], dict[str, str], set[str]]:
-    """The doc movement map from the aligner's matched pairs: which
-    source document each candidate document's preserved content came
-    from (majority vote), and the reverse. Returns (candidate ->
-    source origin, source -> candidate destinations (first majority),
-    and the source docs with no matched content anywhere)."""
-    votes: dict[str, Counter] = {}
-    for i, j in matched:
-        votes.setdefault(b[j].doc, Counter())[a[i].doc] += 1
-    b_to_a: dict[str, str] = {}
-    a_to_b: dict[str, str] = {}
-    for cand, counter in votes.items():
-        origin = sorted(counter.items(), key=lambda kv: (-kv[1], kv[0]))[0][0]
-        b_to_a[cand] = origin
-    for src in {a[i].doc for i, _j in matched}:
-        for cand, origin in sorted(b_to_a.items()):
-            if origin == src:
-                a_to_b[src] = cand
-                break
-    mapped_sources = {a[i].doc for i, _j in matched}
-    unmapped = {u.doc for u in a} - mapped_sources
-    return b_to_a, a_to_b, unmapped
+    source_spine: list[str],
+    candidate_spine: list[str],
+    moves: list[tuple[str, str]],
+) -> tuple[dict[str, str], dict[str, list[str]]]:
+    """The doc movement map from the aligner's preserved units: which
+    source document each candidate document's content came from (majority
+    vote), and every candidate document each source document became, in
+    reading order. A page with no text to align (a plate, a cover) maps to
+    the source page of the same name."""
+    votes: dict[str, Counter[str]] = {}
+    for origin, cand in moves:
+        votes.setdefault(cand, Counter())[origin] += 1
+    b_to_a: dict[str, str] = {
+        cand: min(counter.items(), key=lambda kv: (-kv[1], kv[0]))[0]
+        for cand, counter in votes.items()
+    }
+    unaligned = set(source_spine) - {origin for origin, _cand in moves}
+    a_to_b: dict[str, list[str]] = {}
+    for cand in dict.fromkeys(candidate_spine):
+        if cand not in b_to_a and cand in unaligned:
+            b_to_a[cand] = cand
+        if cand in b_to_a:
+            a_to_b.setdefault(b_to_a[cand], []).append(cand)
+    return b_to_a, a_to_b
 
 
 def _link_compare(
     a_links: dict[str, list[str]],
     b_links: dict[str, list[str]],
     b_to_a: dict[str, str],
-    a_to_b: dict[str, str],
+    a_to_b: dict[str, list[str]],
     max_rows: int,
 ) -> dict:
     """Slice 2's linked target equivalence: a source link from document D
-    to target T is preserved when the candidate's links from D's mapped
-    destination include T's mapped origin, at matching multiplicity.
+    to target T is preserved when the candidate's links from the documents
+    D became include one into content that came from T, at matching
+    multiplicity.
     Link loss is gate-class where the involved documents were mapped;
     documents with no matched content anywhere are coverage (their links
     cannot be attributed, and claiming equivalence there would be
@@ -760,21 +847,23 @@ def _link_compare(
     unmapped_links = 0
     compared_sources = 0
     for src_doc, targets in sorted(a_links.items()):
-        dest_doc = a_to_b.get(src_doc)
-        if dest_doc is None:
+        dest_docs = a_to_b.get(src_doc)
+        if not dest_docs:
             unmapped_links += len(targets)
             continue
         compared_sources += 1
-        actual = Counter(b_to_a.get(t, "?" + t) for t in b_links.get(dest_doc, ()))
-        expected = Counter(b_to_a.get(t, "?" + t) for t in targets)
-        for mapped_target, want in sorted(expected.items()):
-            if actual.get(mapped_target, 0) < want:
+        actual = Counter(
+            b_to_a.get(t, "?" + t) for dest in dest_docs for t in b_links.get(dest, ())
+        )
+        for target, want in sorted(Counter(targets).items()):
+            if actual[target] < want:
                 lost.append(
                     {
                         "from_source_doc": src_doc,
-                        "from_candidate_doc": dest_doc,
-                        "target": mapped_target,
-                        "missing": want - actual.get(mapped_target, 0),
+                        "from_candidate_doc": dest_docs[0],
+                        "from_candidate_docs": dest_docs,
+                        "target": target,
+                        "missing": want - actual[target],
                     }
                 )
     return {
@@ -787,81 +876,40 @@ def _link_compare(
         "coverage": {
             "fragment_not_compared": True,
             "external_links_not_compared": True,
-            "policy": "unresolved targets ('?name') mark links whose "
-            "destination document has no matched origin; they gate, "
-            "because a link into content the candidate lost is real "
-            "damage, but unmapped source docs contribute coverage only",
+            "policy": "targets are source documents; a link gates when no "
+            "candidate link from the same content reaches content that came "
+            "from its target, but unmapped source docs contribute coverage "
+            "only",
         },
     }
 
 
-_NAV_TYPES = ("toc",)
-
-
-def _member_text(book: Book, name: str, archive: Path | None) -> str | None:
-    """One archive member's decoded text, from the loader's caches when
-    they hold it (spine docs, extra content docs) and the archive itself
-    when they do not (toc.ncx is not a content document)."""
-    html = book.docs.get(name)
-    if html is None:
-        html = book.extra_docs.get(name)
-    if html is not None:
-        return html
-    if archive is not None:
-        try:
-            with zipfile.ZipFile(archive) as z:
-                if name in set(z.namelist()):
-                    return z.read(name).decode("utf-8", "replace")
-        except Exception:
-            return None
-    return None
-
-
-def _nav_entries(
-    book: Book, archive: Path | None = None
-) -> tuple[str, list[tuple[str, str]]]:
+def _nav_entries(book: Book) -> tuple[str, list[tuple[str, str]]]:
     """The book's table of contents as (collapsed label, resolved spine
     target) pairs: the EPUB 3 nav document's toc list, falling back to
     the EPUB 2 toc.ncx navMap. Returns ("nav"|"ncx"|"none", entries)."""
-    spine = set(book.spine)
-    entries: list[tuple[str, str]] = []
-    if book.nav:
-        html = _member_text(book, book.nav, archive)
-        if html is not None:
-            try:
-                grabber = _NavGrabber(book.nav)
-                grabber.feed(html)
-                grabber.close()
-            except Exception:
-                grabber = None
-            if grabber is not None:
-                for label, href in grabber.entries:
-                    path = href.split("#", 1)[0]
-                    if not path:
-                        continue
-                    resolved = resolve_href(path, posixpath.dirname(book.nav) or "")
-                    if resolved in spine:
-                        entries.append((label, resolved))
-                return "nav", entries
-    if book.ncx:
-        html = _member_text(book, book.ncx, archive)
-        if html is not None:
-            try:
-                grabber = _NcxGrabber(book.ncx)
-                grabber.feed(html)
-                grabber.close()
-            except Exception:
-                grabber = None
-            if grabber is not None:
-                for label, src in grabber.entries:
-                    path = src.split("#", 1)[0]
-                    if not path:
-                        continue
-                    resolved = resolve_href(path, posixpath.dirname(book.ncx) or "")
-                    if resolved in spine:
-                        entries.append((label, resolved))
-                return "ncx", entries
-    return "none", entries
+    for kind, text, member, grabber in (
+        ("nav", book.nav_html, book.nav, _NavGrabber()),
+        ("ncx", book.ncx, book.ncx_path, _NcxGrabber()),
+    ):
+        if not text or not member:
+            continue
+        try:
+            grabber.feed(text)
+            grabber.close()
+        except Exception:
+            continue
+        spine = set(book.spine)
+        entries: list[tuple[str, str]] = []
+        for label, href in grabber.entries:
+            path = href.split("#", 1)[0]
+            if not path:
+                continue
+            resolved = resolve_href(path, posixpath.dirname(member))
+            if resolved in spine:
+                entries.append((label, resolved))
+        return kind, entries
+    return "none", []
 
 
 class _NavGrabber(HTMLParser):
@@ -869,7 +917,7 @@ class _NavGrabber(HTMLParser):
     (or any <nav> when none declares a type -- single-nav books are the
     norm). One (label, href) per anchor, depth-first."""
 
-    def __init__(self, nav_doc: str) -> None:
+    def __init__(self) -> None:
         super().__init__(convert_charrefs=True)
         self.entries: list[tuple[str, str]] = []
         self._nav_depth = 0
@@ -914,34 +962,41 @@ class _NavGrabber(HTMLParser):
 
 
 class _NcxGrabber(HTMLParser):
-    """The EPUB 2 toc.ncx harvest: navLabel/text + content/src pairs."""
+    """The EPUB 2 toc.ncx harvest: each navPoint's own label and content
+    src, in document order, whichever of the two comes first. Element
+    names match with or without a namespace prefix."""
 
-    def __init__(self, ncx_doc: str) -> None:
+    def __init__(self) -> None:
         super().__init__(convert_charrefs=True)
-        self.entries: list[tuple[str, str]] = []
+        # [label, src] per navPoint, and the ones still open
+        self._points: list[list[str | None]] = []
+        self._open: list[list[str | None]] = []
         self._label: list[str] | None = None
-        self._pending: list[tuple[str, str]] = []
+
+    @property
+    def entries(self) -> list[tuple[str, str]]:
+        return [(label, src) for label, src in self._points if label and src]
 
     def handle_starttag(self, tag, attrs):
-        low = tag.lower()
-        if low == "navlabel":
+        low = tag.rpartition(":")[2]
+        if low == "navpoint":
+            point: list[str | None] = [None, None]
+            self._points.append(point)
+            self._open.append(point)
+        elif not self._open:
+            return  # a pageList or navList target, not the table of contents
+        elif low == "navlabel":
             self._label = []
-        elif low == "content":
-            src = ""
-            for name, value in attrs:
-                if (name or "").lower() == "src":
-                    src = value or ""
-                    break
-            if src:
-                self._pending.append(src)
+        elif low == "content" and self._open[-1][1] is None:
+            self._open[-1][1] = (dict(attrs).get("src") or "").strip()
 
     def handle_endtag(self, tag):
-        low = tag.lower()
-        if low == "navlabel" and self._label is not None:
-            label = " ".join("".join(self._label).split())
-            src = self._pending.pop(0) if self._pending else ""
-            if label and src:
-                self.entries.append((label, src))
+        low = tag.rpartition(":")[2]
+        if low == "navpoint" and self._open:
+            self._open.pop()
+        elif low == "navlabel" and self._label is not None:
+            if self._open and self._open[-1][0] is None:
+                self._open[-1][0] = " ".join("".join(self._label).split())
             self._label = None
 
     def handle_data(self, data):
@@ -999,9 +1054,10 @@ def _nav_compare(
 
 
 def _multiplicity_compare(
-    source_path: Path,
-    candidate_path: Path,
-    covers: set[str],
+    source: Book,
+    candidate: Book,
+    source_images: dict[str, str],
+    candidate_images: dict[str, str],
     max_rows: int,
 ) -> dict:
     """How many manifest items reference each distinct image digest on
@@ -1009,30 +1065,21 @@ def _multiplicity_compare(
     reported, never gated -- usage-count edits are a reviewed layout
     change, and only the bytes themselves gate (the asset inventory)."""
 
-    def _manifest_counts(path: Path) -> dict[str, int]:
-        hashes = _image_hashes(path)
-        with zipfile.ZipFile(path) as z:
-            opf_name = next((n for n in z.namelist() if n.endswith(".opf")), None)
-            counts: dict[str, int] = {}
-            if opf_name is None:
-                return counts
-            try:
-                root = ET.fromstring(z.read(opf_name))
-            except ET.ParseError:
-                return counts
-            base = posixpath.dirname(opf_name)
-            for item in root.iter(f"{OPF_NS}item"):
-                href = item.get("href")
-                if not href or not href.lower().endswith(_IMAGE_SUFFIXES):
-                    continue
-                resolved = resolve_href(href, base)
-                digest = hashes.get(resolved)
-                if digest is not None:
-                    counts[digest] = counts.get(digest, 0) + 1
+    def _manifest_counts(book: Book, hashes: dict[str, str]) -> Counter[str]:
+        counts: Counter[str] = Counter()
+        if book.opf is None:
             return counts
+        base = posixpath.dirname(book.opf_path or "")
+        for item in book.opf.iter(f"{OPF_NS}item"):
+            href = item.get("href")
+            if href and href.lower().endswith(_IMAGE_SUFFIXES):
+                digest = hashes.get(resolve_href(href, base))
+                if digest is not None:
+                    counts[digest] += 1
+        return counts
 
-    counts_a = _manifest_counts(source_path)
-    counts_b = _manifest_counts(candidate_path)
+    counts_a = _manifest_counts(source, source_images)
+    counts_b = _manifest_counts(candidate, candidate_images)
     changes = []
     for digest in sorted(set(counts_a) & set(counts_b)):
         if counts_a[digest] != counts_b[digest]:
@@ -1088,6 +1135,7 @@ def compare_books(
         duplicated,
         matched,
         runs,
+        moves,
     ) = _align(a_units, b_units)
 
     lost_rows, lost_total = _rows(lost, max_rows)
@@ -1116,7 +1164,7 @@ def compare_books(
     # Slice 2 (#314): markup semantics, linked targets, nav mapping, and
     # multiplicity on the same engine. Each reports its own coverage.
     markup = _markup_compare(a_units, b_units, matched, runs, max_rows)
-    b_to_a, a_to_b, _unmapped = _doc_origins(a_units, b_units, matched)
+    b_to_a, a_to_b = _doc_origins(source.spine, candidate.spine, moves)
     links = _link_compare(
         _internal_links(source),
         _internal_links(candidate),
@@ -1125,12 +1173,14 @@ def compare_books(
         max_rows,
     )
     nav = _nav_compare(
-        _nav_entries(source, source_path),
-        _nav_entries(candidate, candidate_path),
+        _nav_entries(source),
+        _nav_entries(candidate),
         b_to_a,
         max_rows,
     )
-    multiplicity = _multiplicity_compare(source_path, candidate_path, covers, max_rows)
+    multiplicity = _multiplicity_compare(
+        source, candidate, source_images, candidate_images, max_rows
+    )
 
     net_loss = (
         len(lost)

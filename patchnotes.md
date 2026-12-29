@@ -1,5 +1,31 @@
 # bindery-cli Patch Notes
 
+## v1.47.6 (2026-12-29): Verify NCX navigation and split books correctly
+
+All of these are in `bindery verify`, the proof that a changed book kept its
+content (#367).
+
+- **EPUB 2 tables of contents are now compared.** The NCX was never read, so
+  a book could lose its whole table of contents and still pass `--strict`.
+  Each entry is matched with its own label and target.
+- **A clean split passes `--strict`.** Links into a split document, and
+  links out of every piece but the first, were reported as lost. A document
+  that only moved in the reading order is recognized too.
+- **Closing a `<br>` no longer looks like lost verse.** An unclosed void
+  tag made the text after a verse section count as verse, so the repaired
+  copy failed.
+- **Two real losses are now caught:** the outer tag of nested formatting,
+  such as the `<code>` in `<code><em>x</em></code>`, and the alt text of a
+  paragraph that holds only an image.
+- **A damaged or oversized image is one error line** instead of a
+  traceback. Images are read with the same 32 MiB limit as the rest of the
+  book.
+
+A strict check that passed on an earlier version can fail on this one when
+the candidate really did lose a table of contents entry or alt text.
+
+Suite: 1884 tests.
+
 ## v1.47.5 (2026-12-29): Enforce repair-plan consent and match search text in any case
 
 - **`bindery search` finds capitalized text** (#365). The default search

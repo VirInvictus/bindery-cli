@@ -1982,7 +1982,8 @@ never proved anything. Three surfaces, compared independently and
 reported with their own coverage. **Ordered text alignment**: every spine
 document's block-level text (paragraphs, headings, list items, table
 cells, captions; text never crosses a block boundary and inline markup is
-transparent) becomes a comparison unit in spine order; `<pre>` blocks
+transparent) becomes a comparison unit in spine order, and a block that
+holds nothing but images compares on their alt text; `<pre>` blocks
 compare byte-exact (collapse-then-compare would bless exactly the damage
 whitespace-sensitivity exists to catch), prose blocks compare on
 collapsed inner whitespace; the two sequences align patience-style
@@ -2005,19 +2006,25 @@ its formatting fingerprint (block tag, formatted runs, code/verse
 flags); a FULL semantic loss gates (emphasis stripped -- em/i and
 strong/b are one emphasis class, retagging between them is a stress
 change -- inline code flattened, a pre turned prose, a verse type gone,
-a heading demoted or level-shifted, alt text deleted), while
+a heading demoted or level-shifted, alt text deleted), with every tag of
+a nested run counted, while
 re-wrapping is a reported change, never a veto; heading order is
 evidence (lost/added/reordered), reported, never gated. **Linked
 target equivalence** (slice 2): internal links compare as resolved
 target documents, normalized through the movement map the text
-alignment builds; a link whose target document the candidate lost, or
+alignment builds. The map covers every candidate document a source
+document became, so links into and out of each piece of a split count,
+and a page with no text to align maps to the source page of the same
+name. A link whose target document the candidate lost, or
 that no longer reaches the mapped target, gates; fragments are
 re-anchoring work, not compared. **Nav mapping** (slice 2): the reading
-TOC (EPUB 3 nav toc, falling back to toc.ncx) compares as (label,
+TOC (EPUB 3 nav toc, falling back to the toc.ncx navMap) compares as (label,
 mapped target) multisets; a lost entry gates, added entries are
 reported, fragment-only differences are not compared. **Image
 multiplicity** (slice 2): manifest reference counts per distinct image
-digest, reported, never gated. `--strict` turns a loss verdict (dropped
+digest, read from the package the container declares, reported, never
+gated. An image that is corrupt, encrypted, or over the 32 MiB entry limit
+refuses the compare in one line. `--strict` turns a loss verdict (dropped
 text units, missing noncover images, markup losses, lost link targets,
 lost nav entries) into exit 1, and `--approve-candidate` binds the
 whole pass to one exact candidate SHA-256 so an approval cannot
