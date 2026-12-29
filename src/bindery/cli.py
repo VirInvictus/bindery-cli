@@ -1724,6 +1724,25 @@ def _iterate_repair(
     )
 
 
+def _plan_oracle_version(args, epubveri_binary: str | None) -> str:
+    """The version a repair plan is held to: the installed validator's, or,
+    when nothing will validate, the one the caller states."""
+    from bindery._deltas import PlanError, _version_key
+
+    stated = str(getattr(args, "oracle_version", "") or "")
+    if args.no_validate:
+        return stated
+    binary = epubveri_binary or "epubcheck"
+    installed = _probe_version([binary, "--version"], timeout=60)
+    if installed is None:
+        raise PlanError(f"cannot read the installed version of {binary}")
+    if stated.strip() and _version_key(stated) != _version_key(installed):
+        raise PlanError(
+            f"--oracle-version says {stated!r}, but {installed!r} is installed"
+        )
+    return installed
+
+
 def run_repair(args) -> int:
     src = Path(args.path).expanduser()
     if not src.is_file():
@@ -1805,19 +1824,21 @@ def run_repair(args) -> int:
     # exact reviewed flag selection; anything stale or unconsented
     # refuses before a single transform runs.
     if getattr(args, "plan", None):
-        from bindery._config import configured_oracle
         from bindery._deltas import PlanError, replay_plan
 
-        plan = json.loads(Path(args.plan).read_text(encoding="utf-8"))
-        oracle_name = getattr(args, "oracle", None) or configured_oracle()
+        # What will run, not what was typed: --all enables flags whose own
+        # argument stays False.
+        effective = _flags_from_args(args)
         try:
+            plan_text = Path(args.plan).expanduser().read_text(encoding="utf-8")
             replay_plan(
-                plan,
+                json.loads(plan_text),
                 source_path=src,
-                oracle=str(oracle_name),
-                oracle_version=str(args.oracle_version),
+                oracle=str(getattr(args, "oracle", None) or configured_oracle()),
+                oracle_version=_plan_oracle_version(args, epubveri_binary),
                 enabled_flags={
-                    spec.dest: bool(getattr(args, spec.dest)) for spec in _REPAIRS
+                    spec.dest: bool(getattr(effective, spec.flag_field or spec.dest))
+                    for spec in _REPAIRS
                 },
             )
         except PlanError as e:
@@ -1977,7 +1998,7 @@ def _repair_sweep(argv: list[str], *, phase1: bool = False) -> tuple[dict, int]:
 _JAVA_VERSION_RE = re.compile(r'(?:openjdk|java) version "(\d+)(?:\.(\d+))?')
 
 
-def _probe_version(cmd: list[str]) -> str | None:
+def _probe_version(cmd: list[str], timeout: int = 15) -> str | None:
     """Return the version line, never a JVM environment preamble."""
     try:
         r = subprocess.run(
@@ -1985,7 +2006,7 @@ def _probe_version(cmd: list[str]) -> str | None:
             capture_output=True,
             encoding="utf-8",
             errors="replace",
-            timeout=15,
+            timeout=timeout,
         )
     except (OSError, subprocess.TimeoutExpired, UnicodeError):
         return None
@@ -3096,7 +3117,7 @@ def run_repair_plan(args: argparse.Namespace) -> int:
         if not pair:
             continue
         flag, _, name = pair.partition("=")
-        if not flag or not name:
+        if not flag.strip() or not name.strip():
             print(
                 f"error: --consent pairs must be FLAG=NAME, got {pair!r}",
                 file=sys.stderr,
@@ -3757,8 +3778,10 @@ def build_parser() -> argparse.ArgumentParser:
     r.add_argument(
         "--oracle-version",
         default="",
-        help="with --plan: the oracle version the plan was authored "
-        "against (replay refuses a change)",
+        help="with --plan: the validator version you expect. The installed "
+        "validator's own version is always checked against the plan, and a "
+        "different value here is refused. Required with --no-validate, where "
+        "no validator runs",
     )
     r.set_defaults(func=run_repair)
 

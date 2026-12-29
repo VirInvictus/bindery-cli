@@ -1664,9 +1664,11 @@ including a dangling symlink, and a missing parent directory. `audit quality
 `bindery deltas BEFORE AFTER [--json FILE]` diffs two validator records
 (epubcheck JSON or the sweep-summary shape) code by code: each code is
 RESOLVED, NEW, or PERSISTING, with occurrence deltas and locations; a
-NEW finding whose family carried a FATAL before is NEW-UNMASKED -- the
-fatal hid it, and its reappearance is not a new defect. Bounded rows
-with truthful truncation.
+NEW finding whose family (the code's prefix, such as `RSC` or `NCX`)
+carried a FATAL before and carries none after is NEW-UNMASKED -- the
+fatal hid it, and its reappearance is not a new defect. While a fatal of
+the family persists the finding stays NEW. Every message in both records
+is counted. Rows are bounded with truthful truncation.
 
 `bindery repair-plan PATH --flags F1,F2 --consent F1=NAME --expected
 F1=CODE --oracle O --oracle-version V --json FILE` exports a reviewed
@@ -1675,7 +1677,14 @@ flag selection, per-flag expected codes, and per-flag NAMED consent
 (the module never consents on anyone's behalf). `bindery repair --plan
 PLAN [--oracle-version V]` gates the repair on that plan before any
 transform: stale bytes, a changed oracle or version, unplanned flags,
-or a missing consent refuse the repair with the reason. The plan gate
+or a missing or blank consent refuse the repair with the reason. The
+selection checked is the one that would run, so `--all` counts as every
+flag. Plan flags set to false are not part of the selection. A validating
+run is held to the installed validator's own version, compared by release
+number, and an `--oracle-version` that disagrees with it is refused. With
+`--no-validate` nothing is probed and `--oracle-version` must match the
+plan. A missing, unreadable, or malformed plan file is one stderr line and
+exit 1. The plan gate
 changes no default gates -- the same epubcheck bars, the structural
 veto, and the verify verb all apply exactly as before; the plan only
 narrows what is allowed to run.
@@ -2049,7 +2058,8 @@ coverage block names documents scanned, skipped (undecodable: the
 loader's corrupt/encrypted sets), and never reached because the hit cap
 stopped the scan mid-book (`hit_cap_reached` +
 `docs_not_scanned_hit_cap`). Literal substring matching is the default,
-case-insensitive unless `--case-sensitive`; `--regex` compiles a
+case-insensitive unless `--case-sensitive`, and always against the original
+text, so `offset` and `end` slice exactly the reported match; `--regex` compiles a
 length-capped pattern (a compile error is a strict usage error, and a
 pathological pattern wastes at most one document's scan). Bounds:
 max-hits 1..500 (default 100), context 1..400 chars (default 120).

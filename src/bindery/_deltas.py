@@ -7,8 +7,9 @@ parsing, the code->flag map) and #275 (iterative fallback) already own:
   location diff between two validator records of the same book,
   classifying every code as RESOLVED, NEW, or PERSISTING, and marking
   NEW findings as `unmasked` when the before-record carried a FATAL of
-  the same family that is gone after (a fatal can mask errors below
-  it; their reappearance is the unmasking, not a new defect).
+  the same family (the code's prefix, `RSC` or `NCX`) and the after-record
+  carries none (a fatal can mask errors below it; their reappearance is
+  the unmasking, not a new defect).
 * **Repair plans** (`export_plan` / `replay_plan`): a JSON record
   binding the source SHA-256, the validator toolchain identity, the
   exact repair-flag selection, per-flag expected outcomes, and per-flag
@@ -29,6 +30,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -73,6 +75,18 @@ def _location_key(entry: dict[str, Any]) -> str:
     return where
 
 
+def _family(code: str) -> str:
+    return code.split("-", 1)[0]
+
+
+def _version_key(version: object) -> str:
+    """The release number alone, so `5.4.0`, `EPUBCheck v5.4.0`, and a build
+    suffix on the same release all name one validator."""
+    text = str(version or "").strip()
+    match = re.search(r"\d+(?:\.\d+)+(?:-[0-9A-Za-z.]+)?", text)
+    return match.group(0) if match else text
+
+
 def findings_from_record(record: dict[str, Any]) -> dict[str, Finding]:
     """Code-keyed findings from a validator record: the epubcheck JSON
     messages shape, or the sweep-summary shape ({fatal, errors,
@@ -82,7 +96,7 @@ def findings_from_record(record: dict[str, Any]) -> dict[str, Finding]:
     if not isinstance(messages, list):
         return {}
     out: dict[str, Finding] = {}
-    for entry in messages[:_MAX_ROWS]:
+    for entry in messages:
         code = str(entry.get("ID") or entry.get("code") or "")
         severity = str(entry.get("severity") or "").lower()
         if not code:
@@ -96,6 +110,8 @@ def findings_from_record(record: dict[str, Any]) -> dict[str, Finding]:
         if code in out:
             finding = out[code]
             finding.occurrences += len(locations) or 1
+            if severity == "fatal":
+                finding.severity = severity
             for where in locations:
                 if (
                     where not in finding.locations
@@ -115,16 +131,18 @@ def findings_from_record(record: dict[str, Any]) -> dict[str, Finding]:
 
 def finding_delta(before: dict[str, Any], after: dict[str, Any]) -> dict[str, Any]:
     """The bounded per-code delta between two records of the same book.
-    `unmasked` marks a NEW finding whose family (first letter of the
-    code) had a FATAL in the before-record that is gone after: the
-    error was always there -- the fatal hid it."""
+    `unmasked` marks a NEW finding whose family (the code's prefix) had a
+    FATAL in the before-record and has none after: the error was always
+    there -- the fatal hid it. While a fatal persists nothing was
+    unmasked, so the finding is NEW."""
     before_findings = findings_from_record(before)
     after_findings = findings_from_record(after)
     rows: list[dict[str, Any]] = []
-    unmasked_families: set[str] = set()
-    for code, finding in before_findings.items():
-        if finding.severity == "fatal":
-            unmasked_families.add(code[:1])
+    before_fatal, after_fatal = (
+        {_family(code) for code, f in findings.items() if f.severity == "fatal"}
+        for findings in (before_findings, after_findings)
+    )
+    unmasked_families = before_fatal - after_fatal
     for code in sorted(set(before_findings) | set(after_findings)):
         b = before_findings.get(code)
         a = after_findings.get(code)
@@ -138,7 +156,7 @@ def finding_delta(before: dict[str, Any], after: dict[str, Any]) -> dict[str, An
             severity = a.severity
             row_refs = a.locations
             occurrences = a.occurrences
-            if a.code[:1] in unmasked_families and a.severity != "fatal":
+            if _family(a.code) in unmasked_families and a.severity != "fatal":
                 status = "NEW-UNMASKED"
         else:
             status = "PERSISTING"
@@ -209,6 +227,8 @@ def replay_plan(
     report: what matched, what refused. Refusals (PlanError) cover the
     stale cases the issue names; the caller still runs its own gate --
     this function changes no default."""
+    if not isinstance(plan, dict):
+        raise PlanError("the plan must be a JSON object")
     if plan.get("plan_version") != PLAN_VERSION:
         raise PlanError(
             f"plan_version {plan.get('plan_version')!r} is not "
@@ -224,24 +244,37 @@ def replay_plan(
             f"the plan was authored for the {plan.get('oracle')!r} oracle, "
             f"not {oracle!r}"
         )
-    if plan.get("oracle_version") != oracle_version:
+    if _version_key(plan.get("oracle_version")) != _version_key(oracle_version):
         raise PlanError(
             "the oracle version changed since the plan was authored "
             f"(plan: {plan.get('oracle_version')!r}, now {oracle_version!r})"
         )
-    plan_flags = plan.get("flags") or {}
+    plan_flags, consent, expected = (
+        plan.get(name, {}) for name in ("flags", "consent", "expected")
+    )
+    for name, value in (
+        ("flags", plan_flags),
+        ("consent", consent),
+        ("expected", expected),
+    ):
+        if not isinstance(value, dict):
+            raise PlanError(f"the plan's {name} must be an object")
+    selected = {name for name, on in plan_flags.items() if on}
     enabled = {name for name, on in enabled_flags.items() if on}
-    unknown = sorted(enabled - set(plan_flags))
+    unknown = sorted(enabled - selected)
     if unknown:
         raise PlanError(
             f"flags {unknown} are not in the plan; replay runs only the "
             "reviewed selection"
         )
-    missing = sorted(set(plan_flags) - enabled)
+    missing = sorted(selected - enabled)
     if missing:
         raise PlanError(f"flags {missing} are in the plan but not enabled on this run")
-    consent = plan.get("consent") or {}
-    unconsented = [name for name in plan_flags if not consent.get(name)]
+    unconsented = sorted(
+        name
+        for name in selected
+        if not isinstance(consent.get(name), str) or not consent[name].strip()
+    )
     if unconsented:
         raise PlanError(
             f"flags {unconsented} carry no recorded consent; a human "
@@ -250,7 +283,7 @@ def replay_plan(
     return {
         "plan_sha256": plan_digest(plan),
         "source_sha256": digest,
-        "flags_replayed": sorted(plan_flags),
+        "flags_replayed": sorted(selected),
         "consent": dict(consent),
-        "expected": dict(plan.get("expected") or {}),
+        "expected": dict(expected),
     }
