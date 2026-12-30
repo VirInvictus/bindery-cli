@@ -15,11 +15,15 @@ junk, drop duplicate xmlns, escape bare ampersands, fix named entities,
 self-close void tags), the NCX pipeline, and the mimetype fix. Everything below
 is opt-in. The selected validator (epubcheck by default) measures the candidate
 under one of three acceptance bars. The default gate demands a measured
-improvement. The no-worse bar, for the lossy strips, `--fix-cover`,
-`--encode-url-spaces`, `--fix-media-types`, and the OPF-hygiene flags, only
-forbids a regression, because their gains sit where epubcheck's counts do not
-look. `--encode-ref-delims` rides a bar keyed on its fix having fired. `--all`
-enables every flag below at once, and library mode is dry-run by default.
+improvement. The no-worse bar only forbids a regression. It covers the lossy
+strips and the flags whose gains sit where epubcheck's counts do not look:
+`--fix-legacy-css`, `--fix-svg-casing`, `--fix-lang-dir`, `--fix-legacy-attrs`,
+`--normalize-epub2-nfc`, `--fix-uri-refs`, `--encode-url-spaces`,
+`--fix-media-types`, `--fix-cover`, `--fix-ncx-ref`, `--dedupe-opf-entries`,
+`--strip-empty-identifiers`, `--fix-spine-mimes`, `--fix-charset-encoding`,
+`--normalize-media-types`, `--fix-ocf-hygiene`. `--encode-ref-delims` rides a
+bar keyed on its fix having fired. `--all` enables every flag below at once,
+and library mode is dry-run by default.
 
 Statuses a record can carry: accept (gate-applied), partial (improved but still
 has fatals; written only by the single-file form with an output path, never
@@ -38,19 +42,14 @@ fewer errors on one that did not. A run with no measurable gain applies nothing
 to a library, and no repair form writes it: the probe never writes, and a DST
 run reports the measurement and stops.
 
-- **`no_worse`**: `--fix-cover`, `--encode-url-spaces`, `--fix-media-types`,
-`--normalize-media-types`, `--fix-ocf-hygiene`, `--fix-legacy-css`,
-`--fix-svg-casing`, `--fix-lang-dir`, `--fix-legacy-attrs`,
-`--normalize-epub2-nfc`, `--fix-uri-refs`, `--fix-charset-encoding`, the four
-lossy strips, and the OPF-hygiene flags (`--fix-ncx-ref`,
-`--dedupe-opf-entries`, `--strip-empty-identifiers`, `--fix-spine-mimes`) are
-accepted when the result is not worse (no net-new fatals, and no new errors
-unless fatals were already masking them), because their gains sit on axes
-epubcheck's counts do not measure: cover wiring is not a schema finding, the
-rename half's PKG-010 gain sits on the warning axis, the font half's CSS-007
-gain on the INFO axis, a lossy strip's gain is invisible to epubcheck, and the
-OPF-hygiene repairs (ToC wiring, dedupes, an empty shell gone, a corrected
-media-type) are not schema findings either.
+- **`no_worse`**: the four lossy strips and the flags named above are accepted
+when the result is not worse (no net-new fatals, and no new errors unless
+fatals were already masking them), because their gains sit on axes epubcheck's
+counts do not measure: cover wiring is not a schema finding, the rename half's
+PKG-010 gain sits on the warning axis, the font half's CSS-007 gain on the INFO
+axis, a lossy strip's gain is invisible to epubcheck, and the OPF-hygiene
+repairs (ToC wiring, dedupes, an empty shell gone, a corrected media-type) are
+not schema findings either.
 
 - **the delimiter bar**: `--encode-ref-delims` is accepted by a bar keyed on
 its fix having fired (the missing-file mask): net-new fatals reject, a
@@ -1208,7 +1207,7 @@ PNG/JPEG/GIF images even when the file extension is stale (without renaming the
 file), and nonpreferred legacy font MIME types for unobfuscated fonts.
 
 Fallback-chained items, external URLs, obfuscated or encrypted fonts, and
-malformed HTML are left untouched.
+malformed HTML are left untouched. Accepted under the no-worse bar.
 
 ### `--fix-ocf-hygiene`
 
@@ -1221,7 +1220,7 @@ from `META-INF/container.xml` `rootfile` `full-path` attributes when the
 relative path uniquely names an existing archive entry.
 
 Non-empty directories, path traversal, colliding names, and referenced manifest
-rows are left untouched.
+rows are left untouched. Accepted under the no-worse bar.
 
 ### `--fix-version-grammar`
 

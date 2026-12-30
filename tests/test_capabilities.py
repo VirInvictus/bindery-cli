@@ -181,13 +181,23 @@ class TestOperationMatrix(unittest.TestCase):
                     spec.dest,
                 )
 
-    def test_planned_surgical_rows_declare_owners(self):
-        planned = [
+    def test_reviewed_surgery_rows_declare_owners(self):
+        reviewed = [
             row for row in operation_matrix() if row["family"] == "reviewed-surgery"
         ]
-        self.assertGreaterEqual(len(planned), 4)
-        for row in planned:
-            self.assertEqual(row["classification"], "inspect-only")
+        self.assertGreaterEqual(len(reviewed), 4)
+        # `bindery split` ships; every other family is still a plan
+        self.assertEqual(
+            {
+                row["operation"]
+                for row in reviewed
+                if row["classification"] != "inspect-only"
+            },
+            {"chapter-split"},
+        )
+        for row in reviewed:
+            if row["operation"] == "chapter-split":
+                self.assertEqual(row["classification"], "supported-after-review")
             self.assertIn("issue", row)
             self.assertTrue(row["requires"] and row["proof"])
 

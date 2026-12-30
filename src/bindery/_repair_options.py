@@ -1394,7 +1394,7 @@ _REPAIR_SPECS: dict[str, list[RepairSpec]] = {
             "types for unobfuscated fonts."
             "\n\n"
             "Fallback-chained items, external URLs, obfuscated or encrypted fonts, "
-            "and malformed HTML are left untouched.",
+            "and malformed HTML are left untouched. Accepted under the no-worse bar.",
             counters=("verified_media_types_normalized",),
             acceptance="no_worse",
             codes=("CSS-007", "OPF-029"),
@@ -1410,7 +1410,7 @@ _REPAIR_SPECS: dict[str, list[RepairSpec]] = {
             "archive entry."
             "\n\n"
             "Non-empty directories, path traversal, colliding names, and referenced "
-            "manifest rows are left untouched.",
+            "manifest rows are left untouched. Accepted under the no-worse bar.",
             counters=(
                 "reserved_manifest_items_pruned",
                 "empty_zip_dirs_removed",
@@ -1682,6 +1682,13 @@ def _flags_from_args(args: argparse.Namespace) -> RepairFlags:
     )
 
 
+# Every non-lossy flag on the no-worse bar, in registry order, as prose.
+_NO_WORSE_FLAGS = ", ".join(
+    f"`--{spec.dest.replace('_', '-')}`"
+    for spec in _REPAIRS
+    if spec.acceptance == "no_worse" and not spec.lossy
+)
+
 # The reference preamble, shared verbatim by `--help-repairs` and
 # docs/repairs.md.
 _REPAIR_REFERENCE_PREAMBLE: tuple[str, ...] = (
@@ -1691,9 +1698,9 @@ _REPAIR_REFERENCE_PREAMBLE: tuple[str, ...] = (
     "Everything below is opt-in. The selected validator (epubcheck by default) "
     "measures the candidate under one of three "
     "acceptance bars. The default gate demands a measured improvement. The "
-    "no-worse bar, for the lossy strips, `--fix-cover`, `--encode-url-spaces`, "
-    "`--fix-media-types`, and the OPF-hygiene flags, only forbids a "
-    "regression, because their gains sit where epubcheck's counts do not look. `--encode-ref-delims` rides a "
+    "no-worse bar only forbids a regression. It covers the lossy strips and "
+    "the flags whose gains sit where epubcheck's counts do not look: "
+    f"{_NO_WORSE_FLAGS}. `--encode-ref-delims` rides a "
     "bar keyed on its fix having fired. `--all` enables every flag below at "
     "once, and library mode is dry-run by default.",
     "Statuses a record can carry: accept (gate-applied), partial (improved "
@@ -1727,14 +1734,8 @@ _REPAIRS_DOC_ACCEPTED: tuple[tuple[str, str], ...] = (
     ),
     (
         "`no_worse`",
-        "`--fix-cover`, `--encode-url-spaces`, `--fix-media-types`, "
-        "`--normalize-media-types`, `--fix-ocf-hygiene`, `--fix-legacy-css`, "
-        "`--fix-svg-casing`, `--fix-lang-dir`, `--fix-legacy-attrs`, "
-        "`--normalize-epub2-nfc`, `--fix-uri-refs`, `--fix-charset-encoding`, "
-        "the four "
-        "lossy strips, and the OPF-hygiene flags (`--fix-ncx-ref`, "
-        "`--dedupe-opf-entries`, `--strip-empty-identifiers`, "
-        "`--fix-spine-mimes`) are accepted when the result is not worse (no "
+        "the four lossy strips and the flags named above are accepted when the "
+        "result is not worse (no "
         "net-new fatals, and no new errors unless fatals were already masking "
         "them), because their gains sit on axes "
         "epubcheck's counts do not measure: cover wiring is not a schema "

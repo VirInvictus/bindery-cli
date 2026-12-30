@@ -195,17 +195,18 @@ The rules that bite. Each states the rule and the one reason behind it.
   argument is captured as `audit_tag` at function entry. Do not collapse them.
 - `run_directory` and `run_single` dispatch analyzers through `_ANALYZERS`,
   `_selected_analyzers`, and `_book_verdicts`, one entry per analyzer in `ALL`
-  (thirteen as of the chapters census, issue #289). `tests/test_contamination.py`
-  pins the key set.
+  (thirteen). `quality` is a separate mode, not an analyzer.
+  `tests/test_contamination.py` pins the key set.
 - Advisory analyzers (`completeness`, `cover`, `tocdrift`, `contamination`, `chapters`,
   `shell`, `a11y`) never flag a book and never move the exit code.
 - **One structural parser.** `_graph.py` (#312) is the only reader of
   container/manifest/spine/nav/NCX/XHTML-outline structure beyond the audit
   loader itself; the `inspect` verb and the chapters census (#289) consume it,
-  and every future inspection, evidence, or split-plan issue (#313, #314,
-  #290/#291) builds on it too. It reports evidence only -- unresolved,
-  unparseable, and truncated states are named with truthful counts, never
-  guessed around -- and judgment layers live above it, never inside. This is
+  and every new inspection, evidence, or split-plan surface builds on it too.
+  `_verify.py` and `_splitengine.py` still parse some structure themselves; #385
+  tracks moving them over, so do not copy that pattern. The graph reports evidence
+  only (unresolved, unparseable, and truncated states are named with truthful
+  counts, never guessed around), and judgment layers live above it, never inside. This is
   the same discipline as the fast-sweep/observe fold: a second nav/spine
   parser is the drift that ruling exists to prevent.
 - Untrusted metadata XML goes through `_safe_xml_parse`: DOCTYPE and ENTITY
@@ -264,8 +265,9 @@ The rules that bite. Each states the rule and the one reason behind it.
 - **An optional value is tested with `is not None`, never truthiness, when an
   empty string would widen the scope.** `--id ""`, `--acknowledge-held ""`, and
   `--from-file ""` are what an unset shell variable produces. Each is refused.
-- `_require_closed_calibre` (pgrep, fail-closed, exit 1) guards `audit --tag` and
-  `library --apply --install-to-calibre`. `run phase3` reaches the second
+- `_require_closed_calibre` (pgrep, fail-closed, exit 1) guards `audit --tag`,
+  `library --apply --install-to-calibre`, `library --recover --apply`, and
+  `library --acknowledge-held TX --apply`. `run phase3` reaches the install door
   transitively.
 - The single-file verb without an output path is a probe: the gate runs and nothing
   is written. Writing needs an explicit DST, and an `equal` result writes under no
@@ -357,7 +359,7 @@ The rules that bite. Each states the rule and the one reason behind it.
 Recorded calls that constrain the work. The reasoning behind each is in the
 patchnotes entry that shipped it.
 
-- **Docs layout (2026-11-24).** The roles listed at the top of this file. One flag
+- **Docs layout (2026-11-24).** The roles listed in [AGENTS.md](../AGENTS.md). One flag
   text is canonical (the CLI table), and the page and the terminal reference are
   renderings of it.
 - **The plugin shape (2026-08-09, corrected 2026-09-05).** A `FileTypePlugin` with
@@ -389,13 +391,15 @@ patchnotes entry that shipped it.
   one-line dispatch guard. `minimum_calibre_version` is `(7, 0, 0)`.
 - **The metadata-validity carve-out (2026-09-12).** Invalid dc: metadata (OPF-085
   and the thin date/language tail) routes to cquarry and CalibreQuarry. bindery's
-  side is closed, and dc: metadata stays a non-goal. Two narrow opt-in exceptions were
-  approved on 2026-12-26: `--fix-opf-dates` (issue #287) corrects the separator
-  between a `dc:date`'s date and time without changing date, time, or offset; and
+  side is closed, and dc: metadata stays a non-goal. Three narrow opt-in exceptions are
+  approved, the first two on 2026-12-26: `--fix-opf-dates` (issue #287) corrects the separator
+  between a `dc:date`'s date and time without changing date, time, or offset;
   `--fix-opf-metadata` (issue #299) removes truly empty optional `dc:*` elements
   (preserving Unicode whitespace, required elements, and IDs/attributes), normalizes
   equivalent UTC suffixes to `Z` on EPUB 3 `dcterms:modified`, and normalizes `_` to
-  `-` in `dc:language` when the result matches strict BCP 47 syntax.
+  `-` in `dc:language` when the result matches strict BCP 47 syntax; and
+  `--normalize-epub2-nfc` (issue #307, approved 2026-12-30) rewrites human-readable
+  values to canonically equivalent Unicode NFC on EPUB 2.
 - **Privacy record.** `testing_facility/top500candidates/REPORT.md` is untracked,
   forward-only. The local book collections never enter git: `testing_facility/` is
   gitignored and `test_facility/` is untracked, because most of their contents are
@@ -418,10 +422,13 @@ patchnotes entry that shipped it.
 - **Non-goals kept with reasons.** ToC synthesis is out of the repair charter
   permanently (`tocdrift` is detector-only). Bulk RSC-005 repair is rejected;
   narrowly bounded sub-cases stay opt-in under their own flags. No spine-item
-  manifest pruning, because missing spine documents mean a corrupt archive or
-  broken fragments. No text deletion in anchor unwrapping: character conservation is
+  manifest pruning for ordinary damage, because missing spine documents mean a
+  corrupt archive or broken fragments; `--prune-dead-spine` (the shell signature)
+  and `--prune-orphaned-spine` (a row with no possible target) are the bounded
+  exceptions. No text deletion in anchor unwrapping: character conservation is
   absolute. No auto-split of monolithic documents and no auto-trim of bloated ToCs
-  (flag, and re-source). No repair of corrupt archive entries (re-source). No PDF or
+  (flag, and re-source). `bindery split` cuts only where a person approved each
+  boundary. No repair of corrupt archive entries (re-source). No PDF or
   DJVU work. `--add-img-alt` stays opt-in, because `alt=""` asserts "decorative".
   `defusedxml` stays declined: `_safe_xml_parse` delivers the entity protection,
   and the vendored-plugin cost was the objection. The plugin never gates on
@@ -431,7 +438,7 @@ patchnotes entry that shipped it.
   changes rendering in readers that honor presentational hints. The flag ships with
   that caveat stated in its reference text, by the maintainer's decision.
 
-## Catalog installs: recovery, receipts and identity (v1.39.0)
+## Catalog installs: recovery, receipts and identity
 
 - A write cquarry refuses over an unresolved recovery journal
   (`RecoveryPendingError`, a `RuntimeError`) never falls back to the
@@ -452,7 +459,7 @@ patchnotes entry that shipped it.
   exception raised inside one except handler's suite never reaches a
   sibling handler.
 
-## The capability contract module (v1.41.0)
+## The capability contract module
 
 - `_capabilities.py` is the machine surface of the restoration-workbench
   contract (#318); spec.md carries the prose. The mechanical matrix rows
@@ -461,8 +468,8 @@ patchnotes entry that shipped it.
   breaks the matrix rather than silently drifting from the registry.
   Anything that must stay hand-maintained lives in exactly two places:
   `_CODE_EDGES` (epubcheck code family -> feature edges) and
-  `_PLANNED_OPERATIONS` (the reviewed surgical rows with owning
-  issues). Never add a third hand-written copy of repair knowledge.
+  `_REVIEWED_OPERATIONS` (the reviewed surgical rows with owning
+  issues; reclassify a row in the change that ships its verb). Never add a third hand-written copy of repair knowledge.
 - `effective_classification(row, profile)` REPORTS policy, it does not
   enforce it: the repair engine's acceptance bars, structural veto, and
   protection refusals are unchanged. Holds only ever downgrade a row

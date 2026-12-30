@@ -11,10 +11,10 @@ safely do.
 Three rules hold throughout:
 
 * **Derive, never restate.** The mechanical rows are derived from the
-  repair registry (`_repair_options._REPAIRS`), the same list `--help
-  repairs` renders. A new RepairSpec appears in the matrix with no
-  edit here; hand-maintained knowledge is limited to the code-to-edge
-  map and the planned surgical rows.
+  repair registry (`_repair_options._REPAIRS`), the same list
+  `--help-repairs` renders. A new RepairSpec appears in the matrix with
+  no edit here; hand-maintained knowledge is limited to the code-to-edge
+  map and the reviewed-surgery rows.
 * **Unknown is a hold, not a clean bill.** Profile detection reports
   what the package declares and what the grammar shows; every
   contradiction or legacy shape lands in `holds`, and a held feature
@@ -23,7 +23,7 @@ Three rules hold throughout:
 * **Statuses are facts about proof instruments.** `supported-proven`
   means the acceptance bars and the verify engine prove the outcome;
   `supported-after-review` means a human consents to a documented
-  loss; `inspect-only` means Bindery reports and does not change;
+  loss or approves each edit in a plan; `inspect-only` means Bindery reports and does not change;
   `unsupported-or-unsafe` means refuse. Nothing here executes an
   operation: this module classifies, the repair engine and the review
   issues (#290/#291/#316) act.
@@ -308,18 +308,19 @@ def _mechanical_row(spec: Any) -> dict[str, Any]:
     }
 
 
-# The reviewed surgical families, declared as the contract's planned
-# rows (#318 coordinates #288-#292 and #312-#317; these rows state what
-# each family may become and what proof it must carry BEFORE it exists,
-# so a consumer never mistakes a planned row for a shipped verb).
-_PLANNED_OPERATIONS: tuple[dict[str, Any], ...] = (
+# The reviewed surgical families (#318 coordinates #288-#292 and
+# #312-#317). A shipped family is `supported-after-review`; an
+# `inspect-only` row is still planned and states what proof it must
+# carry BEFORE it exists. Reclassify the row in the change that ships
+# the verb.
+_REVIEWED_OPERATIONS: tuple[dict[str, Any], ...] = (
     {
         "operation": "chapter-split",
         "family": "reviewed-surgery",
         "issue": 291,
         "summary": "execute a reviewed, source-bound chapter split plan",
-        "classification": "inspect-only",
-        "write_set": ["staged candidate archive (planned)"],
+        "classification": "supported-after-review",
+        "write_set": ["new candidate archive"],
         "edges": ["spine", "nav-toc", "ncx", "references", "markup", "package-opf"],
         "requires": "versioned plan bound to source sha256 with per-boundary approval (#290)",
         "proof": "gate + verify verb on the staged candidate + reference remap evidence",
@@ -362,9 +363,9 @@ _PLANNED_OPERATIONS: tuple[dict[str, Any], ...] = (
 
 def operation_matrix() -> list[dict[str, Any]]:
     """The full operation x feature impact matrix: derived mechanical
-    rows first (registry order), then the planned surgical rows."""
+    rows first (registry order), then the reviewed-surgery rows."""
     rows = [_mechanical_row(spec) for spec in _REPAIRS]
-    rows.extend(dict(row) for row in _PLANNED_OPERATIONS)
+    rows.extend(dict(row) for row in _REVIEWED_OPERATIONS)
     return rows
 
 

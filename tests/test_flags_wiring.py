@@ -12,7 +12,7 @@ here."""
 import re
 import tempfile
 import unittest
-from argparse import ArgumentParser, _StoreTrueAction
+from argparse import ArgumentParser, _StoreTrueAction, _SubParsersAction
 from dataclasses import fields
 from pathlib import Path
 from unittest import mock
@@ -244,6 +244,39 @@ class DocInventoryTests(unittest.TestCase):
             self.assertEqual(
                 int(m.group(1)), len(cli._REPAIR_FLAG_TABLE[groups[0]]), prefix
             )
+
+    def test_no_worse_lists_match_the_registry(self):
+        readme = self._doc("README.md")
+        readme = readme.split("## The safety contract", 1)[1].split("\n## ", 1)[0]
+        spec = self._doc("spec.md")
+        spec = spec.split("- **`no_worse(before, after)`**", 1)[1]
+        spec = spec.split("- **the delimiter bar**", 1)[0]
+        for rows in cli._REPAIR_SPECS.values():
+            for row in rows:
+                if row.acceptance != "no_worse" or row.lossy:
+                    continue
+                flag = f"`--{row.dest.replace('_', '-')}`"
+                self.assertIn(flag, readme, "README's safety contract")
+                self.assertIn(flag, spec, "spec.md's no_worse bar")
+
+    def test_every_verb_has_a_readme_exit_row(self):
+        table = self._doc("README.md").split("## Exit codes", 1)[1]
+        table = table.split("\n\n", 2)[1]
+        sub = next(
+            action
+            for action in cli.build_parser()._actions
+            if isinstance(action, _SubParsersAction)
+        )
+        for verb in sub.choices:
+            self.assertRegex(table, rf"`{re.escape(verb)}[` ]", verb)
+
+    def test_agents_names_every_module_and_test(self):
+        root = Path(__file__).resolve().parent.parent
+        agents = self._doc("AGENTS.md")
+        for path in (root / "src/bindery").glob("*.py"):
+            self.assertIn(f"`src/bindery/{path.name}`", agents)
+        for path in (root / "tests").glob("test_*.py"):
+            self.assertIn(f"`{path.name}`", agents)
 
 
 if __name__ == "__main__":

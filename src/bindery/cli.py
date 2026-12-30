@@ -1090,7 +1090,7 @@ def run_library(args, *, phase1: bool = False, json_sink: dict | None = None) ->
     wants_backup = backup_dir is not None or args.backup_inplace
     if wants_backup and not args.apply:
         print(
-            "note: dry run -- --backup/--backup-inplace do nothing without --apply",
+            "note: dry run, so --backup/--backup-inplace do nothing without --apply",
             file=sys.stderr,
         )
     if (
@@ -1479,13 +1479,11 @@ def run_library(args, *, phase1: bool = False, json_sink: dict | None = None) ->
         print(f"  {reason}:      {reasons[reason]}")
     print(f"REJECTED:        {rejected}")
     if still_fatal:
-        print(f"\nimproved but STILL FATAL ({len(still_fatal)}) -- manual follow-up:")
+        print(f"\nimproved but STILL FATAL ({len(still_fatal)}), manual follow-up:")
         for rel, after in still_fatal:
             print(f"  {after}  {rel}")
     if not args.apply:
-        print(
-            "\n(dry run -- no files written. re-run with --apply to replace in place.)"
-        )
+        print("\n(dry run: no files written. re-run with --apply to replace in place.)")
 
     reports_written = True
     if args.manual_list:
@@ -2379,7 +2377,7 @@ def run_phase1(args) -> int:
     apply = args.apply_lossy
     if args.backup and not apply:
         print(
-            "note: dry run -- --backup does nothing without --apply-lossy",
+            "note: dry run, so --backup does nothing without --apply-lossy",
             file=sys.stderr,
         )
     root_arg = str(root)
@@ -2931,11 +2929,13 @@ def run_capabilities(args: argparse.Namespace) -> int:
         + ", ".join(f"{name}: {count}" for name, count in sorted(counts.items()))
         + ")"
     )
-    planned = [row for row in doc["operations"] if row["family"] != "mechanical-repair"]
-    if planned:
-        print("planned surgical rows:")
-        for row in planned:
-            print(f"  {row['operation']} (#{row['issue']}): {row['summary']}")
+    reviewed = [
+        row for row in doc["operations"] if row["family"] != "mechanical-repair"
+    ]
+    if reviewed:
+        print("reviewed surgery:")
+        for row in reviewed:
+            print(f"  {row['operation']} [{row['classification']}]: {row['summary']}")
     shipped = [row for row in doc["fixtures"] if row["status"] == "shipped"]
     print(
         f"fixtures: {len(doc['fixtures'])} planned "
@@ -3146,7 +3146,7 @@ def run_repair_plan(args: argparse.Namespace) -> int:
         f"plan written: {len(flags)} flag(s) bound to {source.name} "
         f"({plan['source_sha256'][:12]}...), oracle {args.oracle} "
         f"{args.oracle_version}; replay with `bindery repair --plan "
-        f"{args.json}`"
+        f"{args.json}` and the same flags"
     )
     return 0
 
@@ -3196,7 +3196,7 @@ def run_plan_draft(args: argparse.Namespace) -> int:
     count = len(plan["splits"][0]["boundaries"])
     print(
         f"draft plan written: {count} boundary candidate(s) in {args.doc}; "
-        "every one is UNAPPROVED -- edit titles, set approved/approver "
+        "every one is UNAPPROVED. Edit titles, set approved/approver "
         "per boundary, then `bindery plan check`."
     )
     if skipped := plan["nested_headings_skipped"]:
@@ -3309,7 +3309,7 @@ def run_split(args: argparse.Namespace) -> int:
     )
     print(
         "next: `bindery verify` the candidate against the source, run "
-        "the epubcheck gate, and only then talk about install -- this "
+        "the epubcheck gate, and only then talk about install. This "
         "verb stops here by design."
     )
     return 0
@@ -3936,8 +3936,8 @@ def build_parser() -> argparse.ArgumentParser:
         description="Emit the restoration-workbench capability contract as one "
         "machine document: the declared profile vocabulary, the operation x "
         "feature impact matrix (derived from the repair registry, so a new "
-        "RepairSpec needs no edit here), the planned surgical rows with their "
-        "owning issues, and the conformance fixture plan. With a book path, "
+        "RepairSpec needs no edit here), the reviewed-surgery rows with their "
+        "classification and owning issues, and the conformance fixture plan. With a book path, "
         "the declared profile classification and the per-operation effective "
         "classifications (profile holds downgrade affected operations) ride "
         "along. Pure evidence: nothing here writes or executes an operation. "
@@ -3965,7 +3965,7 @@ def build_parser() -> argparse.ArgumentParser:
         "block-level text aligned in spine order (split/merge aware, "
         "pre-formatted blocks byte-exact), every image entry hashed "
         "(cover-marked entries reported, not gated), package metadata "
-        "compared, and -- since slice 2 -- markup semantics on aligned "
+        "compared, markup semantics compared on aligned "
         "pairs (emphasis, inline code, verse, heading levels, alt text: "
         "full losses gate, re-wrapping is reported), internal link "
         "target equivalence and the reading TOC (nav or ncx) mapped "
@@ -3982,8 +3982,9 @@ def build_parser() -> argparse.ArgumentParser:
     verify.add_argument(
         "--strict",
         action="store_true",
-        help="exit 1 when the candidate loses text or a noncover image, "
-        "unless --approve-candidate names this exact file",
+        help="exit 1 when the candidate loses text, markup meaning (emphasis, "
+        "code, verse, heading level, alt text), a link target, a table of "
+        "contents entry, or a noncover image, unless --approve-candidate names this exact file",
     )
     verify.add_argument(
         "--approve-candidate",
@@ -4012,9 +4013,9 @@ def build_parser() -> argparse.ArgumentParser:
         "search",
         help="read-only bounded passage search with reproducible evidence locators (#313)",
         description="Search one EPUB's rendered spine text for a passage "
-        "and report bounded hit rows -- member, spine index, codepoint "
+        "and report bounded hit rows (member, spine index, codepoint "
         "offsets into the document's visible text, a bounded context "
-        "window, and an advisory heading -- plus a coverage block that "
+        "window, and an advisory heading) plus a coverage block that "
         "separates no-match from did-not-look (undecodable documents are "
         "named; a hit cap stops the scan mid-book and says so). Literal "
         "substring by default (case-insensitive unless --case-sensitive); "
@@ -4135,10 +4136,11 @@ def build_parser() -> argparse.ArgumentParser:
         description="Diff two validator records (epubcheck JSON or the "
         "sweep-summary shape) code by code: every code is RESOLVED, NEW, "
         "or PERSISTING, with occurrence deltas and locations; a NEW "
-        "finding whose family had a fatal before is NEW-UNMASKED -- the "
+        "finding whose family had a fatal before is NEW-UNMASKED: the "
         "fatal hid it, and its reappearance is not a new defect. Read-only "
         "over two files; never prompts. Exit codes: 0 emitted the delta, "
-        "2 usage (missing or unparseable records).",
+        "1 the --json report could not be written, 2 usage (missing or "
+        "unparseable records).",
     )
     deltas.add_argument("before", help="the validator record BEFORE the repair")
     deltas.add_argument("after", help="the validator record AFTER the repair")
@@ -4156,9 +4158,10 @@ def build_parser() -> argparse.ArgumentParser:
         description="Export a #315 repair plan: source sha256, oracle "
         "identity and version, the exact flag selection, per-flag "
         "expected codes, and per-flag NAMED human consent. `bindery "
-        "repair --plan` replays only this selection on the same input "
-        "and refuses anything stale or unconsented. Exit codes: 0 "
-        "exported, 2 usage. Never prompts.",
+        "repair --plan` with the same flags replays only this selection on "
+        "the same input and refuses anything stale or unconsented. Exit "
+        "codes: 0 exported, 1 the plan file could not be written, 2 usage. "
+        "Never prompts.",
     )
     repairplan.add_argument("path", help="the source EPUB the plan binds to")
     repairplan.add_argument(
