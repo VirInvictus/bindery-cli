@@ -21,7 +21,9 @@ runs `python -m oceanstrip` is dead.
   access and opt-in writes, `>=3.6.0`). The last two carry `; python_version >= '3.14'` markers because
   every release they publish requires 3.14. The package floor is 3.12: a 3.12/3.13
   install supports repair, directory sweeps, observe, fast-sweep, doctor,
-  config, and the `inspect` verb. Audit, phase1, phase3, Calibre ID resolution via `library --id`,
+  config, `audit quality`, and the workbench verbs (`inspect`, `capabilities`,
+  `verify`, `search`, `plan`, `split`, `deltas`, `repair-plan`). The other audit
+  modes, phase1, phase3, Calibre ID resolution via `library --id`,
   native format installation, and catalog-write recovery
   (`library --recover` / `--acknowledge-held`) use the full stack. `cli.py`
   reports missing stack modules through its dispatch guard. `html5lib`
@@ -49,7 +51,9 @@ runs `python -m oceanstrip` is dead.
   error unmasking; error-cleanup does not). The lossy strips, `--fix-cover`,
   `--encode-url-spaces`, `--fix-media-types`, and the four OPF hygiene repairs
   use `validate.no_worse` or its promotion. Their gains lie outside the fatal
-  and error counts. `--encode-ref-delims` rides its own keyed bar. Changing any bar, or
+  and error counts. So do nine later repairs; `RepairSpec.acceptance` is the full
+  list, and `tests/test_flags_wiring.py` pins the README and spec.md to it.
+  `--encode-ref-delims` rides its own keyed bar. Changing any bar, or
   the veto, means re-running the library dry run.
 - **Library writes are sacred.** Replacement stays atomic (a temp file in the same
   directory, then `os.replace`), touches only the `.epub`, preserves mode, and is
@@ -79,7 +83,7 @@ house convention for live-library-free testing across the Calibre CLI repos
 | `test_transforms.py` | Every text transform, the shared duplicate-id rename, the playOrder contract |
 | `test_matcher_hardening.py` | The possessive and disjoint catch-all rules, with alarm-guarded spin shapes |
 | `test_epub.py` | End-to-end repairs per flag, the prune cascades, the encodes, the declarer, `RepairFlags` caller immutability |
-| `test_flags_wiring.py` | The flag inventory reflected against argparse dests and `_flags_from_args` |
+| `test_flags_wiring.py` | The flag inventory reflected against argparse dests and `_flags_from_args`; README, spec.md, and this file against the live flags, verbs, and modules |
 | `test_flags_real_core.py` | Every flag driven from argv through the unmocked core (`--no-validate`) |
 | `test_spine_guard.py` | The spine-resolution veto's arms and the keyed promotions |
 | `test_validate.py` | `gate`, `no_worse`, the oracle budget, retry then `OracleTimeout` |
@@ -88,6 +92,7 @@ house convention for live-library-free testing across the Calibre CLI repos
 | `test_library.py` | Atomic replace, backups, `CalibreIdResolver`, the recovery refusal and receipt emission |
 | `test_cli.py` | The parser surface, the two help levels, the JSON records, exit codes |
 | `test_help.py` | The closed-Calibre doors and `--help-json` |
+| `test_doctor_json.py` | `doctor --json`: the schema, tool probes, and capability readiness |
 | `test_observe.py` | The `.observe` artifact schema and trend blocks |
 | `test_opf_hygiene.py` | The OPF-hygiene transforms (issue #70 item 4): toc= wiring, the dedupe, the empty-identifier strip, the spine mimes, the Nook reorder |
 | `test_nav_uid_repairs.py` | NCX structure completion (`#297`), OPF UID recovery from NCX (`#298`), and empty optional nav/guide pruning (`#303`), including real EPUBCheck verification |
@@ -99,6 +104,12 @@ house convention for live-library-free testing across the Calibre CLI repos
 | `test_a11y.py` | The advisory a11y analyzer: the alt census, the root-language check, the metadata absence, the link-hygiene shapes |
 | `test_inspect.py` | The inspection graph and `inspect` verb: manifest/spine/nav trees, references, orphans and duplicates, the digest-bound JSON, the exit contract; runs on the 3.12/3.13 core-compat leg |
 | `test_chapters.py` | The chapters census: the grammar, the nav+NCX dedupe, multi-chapter and spanned mappings, the unlisted-heading candidates, the advisory contract and JSON `result` records |
+| `test_capabilities.py` | The workbench contract: profiles and holds, the matrix derived from the registry, which reviewed-surgery rows ship |
+| `test_verify.py` | The preservation proof: text alignment, markup, links, nav and NCX, images, split books, the strict gate |
+| `test_passages.py` | `search`: locators, bounds, and no match versus did not look |
+| `test_quality.py` | `audit quality`: profiles, fatal overrides, unknown conformance, determinism |
+| `test_splitplan.py` | `plan` and `split`: authoring, refusals, multi-document plans, reference remapping, boundary placement |
+| `test_deltas.py` | `deltas` and repair plans: classification, unmasking, consent, the `repair --plan` gate |
 | `test_upgrade.py` | The 2.0-C readiness ports: the guide-to-landmark map and the root `xml:lang` to `lang` sync |
 | `test_fastsweep.py` | The fast-sweep module: the `.caltrash` exclusion, the classpath, the summary aggregation, and the JEP 330 run (skipped without a Java toolchain) |
 | `test_audit.py`, `test_contamination.py`, `test_cover_tocdrift.py`, `test_comment_hyphens.py`, `test_space_renames.py`, `test_xml_hardening.py` | The analyzers, the comment fix, the space renames, the XML hardening |
@@ -165,7 +176,8 @@ the change. Prose on what changed and why follows, ending with
   `tests/test_repairs_doc.py`. It is the same text `--help-repairs` prints. Never
   edit it by hand. Edit the table, then re-run the script, in any change that touches
   a flag's short or long text.
-- **docs/audits.md** and **docs/plugin.md** are hand-written reference detail.
+- **docs/audits.md**, **docs/plugin.md**, and **docs/workbench.md** (the single-book
+  review verbs) are hand-written reference detail.
 - **spec.md** is the contract: present-tense behavior, never stale. A behavior change
   that ships without its spec line is an incomplete change.
 - **roadmap.md** is the plan plus the shipped ledger, collapsed every pass (the global
@@ -214,11 +226,18 @@ implement.
 | `src/bindery/library.py` | The Calibre walk, `atomic_replace`, `make_backup`, `CalibreIdResolver`, `install_format` |
 | `src/bindery/audit.py` | The read-only audit runners and the analyzer registry. Re-exports the names below that callers and tests use |
 | `src/bindery/_audit_book.py` | `Book`, `load_book`, and the bounded XML and image-header reads |
-| `src/bindery/_audit_language.py`, `_audit_prose.py`, `_audit_shape.py` | The content analyzer; page numbers and OCR; empty, monolithic, completeness, shell, and image-page checks |
-| `src/bindery/_audit_navigation.py`, `_audit_contamination.py`, `_audit_analyzers.py` | Cover and ToC drift; fan-bundle contamination; accessibility, archive, and spine checks |
+| `src/bindery/_audit_language.py`, `src/bindery/_audit_prose.py`, `src/bindery/_audit_shape.py` | The content analyzer; page numbers and OCR; empty, monolithic, completeness, shell, and image-page checks |
+| `src/bindery/_audit_navigation.py`, `src/bindery/_audit_contamination.py`, `src/bindery/_audit_analyzers.py` | Cover and ToC drift; fan-bundle contamination; accessibility, archive, and spine checks |
 | `src/bindery/_graph.py` | The authoritative inspection graph (#312): manifest, spine, nav/NCX trees, outlines, references, orphans, duplicates; pure evidence over one loaded `Book`, stack-free |
 | `src/bindery/_audit_chapters.py` | The chapter-structure census (#289) built on the graph: the deduped nav/NCX anchor census, the document mappings, and the unlisted chapter-grammar boundary candidates; advisory |
-| `src/bindery/_audit_report.py`, `_audit_sections.py` | Verdict lines and the JSON report; the library console sections and the `_LazyUI` proxy |
+| `src/bindery/_capabilities.py` | The workbench contract (#318): profile detection, the operation matrix derived from the repair registry, the reviewed-surgery rows, the fixture plan |
+| `src/bindery/_verify.py` | `verify` (#314): the source and candidate preservation proof |
+| `src/bindery/_passages.py` | `search` (#313): bounded passage search and its coverage |
+| `src/bindery/_quality.py` | `audit quality` (#288): the versioned rubric, profiles, and grade |
+| `src/bindery/_splitplan.py` | `plan` (#290): drafting and validating a split plan |
+| `src/bindery/_splitengine.py` | `split` (#291): executing a valid plan into a new candidate |
+| `src/bindery/_deltas.py` | `deltas`, `repair-plan`, and the `repair --plan` gate (#315) |
+| `src/bindery/_audit_report.py`, `src/bindery/_audit_sections.py` | Verdict lines and the JSON report; the library console sections and the `_LazyUI` proxy |
 | `src/bindery/observe.py` | The whole-library census harness and the `.observe` artifact |
 | `src/bindery/cli.py` | The parser, exit contracts, `process_book`, and the run verbs |
 | `src/bindery/_repair_options.py`, `src/bindery/_phase_reports.py` | Flag registration, help, keyed acceptance metadata, and acquisition summaries |

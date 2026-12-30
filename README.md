@@ -27,6 +27,7 @@ need?](https://virinvictus.github.io/calibre-tools/) compares them.
 - [Repairing a book](#repairing-a-book)
 - [Sweeping a library](#sweeping-a-library)
 - [Auditing](#auditing)
+- [Reviewing and restructuring one book](#reviewing-and-restructuring-one-book)
 - [Observing a library](#observing-a-library)
 - [Run slices](#run-slices)
 - [The Calibre plugin](#the-calibre-plugin-bindery-repair)
@@ -46,8 +47,8 @@ uv tool install --python 3.14 bindery-cli   # full library stack; epubcheck must
 bindery doctor                              # checks the installation; always exits 0
 bindery repair broken.epub                  # probe: report what a repair would change
 bindery repair broken.epub fixed.epub       # write the repaired file
-bindery inspect broken.epub                 # read-only structure report: spine, nav, references
-bindery verify original.epub fixed.epub --strict             # read-only preservation proof: text, markup, links/nav, assets
+bindery inspect broken.epub                 # read-only structure report
+bindery verify broken.epub fixed.epub --strict               # read-only proof that no content was lost
 bindery library ~/MyLibrary --only fatals --sweep             # dry run over a Calibre library
 bindery library ~/MyLibrary --only fatals --sweep --apply --backup ~/bindery-backups
 ```
@@ -100,7 +101,8 @@ bindery library ./synthetic-epubs --sweep --limit 5 --json library-preview.json
 - Obtain explicit user consent before enabling `--all` (it includes lossy
   strips), applying a repair to a library with `--apply`, or bypassing
   validation with `--no-validate`. A preview is not permission to modify a
-  book. Keep validation enabled, use backups on any authorized library apply,
+  book. `repair-plan` records which repairs a person approved, and
+  `repair --plan` [refuses anything else](#reviewing-and-restructuring-one-book). Keep validation enabled, use backups on any authorized library apply,
   and respect the closed-Calibre requirement for database writes.
 
 ## What it fixes
@@ -209,10 +211,16 @@ findings. [epubcheck](https://github.com/w3c/epubcheck) is the default.
 
 Introducing a new fatal is always rejected. The lossy strips cannot show a gain to
 epubcheck (a baked-in page number is valid markup), so they are accepted when the
-result is **no worse** instead: no new fatals, no new errors. The same bar applies to `--fix-cover`,
-`--encode-url-spaces`, `--fix-media-types`, `--fix-ncx-ref`, `--dedupe-opf-entries`,
-`--strip-empty-identifiers`, and `--fix-spine-mimes`. Their gains fall outside
-the fatal and error counts.
+result is **no worse** instead: no new fatals, no new errors. The same bar applies to
+these flags, whose gains fall outside the fatal and error counts:
+
+- Package: `--fix-cover`, `--fix-media-types`, `--normalize-media-types`,
+  `--fix-ncx-ref`, `--dedupe-opf-entries`, `--strip-empty-identifiers`,
+  `--fix-spine-mimes`, `--fix-ocf-hygiene`.
+- References and encoding: `--encode-url-spaces`, `--fix-uri-refs`,
+  `--fix-charset-encoding`, `--normalize-epub2-nfc`.
+- Markup and styles: `--fix-legacy-css`, `--fix-svg-casing`, `--fix-lang-dir`,
+  `--fix-legacy-attrs`.
 
 One structural check rides above the counts. The repairer compares how much of the
 book's spine resolves before and after (reading-order entry, to manifest item, to
@@ -231,7 +239,7 @@ after the gate accepts the result.
 
 Use Python 3.14 or later for every command. Python 3.12–3.13 support repair and filesystem-only sweeps. Install epubcheck on `PATH` for the default gate. Dependencies: `tqdm` for progress
 output, plus the VirInvictus libraries `vir-tui` (TUI rendering) and `cquarry`
-(Calibre database access: read-only, except for the two opt-in writes named under
+(Calibre database access: read-only, except for the opt-in writes named under
 [Exit codes](#exit-codes)), which install on Python 3.14+ only. `html5lib` is
 an optional extra, needed only for `--reserialize`.
 
@@ -277,9 +285,12 @@ is checked even without the launcher. The command always exits 0. Add
 `--json` to receive the same discovery as structured diagnostics on stdout.
 
 On Python 3.12–3.13 you can use `repair`, `observe`, `fast-sweep`, `doctor`,
-`config`, and `library` scans of a directory, including `library DIR --sweep`.
-`audit`, `run phase1`, `run phase3`, and the `library` options `--id` and
-`--apply --install-to-calibre` require the full stack.
+`config`, `library` scans of a directory (including `library DIR --sweep`),
+`audit quality`, and every command under
+[Reviewing and restructuring one book](#reviewing-and-restructuring-one-book).
+Every other `audit` mode, `run phase1`, `run phase3`, and the `library` options
+`--id`, `--apply --install-to-calibre`, `--recover`, and `--acknowledge-held`
+require the full stack.
 
 For the audit console, put `--theme PRESET` before the subcommand
 (for example, `bindery --theme hacker audit all ~/MyLibrary`). Set
@@ -478,6 +489,9 @@ bindery audit chapters ~/MyLibrary
 
 # Run every audit and report to the console
 bindery audit all ~/MyLibrary
+
+# Grade one book, or every book in a folder, from A to F
+bindery audit quality book.epub
 ```
 
 A directory of loose `.epub` files works too (`bindery audit pagenumbers
@@ -491,8 +505,41 @@ close Calibre and re-run. Tagging is catalog-backed: it scopes through the whole
 or `--id` modes, and a directory of loose files combined with `--tag` is refused
 (directory mode never tags).
 
+`audit quality` is separate from `audit all`. It combines the other checks into one
+grade, never flags a book, and cannot be used with `--tag`.
+
 The analyzer detail (thresholds, the `--json` shape, spine and archive integrity
-verdicts, the tagging contract) is in [docs/audits.md](https://github.com/VirInvictus/bindery-cli/blob/main/docs/audits.md).
+verdicts, the tagging contract, the grading rules) is in [docs/audits.md](https://github.com/VirInvictus/bindery-cli/blob/main/docs/audits.md).
+
+## Reviewing and restructuring one book
+
+These commands look closely at a single EPUB. None of them changes the source file
+or your library.
+
+```sh
+bindery inspect book.epub                             # structure, contents, references
+bindery search "the hay cart" book.epub               # find a passage and where it is
+bindery verify original.epub edited.epub --strict     # exit 1 if the edit lost content
+bindery deltas before.json after.json                 # compare two epubcheck reports
+bindery capabilities book.epub                        # what is safe to do to this book
+```
+
+A book with many chapters in one file can be split. You draft a plan, approve each
+cut by hand, and Bindery writes a new EPUB with its links and contents updated:
+
+```sh
+bindery plan draft book.epub --doc OPS/a.xhtml --json plan.json
+# edit plan.json: approve each boundary and name yourself as approver
+bindery plan check plan.json book.epub
+bindery split book.epub --plan plan.json --output split.epub
+bindery verify book.epub split.epub --strict
+```
+
+`bindery repair-plan` records which repairs a person approved for one exact file, and
+`bindery repair --plan` refuses to run anything else.
+
+What each command reports, and when it refuses, is in
+[docs/workbench.md](https://github.com/VirInvictus/bindery-cli/blob/main/docs/workbench.md).
 
 ## Observing a library
 
@@ -648,7 +695,16 @@ refusals are in [docs/repairs.md](https://github.com/VirInvictus/bindery-cli/blo
 |---|---|---|---|---|
 | `repair` | clean, probed, or written (a partial repair writes its output too) | trouble: gate-rejected, validator failure, unreadable input, or a usage problem | never | |
 | `library` | clean | usage problem | any book rejected, errored, unreadable, or partial; a no-change or equal book whose sweep measurement found errors or fatals (a flagged finding with no applied or measurably improving repair is reported, not passed as clean) | |
+| `library --recover`, `--acknowledge-held` | no interrupted write remains | no `metadata.db`, or Calibre is running | interrupted writes remain, or the record was refused | |
 | `audit` | clean | findings | usage or environment error | findings, and the `--json` or `--tag` write failed |
+| `audit quality` | graded, whatever the grade | a book could not be opened, or the report could not be written | usage error | |
+| `inspect` | reported, damaged books included | the file could not be opened | usage error | |
+| `search` | searched, with or without a match | the file could not be opened, or the report could not be written | usage error | |
+| `verify` | compared | content lost under `--strict`, or a file could not be compared | usage error | |
+| `plan` | drafted, or the plan is valid | the plan is not valid, or could not be written | usage error | |
+| `split` | new EPUB written | refused | usage error | |
+| `deltas`, `repair-plan` | written | the report could not be written | usage error | |
+| `capabilities` | reported | the book could not be opened | usage error | |
 | `observe` | artifact written | usage problem | the census failed mid-run | |
 | `run phase1` | clean | usage problem | any book flagged, rejected, partial, errored, or unreadable, an accepted repair with remaining errors, or a no-change or equal book with measured errors or fatals | |
 | `run phase3` | clean | usage problem | as `library`, or the sweep was unscoped | |
@@ -656,9 +712,10 @@ refusals are in [docs/repairs.md](https://github.com/VirInvictus/bindery-cli/blo
 | `doctor` | always | | | |
 | `config` | setting shown or saved | config file error | | |
 
-Misused command-line syntax exits 2 everywhere, before anything is validated. Two
-doors write through Calibre's database and are refused with exit 1 while Calibre is
-running: `audit --tag`, and `library --apply --install-to-calibre`. A book that is
+Misused command-line syntax exits 2 everywhere, before anything is validated. These
+commands write to Calibre's database and are refused with exit 1 while Calibre is
+running: `audit --tag`, `library --apply --install-to-calibre` (and `run phase3`, which
+uses it), `library --recover --apply`, and `library --acknowledge-held TX --apply`. A book that is
 still broken after its best repair (a **partial** result) counts as trouble in every
 library and run verb: a book that still needs a human is reported, not passed.
 `bindery --help-json` carries this table machine-readably.
@@ -673,8 +730,9 @@ the gate for a single-file repair; the result is then unverified.
 set `EPUBVERI_BIN` to its executable, or run with `--oracle epubcheck`.
 `bindery doctor` reports the configured validator and installed binaries.
 
-**Exit 1 with a message that Calibre is running.** `audit --tag` and
-`--install-to-calibre` write through `metadata.db`. Close Calibre and re-run.
+**Exit 1 with a message that Calibre is running.** `audit --tag`,
+`--install-to-calibre`, and `--recover --apply` write through `metadata.db`. Close
+Calibre and re-run.
 
 **A book comes back `partial`.** The repair improved it, but the validator still reports a
 fatal, so nothing was applied to your library. The book is on the `--manual-list`; it
@@ -700,7 +758,7 @@ Bindery on Python 3.14 or later for that command. The installation section
 lists the commands available on Python 3.12–3.13.
 
 **`--reserialize` reports html5lib missing.** Install the extra:
-`uv tool install "bindery-cli[reserialize]"`.
+`uv tool install --python 3.14 "bindery-cli[reserialize]"`.
 
 ## Fast sweeps
 
@@ -744,12 +802,14 @@ Both output flags refuse destinations that point to the scanned library's
 ```
 
 The suite builds its own synthetic EPUBs and needs no Calibre library. The contract is
-[spec.md](https://github.com/VirInvictus/bindery-cli/blob/main/spec.md); programmer-facing rules, decisions, and the module map are in
-[AGENTS.md](https://github.com/VirInvictus/bindery-cli/blob/main/AGENTS.md); [roadmap.md](https://github.com/VirInvictus/bindery-cli/blob/main/roadmap.md) holds the plan. Setup and the
+[spec.md](https://github.com/VirInvictus/bindery-cli/blob/main/spec.md); programmer-facing rules and the module map are in
+[AGENTS.md](https://github.com/VirInvictus/bindery-cli/blob/main/AGENTS.md), and recorded decisions in
+[docs/programmer-contracts.md](https://github.com/VirInvictus/bindery-cli/blob/main/docs/programmer-contracts.md); [roadmap.md](https://github.com/VirInvictus/bindery-cli/blob/main/roadmap.md) holds the plan. Setup and the
 ground rules for changes are in [CONTRIBUTING.md](https://github.com/VirInvictus/bindery-cli/blob/main/CONTRIBUTING.md).
 
 Reference pages: [docs/repairs.md](https://github.com/VirInvictus/bindery-cli/blob/main/docs/repairs.md) for every opt-in flag,
-[docs/audits.md](https://github.com/VirInvictus/bindery-cli/blob/main/docs/audits.md) for the audit analyzers, and
+[docs/audits.md](https://github.com/VirInvictus/bindery-cli/blob/main/docs/audits.md) for the audit analyzers,
+[docs/workbench.md](https://github.com/VirInvictus/bindery-cli/blob/main/docs/workbench.md) for reviewing and splitting one book, and
 [docs/plugin.md](https://github.com/VirInvictus/bindery-cli/blob/main/docs/plugin.md) for the Calibre plugin.
 
 ## Related projects

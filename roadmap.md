@@ -45,44 +45,29 @@ epubcheck latency ruling defines; the shipped default is ungated).
 | The 2026-12-20 issue sweep | v1.23.0-v1.24.1 | eleven audit-wave issues in five releases: the report-collision refusals across every report-writing verb and the staged forced repair copy (#193, #200), the csv-quoted fast-sweep rows and the clean unreadable-census error (#194, #195), the shared measured-residual predicate and the equal-residual help/spec text (#201, #196), doctor's batch-JAR split and the ZIP-setup route (#197, #198), and the reproducible plugin zip (#199); plus the JVM-gated integration CI job (#202) and the plugin.md accuracy pass (#203) without releases |
 | The 2026-12-20 evening sweep | v1.24.2-v1.25.0 | fifteen audit-wave issues in five releases: the cquarry floor bump (#210), the report-destination guards against the library catalogue and the report-vs-report collision (#213, #215) with the census-row and observe-baseline input validation (#214, #219), the repair-core correctness batch (#221 internal-subset guards behind the quote-aware scanner, #222 the decoded, encode-once NCX UID sync, #220 the mimetype layout recording), the guard and fast-sweep corrections with the in-memory phase-report capture (#217, #218 Option A, #225, #216, #227) and the contributor-docs sync (#223, #224), and the bounded reject evidence field (#226); #211 parked with a corrected record |
 | The 2026-12-26 issue sweep | v1.26.1-v1.32.2 | twenty-seven issues in twelve releases: installs pinned to the reviewed bytes (#319, #324) and the signed and encrypted refusals (#320); safer reports and error output (#286, #250, #251); manual and contract corrections (#252, #253, #276); the unclosed-inline, body-level, legacy-attribute, landmark, and guide repairs (#267, #270, #273, #274, #271, #280, #285, #287, #269, #281, #282) with #283 recorded as a validator finding; EPUBCheck codes per repair, epubveri evidence, and accessibility metadata states (#254, #255, #256); `--iterative` (#275); the audit module split (#257); and cover declarations that stay on the image (#331) |
+| The repair expansion | v1.32.3-v1.37.0 | cover declarations moved from the page to its image; NCX, package identifier, and empty navigation repairs (#297, #298, #303); OCF, OPF metadata, media type, and version grammar repairs (#299, #309, #310, #311); CSS syntax, legacy EPUB 2 CSS, and missing CSS image repairs (#293, #294, #295); SVG casing, language and direction, nested list, and legacy markup repairs (#296, #300, #301, #302); encoding, entity, NFC, URI, and missing-script repairs (#304-#308) |
+| The restoration workbench | v1.38.0-v1.47.0 | the shared inspection graph and chapter census (#312, #289); cquarry write recovery, receipts, and OPF identity (#211, #348, #350, #351, #352); `verify` (#314), `capabilities` (#318), `search` (#313), `audit quality` (#288), `plan` and `split` (#290, #291) including several documents in one plan (#292, #316), `deltas` and repair plans (#315) |
+| The 2026-12-29 workbench fixes | v1.47.1-v1.47.7 | the release action pin; inspection anchors and chapter spans; report overwrites and empty recovery selectors refused; repaired markup kept well-formed; repair-plan consent enforced; NCX navigation and split books verified; links and markup kept intact in reviewed splits |
 
 ## Open work
 
-- **The restoration-workbench program** (planned 2026-12-27, from the
-  2026-12-25/26 issue wave). The foundation shipped first: the shared inspection
-  graph (#312) and the chapter-structure census (#289) are v1.38.0, and the
-  cquarry write-recovery, preservation-receipt and OPF-identity adoption
-  (#348/#350/#351/#352/#211) landed as v1.39.0. Re-sequenced 2026-12-28
-  (Brandon's Spine A decision, the unlock-plan design session): **v1.40.0 =
-  #314 slice 1 (the preservation proof, `bindery verify`)**, because #318's
-  ordering line puts proof and safe install before expanded surgery and the
-  modify_epub bridge (cquarry-plugins #130) consumes this verb; then
-  **#313 (bounded passage search) + #288 (the profile-aware quality grade)**
-  as the next read-only consumers of the graph; **then #290 (the reviewed
-  split-plan schema) + #315 (per-rule validator deltas over the
-  #254/#255/#275 seams)**; #323's typed mode descriptors ride any release
-  from there, completing as the family's output contracts stabilize; #322
-  (code-listing inventory) joins the first inspection release after #313's
-  locators exist. #314's markup/link/nav slices SHIPPED in v1.47.0
-  (2026-12-28); the remainders are (structural deltas, reviewed
-  quality-threshold). Earlier text said: markup semantics, nav/reference
-  mapping, structural deltas, the quality-threshold lane) stay open on the
-  issue. One parser rule (programmer contracts): everything above builds
-  on `_graph.py`, never a second spine/nav parser.
-- **#318 shipped as the capability contract (v1.41.0, 2026-12-28):**
-  `bindery capabilities` emits the declared profile vocabulary (with
-  contradiction/advisory holds), the operation x feature impact matrix
-  derived from the repair registry, the planned surgical rows for
-  #290/#291/#292/#316/#321, and the fixture plan; the prose contract
-  lives in spec.md. The formerly parked rows (#291, #292, #316, #317,
-  #321) now build against the shipped contract; #318's remaining
-  deliverable, the conformance fixture corpus itself, grows lane by
-  lane (the plan names each fixture's owner). #314 (the preservation
-  proof) landed first per the ordering line; #313 + #288 stay next.
+- **The restoration workbench, what remains.** The shipped half is in the ledger;
+  #318 orders the rest, with proof and safe install before wider surgery.
+  - #292 and #316: rebuild a reviewed chapter hierarchy, and repair nav, NCX,
+    guide, and page-list mappings. Split plans over several documents are the part
+    that shipped.
+  - #318: the conformance fixture corpus. `bindery capabilities` names each planned
+    fixture and its owner.
+  - #321 (differential rendering), #322 (code-listing inventory), #323 (typed output
+    contracts), and #317 (the review console) have not started.
+  - #385: `_verify.py` and `_splitengine.py` still parse some structure themselves.
+    Move them onto `_graph.py` before anything else builds on them.
+- **Workbench defects**: #373, #374, #376, #377, #380. Coverage and machine help:
+  #378, #379. These come before new surgery.
+- **Proposals and upkeep**: #364, #383, #384, #386, #387.
 - **#278 (plugin discovery index)** stays the external adoption lane: the
   in-repo artifacts are ready (docs/plugin.md), and the MobileRead listing
   (below) is the maintainer's manual step after a real-Calibre GUI smoke test.
-
 - **The 2.0 program: the library updater** (planned 2026-11-20; the plan is the next
   section). Status: 2.0-A is partly done. epubcheck 5.4.0 is the default oracle and
   its baseline re-run is complete. Remaining in 2.0-A: the version census as a
@@ -133,7 +118,8 @@ epubcheck latency ruling defines; the shipped default is ungated).
   enter the space-driven rename map. Next slice: generalize the rename-map derivation
   from spaces to the illegal-character classes, reusing the bracket encode rule and
   the ambiguity refusals, with the decode-before-lookup rule verified per character
-  class (commas first).
+  class (commas first). `--fix-uri-refs` has since taken some malformed references,
+  so re-measure before starting.
 - **MobileRead listing for the Bindery Repair plugin** (the maintainer's manual
   step): the listing with name and identity, the release-attached zip, minimum
   Calibre 7.0, and the Linux platform note. Posting is outward-facing under his
@@ -154,9 +140,6 @@ changes the mix:
   1 book and 0 backslash hrefs.
 - **Duplicate zip-entry dedupe on rewrite.** Parked at 0 books with duplicate
   entries.
-- **CSS `url()` pruning** as a `--prune-missing-resources` extension. Closed until a
-  named epubcheck finding demands it: the prevalence read found selector damage, not
-  `url()` candidates.
 
 ## The 2.0 program: the library updater (planned 2026-11-20)
 

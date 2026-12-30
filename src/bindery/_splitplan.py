@@ -360,7 +360,7 @@ def _validate_split(split: dict[str, Any], book: Book, *, where: str) -> None:
         if boundary.get("approved") is not True:
             raise PlanError(
                 f"{where_b}: boundary is not approved. A split runs only "
-                "on explicit per-boundary human approval -- there is no "
+                "on explicit per-boundary human approval; there is no "
                 "approve-all."
             )
         approver = boundary.get("approver")

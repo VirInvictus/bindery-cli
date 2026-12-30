@@ -1,0 +1,193 @@
+# Reviewing and restructuring one book
+
+These commands work on a single EPUB. They answer questions about its
+structure, prove what an edit did to it, and carry out edits that a person has
+approved. None of them changes the source file, and none installs anything into
+a Calibre library. All of them run on Python 3.12 and later without the Calibre
+stack.
+
+| Command | What it does |
+|---|---|
+| [`inspect`](#inspect-a-book) | Shows the package structure, contents, and references |
+| [`search`](#search-the-text) | Finds a passage and says where it is |
+| [`verify`](#prove-an-edit-kept-the-content) | Compares an original with an edited copy |
+| [`plan`, `split`](#split-a-long-document) | Cuts one long document into chapters at approved headings |
+| [`repair-plan`, `repair --plan`](#repair-under-a-reviewed-plan) | Records which repairs a person approved, then holds the repair to that list |
+| [`deltas`](#compare-two-validator-reports) | Shows which validator codes went away, stayed, or appeared |
+| [`capabilities`](#ask-what-bindery-can-safely-do) | Lists what Bindery can do, and what a given book makes risky |
+
+`bindery audit quality` grades a book. It is described in the
+[auditing reference](audits.md#quality-grade-quality).
+
+## Inspect a book
+
+```sh
+bindery inspect book.epub                           # summary
+bindery inspect book.epub --doc OPS/chapter1.xhtml  # one document's headings and links
+bindery inspect book.epub --json > structure.json   # everything
+```
+
+The report covers the package files, the manifest, the reading order, both
+kinds of table of contents, the headings in each document, and every reference
+with whether it resolves. It also lists orphaned documents, undeclared files,
+and duplicate ids. A damaged book is reported, not refused: exit 1 means the
+file could not be opened at all.
+
+`--json` prints to standard output. Long lists are capped, and each one says
+whether it was cut and how many records there really are.
+
+## Search the text
+
+```sh
+bindery search "the hay cart" book.epub
+bindery search 'chapter \d+' book.epub --regex --json hits.json
+```
+
+Each hit names the document, its position in the reading order, the character
+offset, the nearest heading, and some surrounding text. Upper and lower case
+match unless you pass `--case-sensitive`. `--max-hits` accepts 1 to 500
+(default 100), and `--context` accepts 1 to 400 characters (default 120).
+
+The search reads the visible text of documents in the reading order. No match
+still exits 0, so read the coverage lines: they name documents that could not
+be read and count those skipped because the hit limit was reached.
+
+## Prove an edit kept the content
+
+```sh
+bindery verify original.epub edited.epub                       # report the differences
+bindery verify original.epub edited.epub --strict              # exit 1 if content was lost
+bindery verify original.epub edited.epub --strict --json proof.json
+```
+
+A validator says whether a book is well formed. It cannot say whether a
+paragraph disappeared. `verify` compares the two books and gives one verdict:
+
+- `identical`: no difference was found.
+- `changed`: something differs, but nothing counted as a loss. Text that moved
+  between files or was split into more paragraphs lands here, as do metadata
+  and cover changes.
+- `loss`: the edited copy is missing text, an image other than the cover, a
+  link target, a table of contents entry, or markup that carries meaning
+  (emphasis, code, verse, heading level, alternative text).
+
+`--strict` turns `loss` into exit 1. When you have reviewed a loss and want it,
+as after removing watermarks, pass the edited file's digest with
+`--approve-candidate SHA256`. Any other file still fails.
+
+`verify` does not compare how the pages look, link fragments, or stylesheets.
+
+## Split a long document
+
+Bindery cuts a document only where a person approved the cut. There is no
+approve-all option.
+
+1. **Draft a plan.** `--doc` takes the document's path inside the EPUB, as
+   `inspect` shows it. Headings from `h1` to `h3` are offered unless `--levels`
+   says otherwise.
+
+   ```sh
+   bindery plan draft book.epub --doc OPS/a.xhtml --reviewer "Sam" --json plan.json
+   ```
+
+2. **Edit the plan.** Delete the boundaries you do not want. For each one you
+   keep, check the `title`, set `approved` to `true`, and put your name in
+   `approver`. To split several documents at once, add more rows to `splits`,
+   in reading order.
+
+3. **Check it, split, and verify the result.**
+
+   ```sh
+   bindery plan check plan.json book.epub
+   bindery split book.epub --plan plan.json --output split.epub --json receipt.json
+   bindery verify book.epub split.epub --strict
+   epubcheck split.epub
+   ```
+
+`split` writes a new EPUB and stops. Links, both tables of contents, and the
+guide follow the content to its new file, and everything else is copied
+unchanged. `verify` checks that no content was lost, and `epubcheck` checks that the
+new file is valid.
+
+The plan is tied to the exact source file, so any change to the book means
+drafting again. A split is refused when:
+
+- a boundary has no approval, or no approver;
+- the heading sits inside another element, such as a `div` or `section`,
+  because the cut would break the markup. `plan draft` leaves these out and
+  says how many it skipped;
+- the cut would leave an empty first chapter, or the document is the book's own
+  navigation page;
+- the book is signed or encrypted (obfuscated fonts are fine);
+- the output file already exists.
+
+Bindery does not reorder or merge documents, and it does not write new table of
+contents entries.
+
+## Repair under a reviewed plan
+
+A repair plan records which repairs a person approved for one exact file, and
+under which validator. It suits scripts and agents that must not widen a
+repair by themselves.
+
+```sh
+bindery repair-plan book.epub --flags fix_ids,add_img_alt \
+  --consent "fix_ids=Sam,add_img_alt=Sam" \
+  --expected fix_ids=RSC-005 \
+  --oracle epubcheck --oracle-version 5.4.0 --json repair-plan.json
+bindery repair book.epub fixed.epub --plan repair-plan.json --fix-ids --add-img-alt
+```
+
+Flags in the plan are written with underscores and without the leading dashes.
+Every flag needs a named person in `--consent`.
+
+`repair --plan` needs the same flags on its own command line. It refuses to
+start when the file has changed, the validator or its version differs, or the
+flags are not exactly the ones in the plan. `--all` counts as every flag. The
+usual validator gate still decides whether the result is kept: a plan only
+narrows what may run.
+
+## Compare two validator reports
+
+```sh
+epubcheck book.epub --json before.json
+epubcheck fixed.epub --json after.json
+bindery deltas before.json after.json
+```
+
+Each code is marked `RESOLVED`, `PERSISTING`, or `NEW`. A code marked
+`NEW-UNMASKED` was probably there all along: a fatal error in the same family
+hid it, and that fatal is now gone.
+
+The comparison reads the `messages` list in EPUBCheck's JSON. A file that holds
+only totals has no codes to compare, so it reports 0 codes.
+
+## Ask what Bindery can safely do
+
+```sh
+bindery capabilities                 # every operation and how far it is trusted
+bindery capabilities book.epub       # the same, adjusted for this book
+bindery capabilities --json          # the full document, for programs
+```
+
+Each operation is rated:
+
+- `supported-proven`: the validator gate checks the outcome.
+- `supported-after-review`: it removes content or restructures the book, so a
+  person should approve it.
+- `inspect-only`: Bindery reports on it but does not do it yet.
+- `unsupported-or-unsafe`: Bindery refuses it.
+
+With a book, scripts, media overlays, entries that cannot be read because they are
+encrypted, or more than one package file lower the ratings they affect. Signatures
+are not considered here, although `repair` and `split` refuse a signed book. The
+ratings are advice and do not change what `repair` accepts.
+
+## Reports
+
+`inspect --json` and `capabilities --json` print to standard output. The other
+commands take `--json FILE`, and refuse a path that would overwrite a book, a
+plan, a validator report, or Calibre's `metadata.db`.
+
+Exit codes are in the [README](../README.md#exit-codes). The full contract for
+each command is in [spec.md](../spec.md).

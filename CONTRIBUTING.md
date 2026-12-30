@@ -23,9 +23,11 @@ is exercised in CI even without a local install.
 
 - **[spec.md](spec.md) is the contract.** Read it before changing what the
   tool does, and change it in the same commit as the behavior.
-- **[AGENTS.md](AGENTS.md) holds the working rules**, the module map, and the
-  recorded decisions. It is written for people and for coding agents.
-- **Every repair is opt-in and validator-gated.** The default pass is exactly
+- **[AGENTS.md](AGENTS.md) holds the working rules** and the module map. The
+  detailed rules and recorded decisions are in
+  [docs/programmer-contracts.md](docs/programmer-contracts.md). Both are written
+  for people and for coding agents.
+- **Every repair is validator-gated, and new ones are opt-in.** The default pass is exactly
   the five well-formedness fixes, the NCX pipeline, and the mimetype fix. A
   new fix gets its own flag and never joins that set. If a repair cannot be
   made deterministic and safe, report it instead of repairing it.
@@ -39,8 +41,8 @@ is exercised in CI even without a local install.
 ## Adding a flag
 
 The "Adding a flag" section of AGENTS.md has the four-step checklist. In short:
-add the transform and its `RepairFlags` field, add the row to
-`_REPAIR_FLAG_TABLE`, run `scripts/render_repairs_doc.py` to regenerate
+add the transform and its `RepairFlags` field, add the `RepairSpec` row in
+`src/bindery/_repair_options.py`, run `scripts/render_repairs_doc.py` to regenerate
 `docs/repairs.md` (a test fails when the page and the table disagree), and add
 the spec entry and tests.
 

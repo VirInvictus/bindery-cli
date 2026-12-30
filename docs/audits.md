@@ -52,6 +52,47 @@ The analyzers above can contribute flagged books to `--tag`. So can `imagescan`
 and the archive and spine checks that run with every audit. Consult the tagging section
 for the supported audit modes.
 
+## Quality grade (`quality`)
+
+```sh
+bindery audit quality book.epub
+bindery audit quality ~/Downloads/epubs
+bindery audit quality book.epub --validator-report epubcheck.json --json grade.json
+```
+
+`quality` grades each book from A to F. It reuses the evidence from the other
+analyzers and runs no validator. `audit all` does not include it. A grade is a
+summary of technical condition, not an EPUBCheck result and not an opinion of the
+writing.
+
+| Dimension | Weight | Looks at |
+|---|---|---|
+| `archive` | 2.0 | container, reading order, unreadable entries |
+| `structure` | 2.0 | chapter shape and document sizes |
+| `content` | 2.0 | amount of text, OCR damage, contamination |
+| `navigation` | 1.0 | table of contents wiring and drift |
+| `presentation` | 1.0 | images, cover, accessibility |
+| `conformance` | 1.5 | findings from a validator report you supply |
+
+The score is out of 100: A from 90, B from 75, C from 60, D from 40, and F below
+that. Some damage forces an F whatever the score: at least 20% of the reading order
+unreadable, placeholder text in at least three documents and a quarter of the book, or corrupt entries that
+held most of the text.
+
+Without `--validator-report`, `conformance` is unknown. It is left out of the score
+and lowers `confidence`, which says how much of the grade was measured. The report
+is EPUBCheck's own JSON (`epubcheck book.epub --json epubcheck.json`). Check that it
+is that format and belongs to the book. Bindery compares neither, and another tool's
+JSON can score as clean.
+
+A profile keeps unusual but valid books from losing marks. `epub2-legacy` and
+`fixed-layout` are detected. `--profile prose-monolith` suits poetry, reference, and
+technical books with long documents by design. Compare grades only between runs with
+the same profile.
+
+A directory prints one entry per book, and `--json` takes a single EPUB. Exit 0 means
+graded, whatever the grade. `--tag` is refused.
+
 ## Chapter structure (`chapters`)
 
 The chapter census is advisory: it never flags a book. It reads the

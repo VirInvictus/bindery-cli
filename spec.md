@@ -19,7 +19,7 @@ it does not attempt to fix arbitrary schema (RSC-005) violations, which are usua
 harmless to readers and not safely mechanizable.
 
 The deliberate exceptions to "semantics-preserving" come in opt-in groups. The
-sixty-five **structural repairs** (`--fix-opf-scheme`, `--fix-empty-body`, `--fix-missing-title`,
+eighty-four **structural repairs** (`--fix-opf-scheme`, `--fix-empty-body`, `--fix-missing-title`,
 `--fix-id-colons`, `--fix-page-map`, `--strip-epub3-attrs`, `--downgrade-epub3-tags`, `--wrap-blockquote-inline`,
 `--relocate-table-filepos`,
 `--unwrap-block-in-inline`, `--strip-invalid-value`, `--unwrap-illegal-tags`,
@@ -45,8 +45,8 @@ minimal content; the four **lossy modes** (`--strip-pagination`,
 `--strip-broken-tags`, `--strip-watermarks`, `--strip-stub-docs`) remove content a
 converter injected rather than content the author wrote. A third group, the **safe
 opt-ins** (`--fix-ids`, `--add-img-alt`, `--strip-bad-attrs`,
-`--escape-unknown-entities`, `--fix-double-colon-tags`), repairs without altering
-visible markup, and `--reserialize` re-parses still-malformed documents whole. The
+`--escape-unknown-entities`, `--fix-double-colon-tags`, `--reserialize`), repairs
+without altering visible content; the last re-parses still-malformed documents whole. The
 default pass runs ONLY the five well-formedness transforms below, the NCX pipeline, and
 the mimetype fix: nothing else. The `--all` flag enables every opt-in transform (safe,
 structural, and lossy) for a comprehensive repair pass. Internally the selection
@@ -129,18 +129,25 @@ default pass leaves it untouched. These flags can write the package document
 when their repair conditions are met:
 
 - Package and metadata wiring: `--fix-package-version`, `--fix-unbound-prefix`,
-  `--fix-unique-identifier`, `--fix-opf-scheme`, `--strip-empty-identifiers`,
-  `--fix-cover`, and `--fix-comment-double-hyphen`.
+  `--fix-unique-identifier`, `--rewire-package-uid`, `--recover-uid-from-ncx`,
+  `--fix-opf-scheme`, `--fix-opf-dates`, `--fix-opf-metadata`,
+  `--normalize-epub2-nfc`, `--strip-empty-identifiers`, `--fix-version-grammar`,
+  `--transcode-xml-utf8`, `--fix-cover`, and `--fix-comment-double-hyphen`.
 - Manifest and spine: `--fix-ids`, `--fix-page-map`, `--fix-ncx-ref`,
-  `--dedupe-opf-entries`, `--fix-spine-mimes`, `--fix-media-types`,
-  `--fix-item-properties`, `--declare-missing-items`,
+  `--fix-ncx-structure`, `--dedupe-opf-entries`, `--fix-spine-mimes`,
+  `--fix-media-types`, `--normalize-media-types`, `--fix-item-properties`,
+  `--prune-stale-scripted`, `--fix-missing-scripts`, `--declare-missing-items`,
+  `--recover-auxiliary-spine`, `--prune-orphaned-spine`,
+  `--prune-package-self-refs`, `--fix-ocf-hygiene`, `--rename-case-collisions`,
   `--prune-missing-resources`, `--prune-dead-spine`, and `--strip-stub-docs`.
 - Package attributes and cross-references: `--strip-epub3-attrs`,
-  `--prune-invalid-guide-refs`, `--strip-broken-anchors`, `--encode-url-spaces`,
-  `--encode-ref-brackets`, and `--encode-ref-delims`.
+  `--prune-invalid-guide-refs`, `--prune-empty-nav`, `--dedupe-guides`,
+  `--strip-broken-anchors`, `--encode-url-spaces`, `--encode-ref-brackets`,
+  `--encode-ref-delims`, and `--fix-uri-refs`.
 
-These repairs preserve the human-readable Dublin Core values, `--fix-opf-dates`'s
-separator aside.
+These repairs preserve the human-readable Dublin Core values, apart from the three
+approved exceptions: `--fix-opf-dates`, `--fix-opf-metadata`, and
+`--normalize-epub2-nfc`.
 
 ### Opt-in: escape unknown entities (`--escape-unknown-entities`)
 
@@ -398,8 +405,8 @@ default values do not count.
   comments), normalizes equivalent UTC suffixes (`+00:00`, `-00:00`, `+0000`, `-0000`,
   `z`) to `Z` on EPUB 3 `dcterms:modified` without altering non-zero offsets, and
   normalizes `_` to `-` in `dc:language` when the result matches strict BCP 47 syntax.
-  Together with `--fix-opf-dates`, these are the approved narrow exceptions to the rule
-  that bindery does not edit Dublin Core metadata.
+  Together with `--fix-opf-dates` and `--normalize-epub2-nfc`, these are the approved
+  narrow exceptions to the rule that bindery does not edit Dublin Core metadata.
 
 The attribute scrub and tag downgrade are gated on the package version carried in the OPF: they
 fire on EPUB 2 packages (major version 2 or 1) and are inert on EPUB 3 packages and
@@ -434,7 +441,7 @@ EPUB 2 declaration).
   rewrite and reads pre-rename hrefs, so it checks against the pre-rename archive
   (a raw-space href judged against renamed spellings would prune live spine
   documents). The spine protection is derived from the very text the prune reads,
-  never snapshotted earlier: `--fix-manifest-ids` may have renamed item ids and spine
+  never snapshotted earlier: `--fix-ids` may have renamed item ids and spine
   idrefs ahead of it in the OPF pipeline, and a guard describing the old spelling
   protects nothing. The prune also drops OPF guide `<reference>` elements naming the
   files it confirmed absent (`prune_guide_refs_to`), the same href-edge sweep the stub
@@ -875,6 +882,8 @@ EPUB 2 declaration).
   Core metadata (`dc:title`, `dc:creator`, `dc:subject`, `dc:description`,
   `dc:publisher`, `dc:contributor`), preserving identifiers, hrefs, code/pre,
   scripts, styles, comments, CDATA, entity syntax, and leading combining marks.
+  The rewritten metadata is canonically equivalent to the original, which is why it
+  is an approved exception to the Dublin Core rule.
 - **`--fix-uri-refs`** (`no_worse` bar) percent-encodes disallowed literal RFC
   3986 path characters (`{`, `}`, `|`, `^`, `` ` ``, `\`, `<`, `>`, `"`) in
   local OPF, NCX, XHTML, SVG, and CSS references when the archive member
@@ -1203,7 +1212,11 @@ down whenever `encryption.xml` is present: the package identifier is the font ke
   the OPF-hygiene four (`--fix-ncx-ref`, `--dedupe-opf-entries`,
   `--strip-empty-identifiers`, `--fix-spine-mimes`: none is a schema finding),
   `--encode-url-spaces` (the rename half's PKG-010 gain sits on the warning axis),
-  and `--fix-media-types` (the font half's CSS-007 gain sits on the INFO axis). It
+  `--fix-media-types` (the font half's CSS-007 gain sits on the INFO axis), and
+  `--normalize-media-types`, `--fix-ocf-hygiene`, `--fix-legacy-css`,
+  `--fix-svg-casing`, `--fix-lang-dir`, `--fix-legacy-attrs`,
+  `--normalize-epub2-nfc`, `--fix-uri-refs`, and `--fix-charset-encoding`, whose
+  gains can also fall outside the two counts. It
   accepts when the result is no worse: no net-new fatals, and no new errors unless
   fatals were already masking them. A net-new fatal or error is a `reject`.
 - **the delimiter bar**, for `--encode-ref-delims` only, keyed on its fix having
@@ -1598,7 +1611,7 @@ without updating its format row.
 
 ### The metadata.db doors
 
-Two doors write through `metadata.db` and are lock-class: REFUSED with exit 1 while Calibre is running (a fail-closed pgrep guard; close Calibre and re-run):
+These doors write through `metadata.db` and are lock-class: REFUSED with exit 1 while Calibre is running (a fail-closed pgrep guard; close Calibre and re-run):
 
 - `audit --tag`
 - `library --apply --install-to-calibre` (`run phase3` reaches it transitively)
@@ -1631,137 +1644,11 @@ carries cquarry's diagnosis and names this surface instead of a traceback.
 by a non-empty `NO_COLOR` or a non-terminal standard output. Python 3.12–3.13
 accept the `default` preset.
 
-## Multi-document split plans (#292/#316 slice, v1.46.0)
-
-A plan may now name SEVERAL spine documents -- the #292 monolith
-restructuring and #316 spine-restoration slices execute in ONE reviewed
-run instead of one plan per document. The contract additions: every
-planned document validates exactly as before (sha256 binding, context
-fingerprints, per-boundary approval, named approvers -- unchanged);
-plans execute strictly in SPINE ORDER, and a plan naming documents out
-of spine order or the same document twice refuses with the reason
-(never a reorder of the reading sequence); outputs tie explicitly to
-their planned document (no stem-prefix guessing), fragment references
-remap across ALL outputs, and the manifest/spine fan-out applies per
-document at each original position. Reordering, merging, and
-inventing content stay out of scope: the engine moves verbatim slices
-and rewrites only references.
-## Workbench report destinations
-
-`audit quality`, `search`, `deltas`, `repair-plan`, `plan draft`, `split`, and
-`verify` check `--json FILE` before any work runs. A directory, an unwritable
-path, any file the verb reads (EPUBs, plans, validator records), the `split`
-candidate, or an existing `metadata.db` is refused with exit 2 and one stderr
-line, whether it is named directly or through a symlink. `repair --json` refuses
-the `--plan` file with exit 1. Reports are written atomically, so a failed write
-keeps the previous file and exits 1. Every one of these verbs except `verify`
-creates a missing report directory. `split --output` refuses an existing name,
-including a dangling symlink, and a missing parent directory. `audit quality
---json` reports one EPUB; a directory is refused with exit 2.
-
-## Finding deltas and repair plans (#315, v1.45.0)
-
-`bindery deltas BEFORE AFTER [--json FILE]` diffs two validator records
-(epubcheck JSON or the sweep-summary shape) code by code: each code is
-RESOLVED, NEW, or PERSISTING, with occurrence deltas and locations; a
-NEW finding whose family (the code's prefix, such as `RSC` or `NCX`)
-carried a FATAL before and carries none after is NEW-UNMASKED -- the
-fatal hid it, and its reappearance is not a new defect. While a fatal of
-the family persists the finding stays NEW. Every message in both records
-is counted. Rows are bounded with truthful truncation.
-
-`bindery repair-plan PATH --flags F1,F2 --consent F1=NAME --expected
-F1=CODE --oracle O --oracle-version V --json FILE` exports a reviewed
-repair plan: source sha256, oracle identity and version, the exact
-flag selection, per-flag expected codes, and per-flag NAMED consent
-(the module never consents on anyone's behalf). `bindery repair --plan
-PLAN [--oracle-version V]` gates the repair on that plan before any
-transform: stale bytes, a changed oracle or version, unplanned flags,
-or a missing or blank consent refuse the repair with the reason. The
-selection checked is the one that would run, so `--all` counts as every
-flag. Plan flags set to false are not part of the selection. A validating
-run is held to the installed validator's own version, compared by release
-number, and an `--oracle-version` that disagrees with it is refused. With
-`--no-validate` nothing is probed and `--oracle-version` must match the
-plan. A missing, unreadable, or malformed plan file is one stderr line and
-exit 1. The plan gate
-changes no default gates -- the same epubcheck bars, the structural
-veto, and the verify verb all apply exactly as before; the plan only
-narrows what is allowed to run.
-## The reviewed split (plan + engine, #290/#291, v1.44.0)
-
-`bindery plan draft PATH --doc DOC [--levels 1,2,3] [--reviewer NAME]
---json FILE` drafts a split plan from the document's h1-h3 anchors
-(every boundary UNAPPROVED; the document's first heading is its start,
-never a boundary); a human edits titles and sets `approved`/`approver`
-per boundary -- there is no approve-all anywhere. `bindery plan check
-PLAN PATH` validates the plan against the exact bytes: the whole plan
-is bound to the source sha256, every offset carries a context
-fingerprint re-verified against the decoded text, every boundary must
-point at a heading start tag and name its approver; stale or
-hand-edited plans refuse with the reason. A boundary must sit inside the
-body, after some content, at a heading that is a direct child of
-`<body>`: a heading inside a wrapper such as a `<div>` or `<section>` is
-refused, because the cut would leave the wrapper unclosed. `plan draft`
-leaves those headings out, records how many as `nested_headings_skipped`,
-and prints the count. Tag case does not matter. The EPUB 3 navigation
-document cannot be planned. `bindery split --plan PLAN
-PATH --output CANDIDATE [--json FILE]` executes a VALIDATED plan into
-a NEW candidate EPUB: whole-element cuts at heading boundaries sharing
-the original head, the manifest item
-and spine itemref fanned out at the original position with the rest of the
-package's bytes kept, every entry with
-nothing to rewrite byte-identical (mimetype stays stored first). Every
-reference to a planned document, in other documents, the nav, the NCX,
-the guide, and the outputs themselves, moves to the output that now holds
-its target, spelled relative to the file that holds the reference. Ids are
-tracked per document, so two planned documents may share one. A reference
-with no fragment, or with one no element carries, goes to the first
-output; a bare `#fragment` that was already dangling is left alone.
-`references_rewritten` counts them. A signed or encrypted book is refused
-before any file is created (obfuscated fonts are not a refusal), and the
-candidate is written to a temporary file beside `--output` that takes its
-name only when complete. The engine
-stops at the candidate: no install, no tagging, no sweeps -- install
-remains the separate gated conversation (spec's library replacement).
-Reordering and merges are refused with stated messages; nav hierarchy rebuilds are #316's reviewed surface.
-## The quality mode (read-only, #288, v1.43.0)
-
-`bindery audit quality PATH [--profile NAME] [--validator-report FILE]
-[--min-chars N] [--thin-chars N] [--max-doc-chars N] [--json FILE]`
-grades one EPUB (or every EPUB under a directory) by a versioned rubric
-(RUBRIC_VERSION 1) over the audit battery's own single-pass evidence --
-no second decompression, no validator run. Six weighted dimensions:
-archive (2.0), structure (2.0), content (2.0), navigation (1.0),
-presentation (1.0), conformance (1.5, optional). Each dimension reports
-score/known/evidence/reasons; correlated evidence fires once per key.
-
-The honesty rules: a missing `--validator-report` leaves the
-conformance dimension UNKNOWN -- excluded from the weighted score and
-reflected in `confidence` (the weighted share of dimensions that
-answered) -- never a clean finding; a fatal (unreadable spine beyond
-20%, placeholder/DRM stub flood beyond a quarter of the spine with at
-least three stubs, corrupt entries owning the text volume) forces
-grade F regardless of the average; profiles exist so valid nonstandard
-books are not penalized -- `reflowable` (default), `epub2-legacy`
-(auto: NCX is canonical, no nav-doc penalty), `fixed-layout`
-(auto from the imagescan signals: text-volume penalties suppressed),
-and `prose-monolith` (poetry/reference/technical: the monolith signal
-is advisory). `--profile` overrides transparently and the envelope
-records `profile_source`. Recommendations name repair / manual review /
-re-source; the envelope carries rubric version, profile, per-dimension
-evidence, score, grade, confidence, coverage, and the standing notes
-(a grade is not EPUBCheck certification and not a literary judgment).
-Same-book before/after comparisons are reproducible because grading is
-deterministic; comparing across validator versions or profiles is the
-caller's declared act. Sweep mode prints one summary line per book;
-`--json` (single file) carries the digest-bound envelope. Grading is
-read-only: `--tag` is refused here.
-
 ## Audit subcommand (read-only)
 
 `bindery audit {content,pagenumbers,emptytext,ocr,monolithic,completeness,cover,tocdrift,contamination,chapters,shell,imagescan,a11y,all} [PATH] [--min-chars N] [--thin-chars N] [--max-doc-chars N] [--tag TAG] [--id IDs] [--json FILE]` (`audit.py`) inspects
-EPUB body text for flaws epubcheck cannot see: non-English script blocks, baked-in page-number
+EPUB body text for flaws epubcheck cannot see (`quality`, a separate mode, is
+[below](#the-quality-mode-read-only-288)): non-English script blocks, baked-in page-number
 layers (sliding-window density heuristics), empty or thin books, systemic OCR damage, and
 single oversized content documents (one spine doc at or above 300k characters: readers refuse
 to render them even though the book totals normally), page-scan and fixed-layout books (the `imagescan` analyzer: the fraction of spine documents that are full-page image carriers, declared fixed-layout packaging (`rendition:layout` pre-paginated, or pixel-dimensioned viewport metas on a majority of the carriers when the carriers dominate the spine; a responsive `width=device-width` meta declares no layout, and one pixel-viewport plate in a reflowable book is neither fixed layout nor page scan), and the median page-image width parsed from image headers, where JPEG markers may carry any number of legal 0xFF fill bytes before them (ITU-T T.81 B.1.1.2) and a truncated PNG header answers unknown; a spine that is at least 60% image carriers over at least 8 documents is flagged IMAGE-PAGE BOOK, a declared fixed layout stays advisory with the width as the quality line, and a width under 800px flags), damaged archives (every archive entry
@@ -1938,6 +1825,39 @@ coexist with a failed write. Argparse-level misuse exits 2 before validation.
 Usage errors are reported before the closed-Calibre check, repeated `--id` values are
 audited once, and every `ERROR:` line goes to stderr.
 
+### The quality mode (read-only, #288)
+
+`bindery audit quality PATH [--profile NAME] [--validator-report FILE]
+[--min-chars N] [--thin-chars N] [--max-doc-chars N] [--json FILE]`
+grades one EPUB (or every EPUB under a directory) by a versioned rubric
+(RUBRIC_VERSION 1) over the audit battery's own single-pass evidence, with
+no second decompression, no validator run. Six weighted dimensions:
+archive (2.0), structure (2.0), content (2.0), navigation (1.0),
+presentation (1.0), conformance (1.5, optional). Each dimension reports
+score/known/evidence/reasons; correlated evidence fires once per key.
+
+The honesty rules: a missing `--validator-report` leaves the
+conformance dimension UNKNOWN, excluded from the weighted score and
+reflected in `confidence` (the weighted share of dimensions that
+answered), never a clean finding; a fatal (unreadable spine beyond
+20%, placeholder/DRM stub flood beyond a quarter of the spine with at
+least three stubs, corrupt entries owning the text volume) forces
+grade F regardless of the average; profiles exist so valid nonstandard
+books are not penalized: `reflowable` (default), `epub2-legacy`
+(auto: NCX is canonical, no nav-doc penalty), `fixed-layout`
+(auto from the imagescan signals: text-volume penalties suppressed),
+and `prose-monolith` (poetry/reference/technical: the monolith signal
+is advisory). `--profile` overrides transparently and the envelope
+records `profile_source`. Recommendations name repair / manual review /
+re-source; the envelope carries rubric version, profile, per-dimension
+evidence, score, grade, confidence, coverage, and the standing notes
+(a grade is not EPUBCheck certification and not a literary judgment).
+Same-book before/after comparisons are reproducible because grading is
+deterministic; comparing across validator versions or profiles is the
+caller's declared act. Sweep mode prints one summary line per book;
+`--json` (single file) carries the digest-bound envelope. Grading is
+read-only: `--tag` is refused here.
+
 ## Inspect subcommand (read-only)
 
 `bindery inspect PATH [--json] [--doc ARCHIVE_PATH]` (`_graph.py` over the audit loader)
@@ -1984,17 +1904,16 @@ identifier, the OPF does not parse, or the cquarry stack is absent (the
 3.12/3.13 core-compat leg), and nothing infers identity beyond what the book
 itself declares. The verb never writes, never
 prompts, and never infers content: judgment layers (chapter candidates, split plans,
-passage search) build on the graph in later releases; this module is the one parser
-they share.
+passage search) build on the graph; this module is the one parser they share.
 
 ## Verify subcommand (read-only)
 
 `bindery verify SOURCE CANDIDATE [--strict] [--approve-candidate SHA256] [--json FILE] [--max-rows N]`
 (`_verify.py` over the audit loader) is the source/candidate preservation
-proof (issue #314, slice 1: the batch shape): what a derived copy did to
+proof (issue #314): what a derived copy did to
 the reading content, because validator counts and resolved-spine counts
-never proved anything. Three surfaces, compared independently and
-reported with their own coverage. **Ordered text alignment**: every spine
+never proved anything. Each surface below is compared independently and
+reported with its own coverage. **Ordered text alignment**: every spine
 document's block-level text (paragraphs, headings, list items, table
 cells, captions; text never crosses a block boundary and inline markup is
 transparent) becomes a comparison unit in spine order, and a block that
@@ -2014,31 +1933,31 @@ hashed; missing, added, and changed entries are named, and entries the
 package marks as the cover (the EPUB 2 `meta[name=cover]` pointer and
 EPUB 3 `cover-image` properties, resolved to archive members) are
 reported separately because cover resize/replacement is a normal
-reviewed change -- strict gates only on noncover missing images.
+reviewed change: strict gates only on noncover missing images.
 **Package metadata**: title, creator, language, identifier, and EPUB
 version compared as strings and reported, never gated. **Markup
-semantics** (slice 2, #314): every pair the text aligner trusts --
-1:1 matches and split/merge runs whose collapsed joins agree -- compares
+semantics**: every pair the text aligner trusts
+(1:1 matches and split/merge runs whose collapsed joins agree) compares
 its formatting fingerprint (block tag, formatted runs, code/verse
-flags); a FULL semantic loss gates (emphasis stripped -- em/i and
-strong/b are one emphasis class, retagging between them is a stress
-change -- inline code flattened, a pre turned prose, a verse type gone,
+flags); a FULL semantic loss gates (emphasis stripped, where em/i and
+strong/b are one emphasis class and retagging between them is a stress
+change; inline code flattened, a pre turned prose, a verse type gone,
 a heading demoted or level-shifted, alt text deleted), with every tag of
 a nested run counted, while
 re-wrapping is a reported change, never a veto; heading order is
 evidence (lost/added/reordered), reported, never gated. **Linked
-target equivalence** (slice 2): internal links compare as resolved
+target equivalence**: internal links compare as resolved
 target documents, normalized through the movement map the text
 alignment builds. The map covers every candidate document a source
 document became, so links into and out of each piece of a split count,
 and a page with no text to align maps to the source page of the same
 name, or to the page its neighbors were cut from when that page is gone. A link whose target document the candidate lost, or
 that no longer reaches the mapped target, gates; fragments are
-re-anchoring work, not compared. **Nav mapping** (slice 2): the reading
+re-anchoring work, not compared. **Nav mapping**: the reading
 TOC (EPUB 3 nav toc, falling back to the toc.ncx navMap) compares as (label,
 mapped target) multisets; a lost entry gates, added entries are
 reported, fragment-only differences are not compared. **Image
-multiplicity** (slice 2): manifest reference counts per distinct image
+multiplicity**: manifest reference counts per distinct image
 digest, read from the package the container declares, reported, never
 gated. An image that is corrupt, encrypted, or over the 32 MiB entry limit
 refuses the compare in one line. `--strict` turns a loss verdict (dropped
@@ -2063,7 +1982,7 @@ quality-threshold lane (issue #314's remainders); modify_epub
 (cquarry-plugins #130) consumes the verb's JSON through a CLI bridge
 with degrade-to-holds (decided 2026-12-28).
 
-## Search subcommand (read-only, #313, v1.42.0)
+## Search subcommand (read-only, #313)
 
 `bindery search QUERY PATH [--regex] [--case-sensitive] [--max-hits N]
 [--context N] [--json FILE]` queries one book's rendered spine text and
@@ -2072,7 +1991,7 @@ is the loader's visible text (the same surface the verify engine
 compares): each hit names the archive member, the spine index, codepoint
 offsets into that document's visible text, a bounded context window with
 its own starting offset, and an ADVISORY heading (the nearest preceding
-outline heading, located by a monotone text scan -- when the heading text
+outline heading, located by a monotone text scan; when the heading text
 cannot be found on the visible surface the heading is None and the
 offsets stay the primary locator). Every locator is only as valid as the
 searched file's sha256, which the envelope carries.
@@ -2092,7 +2011,98 @@ uncertainty classes are later slices on the same engine; nothing here
 writes, and a no-match search exits 0 because coverage, not exit codes,
 carries the answer.
 
-## The restoration workbench contract (#318, v1.41.0)
+## Plan and split subcommands (#290, #291)
+
+`bindery plan draft PATH --doc DOC [--levels 1,2,3] [--reviewer NAME]
+--json FILE` drafts a split plan from the document's h1-h3 anchors
+(every boundary UNAPPROVED; the document's first heading is its start,
+never a boundary); a human edits titles and sets `approved`/`approver`
+per boundary, and there is no approve-all anywhere. `bindery plan check
+PLAN PATH` validates the plan against the exact bytes: the whole plan
+is bound to the source sha256, every offset carries a context
+fingerprint re-verified against the decoded text, every boundary must
+point at a heading start tag and name its approver; stale or
+hand-edited plans refuse with the reason. A boundary must sit inside the
+body, after some content, at a heading that is a direct child of
+`<body>`: a heading inside a wrapper such as a `<div>` or `<section>` is
+refused, because the cut would leave the wrapper unclosed. `plan draft`
+leaves those headings out, records how many as `nested_headings_skipped`,
+and prints the count. Tag case does not matter. The EPUB 3 navigation
+document cannot be planned. `bindery split --plan PLAN
+PATH --output CANDIDATE [--json FILE]` executes a VALIDATED plan into
+a NEW candidate EPUB: whole-element cuts at heading boundaries sharing
+the original head, the manifest item
+and spine itemref fanned out at the original position with the rest of the
+package's bytes kept, every entry with
+nothing to rewrite byte-identical (mimetype stays stored first). Every
+reference to a planned document, in other documents, the nav, the NCX,
+the guide, and the outputs themselves, moves to the output that now holds
+its target, spelled relative to the file that holds the reference. Ids are
+tracked per document, so two planned documents may share one. A reference
+with no fragment, or with one no element carries, goes to the first
+output; a bare `#fragment` that was already dangling is left alone.
+`references_rewritten` counts them. A signed or encrypted book is refused
+before any file is created (obfuscated fonts are not a refusal), and the
+candidate is written to a temporary file beside `--output` that takes its
+name only when complete. The engine
+stops at the candidate: no install, no tagging, no sweeps. Install
+remains the separate gated conversation (spec's library replacement).
+Reordering and merges are refused with stated messages; nav hierarchy rebuilds are #316's reviewed surface.
+
+A plan may name several spine documents. Every planned document validates on
+its own (the sha256 binding, context fingerprints, per-boundary approval, and
+named approvers above). The plan must list documents in spine order, and naming
+them out of order or twice is refused, because the reading sequence is never
+reordered. Each output is tied to its planned document rather than matched by
+name, references remap across all outputs, and the manifest and spine fan out
+per document at each original position.
+
+## Finding deltas and repair plans (#315)
+
+`bindery deltas BEFORE AFTER [--json FILE]` diffs two validator records
+(epubcheck JSON; a record that holds only severity totals carries no codes and
+yields no rows) code by code: each code is
+RESOLVED, NEW, or PERSISTING, with occurrence deltas and locations; a
+NEW finding whose family (the code's prefix, such as `RSC` or `NCX`)
+carried a FATAL before and carries none after is NEW-UNMASKED: the
+fatal hid it, and its reappearance is not a new defect. While a fatal of
+the family persists the finding stays NEW. Every message in both records
+is counted. Rows are bounded with truthful truncation.
+
+`bindery repair-plan PATH --flags F1,F2 --consent F1=NAME --expected
+F1=CODE --oracle O --oracle-version V --json FILE` exports a reviewed
+repair plan: source sha256, oracle identity and version, the exact
+flag selection, per-flag expected codes, and per-flag NAMED consent
+(the module never consents on anyone's behalf). `bindery repair --plan
+PLAN [--oracle-version V]` gates the repair on that plan before any
+transform: stale bytes, a changed oracle or version, a flag
+selection that differs from the plan in either direction, or a missing or blank
+consent refuse the repair with the reason. The
+selection checked is the one that would run, so `--all` counts as every
+flag. Plan flags set to false are not part of the selection. A validating
+run is held to the installed validator's own version, compared by release
+number, and an `--oracle-version` that disagrees with it is refused. With
+`--no-validate` nothing is probed and `--oracle-version` must match the
+plan. A missing, unreadable, or malformed plan file is one stderr line and
+exit 1. The plan gate
+changes no default gates: the same epubcheck bars, the structural
+veto, and the verify verb all apply exactly as before; the plan only
+narrows what is allowed to run.
+
+## Workbench report destinations
+
+`audit quality`, `search`, `deltas`, `repair-plan`, `plan draft`, `split`, and
+`verify` check `--json FILE` before any work runs. A directory, an unwritable
+path, any file the verb reads (EPUBs, plans, validator records), the `split`
+candidate, or an existing `metadata.db` is refused with exit 2 and one stderr
+line, whether it is named directly or through a symlink. `repair --json` refuses
+the `--plan` file with exit 1. Reports are written atomically, so a failed write
+keeps the previous file and exits 1. Every one of these verbs except `verify`
+creates a missing report directory. `split --output` refuses an existing name,
+including a dangling symlink, and a missing parent directory. `audit quality
+--json` reports one EPUB; a directory is refused with exit 2.
+
+## The restoration workbench contract (#318)
 
 The preservation-architecture issue's first deliverable, in repo and on the
 CLI: `bindery capabilities [PATH] [--json]` emits one machine document with
@@ -2115,10 +2125,10 @@ uncertain or legacy shape lands in `holds`; unknown is a hold, never a
 clean bill.
 
 **The matrix.** One row per operation. Mechanical repairs are DERIVED from
-the repair registry (the same `_REPAIRS` list `--help repairs` renders), so
+the repair registry (the same `_REPAIRS` list `--help-repairs` renders), so
 a new RepairSpec appears in the matrix with no edit to the contract module;
 hand-maintained knowledge is limited to the code-family-to-edge map and the
-planned surgical rows. Each row names: its flag, summary, classification
+reviewed-surgery rows. Each row names: its flag, summary, classification
 (`supported-proven`, `supported-after-review`, `inspect-only`,
 `unsupported-or-unsafe`), acceptance bar, feature edges (a controlled
 vocabulary: markup, stylesheet, package-opf, container, nav-toc, ncx,
@@ -2127,11 +2137,12 @@ scripting, overlays, encryption, zip-structure), write set, evidence
 required, and the proof instrument (the three acceptance bars, the
 structural veto, the verify verb, the recorded lossy consent). Codes a row
 cannot map stay in `edges_unknown` rather than guessed into an edge. The
-reviewed surgical families (#290/#291 split plans and execution, #292
-monolith restructuring, #316 spine surgery, #321 differential rendering)
-are declared as `inspect-only` planned rows with their owning issues, their
-required plan contracts, and the proof each must carry BEFORE it exists, so
-no consumer mistakes a planned row for a shipped verb.
+reviewed surgical families name their owning issues, their required plan
+contracts, and the proof each must carry. `chapter-split` (#290/#291) ships as
+`bindery plan` and `bindery split` and is `supported-after-review`. The others
+(#292 monolith restructuring, #316 spine surgery, #321 differential rendering)
+stay `inspect-only` until they exist, so no consumer mistakes a planned row for
+a shipped verb.
 
 **Holds freeze surgery.** A profile hold freezes the feature edges it
 names: a scripted or overlay book freezes markup-level edits (the
@@ -2142,8 +2153,8 @@ the rendition ambiguity resolves. `effective_classification(row, profile)`
 downgrades affected rows per book and never upgrades anything. This
 REPORTS the contract's stance; the repair engine's own gates are
 unchanged, and no shipped behavior regresses (issue #318: "Unknown feature
-presence or unresolved dependency blocks affected surgery" -- the
-reporting is the contract; enforcement arrives with the reviewed paths
+presence or unresolved dependency blocks affected surgery": the
+reporting is the contract, and enforcement arrives with the reviewed paths
 that own each surgery).
 
 **The corpus.** The fixture plan names the minimal supported fixture set
@@ -2422,7 +2433,8 @@ replaced.
 Each release vendors the repair core into a Calibre plugin zip,
 `BinderyRepair-v<VERSION>.zip`, generated from the tagged tree by
 `scripts/build_plugin.py` and attached to the GitHub release. The zip carries
-`transforms.py`, `_epub2_markup.py`, `epub.py`, `pagination.py`, `watermark.py`,
+`transforms.py`, `_css_repairs.py`, `_epub2_markup.py`, `_markup_repairs.py`,
+`_text_uri_repairs.py`, `epub.py`, `pagination.py`, `watermark.py`,
 `reserialize.py`, `_checks.py`, `_archive.py`, and `_protection.py`, byte-identical to `src/bindery/` (the zip root is a package,
 so their relative imports resolve unchanged; a suite drift test pins the
 equality) plus the plugin entry `plugin/__init__.py` with the version tuple
@@ -2469,28 +2481,28 @@ Behavior contract:
   under the `no_worse` comparison. An unavailable measurement allows the
   default pass to proceed.
 
-
 ## Out of scope (non-goals)
 
 - Fixing RSC-005 schema/content-model violations *in bulk*: the scoped, opt-in
   RSC-005 repairs (`--strip-epub3-attrs`, `--downgrade-epub3-tags`, both gated on
   the package version) ship and stay, but an indiscriminate RSC-005 sweep remains
   out of scope.
-- The XHTML 1.1 content-model families (span directly in body, blockquote
-  lacking a block child, bare text as a body child) are MEASURED, NOT REPAIRED,
-  by explicit ruling. They are well-formed but
-  schema-invalid; every reader renders them, and the only mechanizable repair is
-  wrapping the loose content in the implied element, which changes layout (an
-  inline run becomes a margined paragraph). A repair that cannot be made
-  deterministically rendering-preserving does not belong in the inventory; the
-  observatory tracks the family (RSC-005 families "element not allowed here" /
-  "element incomplete" / "text not allowed here"), and `--reserialize` is
-  deliberately inert here (its html5lib path triggers only on an XML parse
-  error, and these documents parse).
+- Bulk or default repair of the XHTML 1.1 content-model families (span directly
+  in body, blockquote lacking a block child, bare text as a body child). They are
+  well-formed but schema-invalid, and every reader renders them. Wrapping the
+  loose content in a paragraph would add margins the author never had. Only
+  `--wrap-body-inline` and `--wrap-blockquote-inline` repair these shapes: each
+  is opt-in, runs on EPUB 2 packages alone, and uses a plain `div`.
+  `--wrap-body-inline` also refuses where a stylesheet could show the change.
+  Everything else in the family is measured by the observatory, and
+  `--reserialize` is deliberately inert here (its html5lib path triggers only on
+  an XML parse error, and these documents parse).
 - Wholesale structural rewrites without a root to anchor on stay out of
   scope, and anything the opt-ins cannot make deterministically safe is detected
   as `partial`/`nochange` and reported.
-- Editing human-facing dc: metadata (the approved `--fix-opf-dates` and `--fix-opf-metadata` narrow lexeme/empty-optional exceptions aside) or creating content.
+- Editing human-facing dc: metadata or creating content. The approved exceptions are
+  `--fix-opf-dates` and `--fix-opf-metadata` (narrow lexemes and empty optional
+  elements) and `--normalize-epub2-nfc` (canonically equivalent Unicode).
 - Conversion between formats (the Calibre conversion engine and ebook-polish's
   content-improving actions are other tools' territory). The planned EPUB 2 to
   EPUB 3 upgrade lane (roadmap.md, the 2.0 program) is a charter amendment that
