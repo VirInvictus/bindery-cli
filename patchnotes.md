@@ -1,5 +1,36 @@
 # bindery-cli Patch Notes
 
+## v1.47.8 (2026-12-30): Bring the documentation up to date
+
+The manual had fallen behind the program. The commands for working on a single
+book were barely mentioned, and several lists were incomplete (#381, #382).
+
+- **A guide to the single-book commands.** `docs/workbench.md` covers `inspect`,
+  `search`, `verify`, `plan`, `split`, `deltas`, `repair-plan`, and
+  `capabilities`, with a worked example of splitting a long document. The README
+  has a short section that links to it.
+- **`audit quality` is documented** in the README and `docs/audits.md`: what each
+  part of the grade measures, the letter cutoffs, and what a missing validator
+  report means.
+- **Complete reference lists.** The README now has the exit codes for every
+  command, everything that works on Python 3.12 and 3.13, and every repair that
+  is accepted when the result is no worse.
+- **`bindery capabilities` reports splitting correctly.** `chapter-split` was
+  still listed as planned. It is now `supported-after-review`, in the JSON too.
+- **Clearer help and messages.** `verify --strict` help lists every kind of loss
+  it catches, `repair-plan` says the replay needs the same flags, and several
+  console messages are reworded. A script that matches the old "dry run --" text
+  needs updating.
+- **The spec matches the program.** It records `--normalize-epub2-nfc` as an
+  approved change to book details, because the text it writes is equivalent. It
+  also says that loose text and inline markup in an EPUB 2 body are repaired
+  only by their own opt-in flags.
+
+Tests now fail when the README exit codes, the no-worse lists, or the module
+tables in `AGENTS.md` fall behind the code. Repairs themselves are unchanged.
+
+Suite: 1903 tests.
+
 ## v1.47.7 (2026-12-29): Keep links and markup intact in reviewed splits
 
 All of these are in the reviewed split: `bindery plan` and `bindery split`
