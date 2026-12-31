@@ -1836,6 +1836,11 @@ archive (2.0), structure (2.0), content (2.0), navigation (1.0),
 presentation (1.0), conformance (1.5, optional). Each dimension reports
 score/known/evidence/reasons; correlated evidence fires once per key.
 
+Structure loses five points for `no-chapter-structure` only when the spine
+has documents and none of their inspection graph outlines contains a
+heading (h1 through h6). A heading counts whether or not the table of
+contents lists it.
+
 The honesty rules: a missing `--validator-report` leaves the
 conformance dimension UNKNOWN, excluded from the weighted score and
 reflected in `confidence` (the weighted share of dimensions that
