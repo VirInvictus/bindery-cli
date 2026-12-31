@@ -109,6 +109,58 @@ class TestProfiles(unittest.TestCase):
         self.assertIn("prose-monolith", PROFILES)
 
 
+class TestHeadingStructure(unittest.TestCase):
+    def _structure(self, *bodies: str, toc: str = "") -> dict:
+        manifest = ""
+        spine = ""
+        entries = {}
+        for i, body in enumerate(bodies):
+            manifest += f'<item id="c{i}" href="c{i}.xhtml" media-type="application/xhtml+xml"/>'
+            spine += f'<itemref idref="c{i}"/>'
+            entries[f"c{i}.xhtml"] = (
+                f"<html {XHTML_NS}><head/><body>{body}</body></html>"
+            )
+        if toc:
+            manifest += (
+                '<item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" '
+                'properties="nav"/>'
+            )
+            entries["nav.xhtml"] = (
+                f'<html {XHTML_NS} xmlns:epub="http://www.idpf.org/2007/ops"><head/>'
+                f'<body><nav epub:type="toc"><h1>Contents</h1><ol>{toc}</ol></nav></body></html>'
+            )
+        with tempfile.TemporaryDirectory() as td:
+            path = build_epub(Path(td) / "a.epub", _opf(manifest, spine), entries)
+            return grade_quality(load_book(path))["dimensions"]["structure"]
+
+    def test_completing_the_toc_preserves_the_structure_score(self):
+        body = "".join(f'<h1 id="ch{i}">Chapter {i}</h1>' for i in range(1, 4))
+        for listed in (2, 3):
+            with self.subTest(listed=listed):
+                toc = "".join(
+                    f'<li><a href="c0.xhtml#ch{i}">Chapter {i}</a></li>'
+                    for i in range(1, listed + 1)
+                )
+                structure = self._structure(body, toc=toc)
+                self.assertEqual(structure["score"], 95, structure)
+                self.assertEqual(structure["evidence"], ["multi-chapter-docs"])
+
+    def test_off_spine_nav_heading_does_not_count(self):
+        structure = self._structure(
+            "<p>Plain text.</p>", toc='<li><a href="c0.xhtml">Start</a></li>'
+        )
+        self.assertEqual(structure["score"], 95)
+        self.assertEqual(structure["evidence"], ["no-chapter-structure"])
+
+    def test_any_heading_in_a_later_spine_document_counts(self):
+        structure = self._structure("<p>Plain text.</p>", "<h6>The Garden</h6>")
+        self.assertEqual(structure["score"], 100)
+        self.assertEqual(structure["evidence"], [])
+
+    def test_empty_spine_has_no_heading_penalty(self):
+        self.assertNotIn("no-chapter-structure", self._structure()["evidence"])
+
+
 class TestFatalOverrides(unittest.TestCase):
     def test_stub_flood_is_fatal_even_with_clean_structure(self):
         with tempfile.TemporaryDirectory() as td:

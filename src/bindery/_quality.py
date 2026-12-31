@@ -60,6 +60,7 @@ from bindery._audit_shape import (
     classify,
     is_monolithic,
 )
+from bindery._graph import build_graph
 
 RUBRIC_VERSION = 1
 
@@ -291,9 +292,13 @@ def grade_quality(
 
     # -- structure (monolith + census) --------------------------------------
     monolithic = analyze_monolithic(book)
-    chapters = analyze_chapters(book)
+    graph = build_graph(book)
+    chapters = analyze_chapters(book, graph=graph)
     multi = chapters["multi_chapter_docs"]["count"]
-    if chapters["docs"] and not chapters["candidates"]["count"]:
+    # Boundary candidates omit headings already listed in the table of contents.
+    if chapters["docs"] and not any(
+        doc["outline"] for doc in graph["documents"] if doc["source"] == "spine"
+    ):
         dims["structure"].minor_hit(
             "no-chapter-structure",
             "no heading structure detected in any spine document",

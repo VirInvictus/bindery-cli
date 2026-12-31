@@ -80,11 +80,12 @@ def _section(rows: list, cap: int) -> dict:
     }
 
 
-def analyze_chapters(book: Book) -> dict:
+def analyze_chapters(book: Book, *, graph: dict | None = None) -> dict:
     """The chapters census over one loaded Book (see the module docstring
     for the contract). Reuses the graph's single render of the spine, so
     `audit all` adds no second text pass."""
-    graph = build_graph(book)
+    if graph is None:
+        graph = build_graph(book)
     out = {
         "docs": len(book.spine),
         "nav_targets": 0,
