@@ -1,5 +1,19 @@
 # bindery-cli Patch Notes
 
+## v1.47.9 (2026-12-31): Grade heading structure from spine outlines
+
+`bindery audit quality` no longer deducts five structure points when every
+chapter is listed in the table of contents (#396). It uses the inspection
+graph's spine-document outlines rather than the list of unlisted chapter
+boundaries. Headings at any level from h1 to h6 count; headings outside the
+spine do not. The separate deduction for multiple chapters in a document is
+unchanged. Existing reports may grade differently on the same EPUB; compare
+reports made with the same Bindery version. No EPUB bytes are changed.
+
+Thanks to @wudi341 for the fix and regression tests (#398).
+
+Suite: 1907 tests.
+
 ## v1.47.8 (2026-12-30): Bring the documentation up to date
 
 The manual had fallen behind the program. The commands for working on a single
