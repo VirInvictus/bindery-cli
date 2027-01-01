@@ -60,7 +60,6 @@ epubcheck latency ruling defines; the shipped default is ungated).
     fixture and its owner.
   - #321 (differential rendering), #322 (code-listing inventory), #323 (typed output
     contracts), and #317 (the review console) have not started.
-- **Proposals and upkeep**: #383, #384.
 - **#278 (plugin discovery index)** stays the external adoption lane: the
   in-repo artifacts are ready (docs/plugin.md), and the MobileRead listing
   (below) is the maintainer's manual step after a real-Calibre GUI smoke test.

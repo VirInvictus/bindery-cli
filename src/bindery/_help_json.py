@@ -103,7 +103,8 @@ class _HelpJsonAction(argparse.Action):
                     "is not EPUBCheck JSON)",
                     "repair-plan": "0 written; 1 the book could not be read or "
                     "the plan written; 2 usage (including an unknown repair "
-                    "name or a repair without consent)",
+                    "name, a repair without consent, or an unusable validator "
+                    "report)",
                     "audit quality": "0 graded, whatever the grade; 1 a book "
                     "could not be opened or the report written; 2 usage "
                     "(unlike the other audits, 1 never means findings)",

@@ -10,7 +10,13 @@ from pathlib import Path
 from xml.etree import ElementTree as ET
 
 from . import _protection
-from ._archive import norm_path, resolve_href, safe_xml_parse
+from ._archive import (
+    entry_limit,
+    norm_path,
+    refuse_oversized_archive,
+    resolve_href,
+    safe_xml_parse,
+)
 from .transforms import visible_text as _visible_text
 
 CONTAINER_NS = {"c": "urn:oasis:names:tc:opendocument:xmlns:container"}
@@ -165,12 +171,6 @@ class Book:
         return self._visible
 
 
-# v0.43.0 XML hardening (stdlib-only): a single EPUB component above this
-# size is refused before decompression (a real book's largest component --
-# one content doc, the OPF, the NCX -- is nowhere near it), and the
-# metadata XML parser refuses DOCTYPE/ENTITY declarations, which is
-# defusedxml's entity protection without the dependency.
-_MAX_ENTRY_BYTES = 32 * 1024 * 1024
 # The entries whose bytes load_book keeps: the text surfaces the analyzers
 # consult. Images, fonts, and media are read for the CRC sweep and dropped
 # (issue #52's memory-retention point).
@@ -306,8 +306,10 @@ def load_book(path: Path) -> Book:
     language, and read every spine document's HTML. Decoded utf-8 with
     replacement (never raises); a corrupted archive entry (bad CRC, truncated
     stream) is recorded in `Book.corrupt` and reads as empty text — the
-    corruption verdict, not emptytext, owns that story."""
+    corruption verdict, not emptytext, owns that story. An archive over the
+    whole-book size limit raises ArchiveTooLarge before any entry is read."""
     with zipfile.ZipFile(path) as z:
+        refuse_oversized_archive(z)
         names = z.namelist()
         nameset = set(names)
         corrupt: list[str] = []
@@ -351,12 +353,13 @@ def load_book(path: Path) -> Book:
                 # the discard read the book as CLEAN / emptytext EMPTY. The
                 # stream is also bounded at read time, so a lying declared
                 # size cannot buy an unbounded decompression either.
-                if z.getinfo(name).file_size > _MAX_ENTRY_BYTES:
+                limit = entry_limit(name)
+                if z.getinfo(name).file_size > limit:
                     corrupt.append(name)
                     return None
                 with z.open(name) as f:
-                    blob = f.read(_MAX_ENTRY_BYTES + 1)
-                if len(blob) > _MAX_ENTRY_BYTES:
+                    blob = f.read(limit + 1)
+                if len(blob) > limit:
                     corrupt.append(name)
                     return None
             except Exception:

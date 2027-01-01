@@ -384,15 +384,110 @@ def run_deltas(args: argparse.Namespace) -> int:
     return 0
 
 
+def _draft_repair_plan(args: argparse.Namespace, source: Path) -> int:
+    """`repair-plan --from-validator` (#383): draft from a report, approve nothing."""
+    from bindery._deltas import draft_repair_plan, read_validator_report
+    from bindery._quality import load_validator_record
+
+    stated = [
+        f"--{dest.replace('_', '-')}"
+        for dest in ("flags", "expected", "consent", "oracle", "oracle_version")
+        if getattr(args, dest)
+    ]
+    if stated:
+        print(
+            f"error: --from-validator takes the repairs and the validator from the "
+            f"report; drop {', '.join(stated)}",
+            file=sys.stderr,
+        )
+        return 2
+    report_path = Path(args.from_validator).expanduser()
+    if refuse_destination(
+        "--json",
+        args.json,
+        [("the source EPUB", source), ("the validator report", report_path)],
+        create_parent=True,
+    ):
+        return 2
+    try:
+        report = read_validator_report(load_validator_record(str(report_path)))
+    except (OSError, ValueError) as e:
+        print(f"error: cannot use the validator report: {e}", file=sys.stderr)
+        return 2
+    opened = _open_book(source, "draft a plan for")
+    if opened is None:
+        return 1
+    try:
+        plan = draft_repair_plan(opened[0], source_path=source, report=report)
+    except OSError as e:
+        print(f"error: cannot read {source.name}: {e}", file=sys.stderr)
+        return 1
+    if not _write_workbench_json(args.json, plan):
+        return 1
+    if report.file and report.file != source.name:
+        print(
+            f"warning: the report measured {report.file}, not {source.name}; check "
+            "that it describes the same file",
+            file=sys.stderr,
+        )
+    draft = plan["draft"]
+    print(
+        f"draft written: {args.json}, from {len(report.findings)} code(s) in the "
+        f"{report.oracle} {report.oracle_version} report. Nothing is approved yet."
+    )
+    for row in draft["findings"]:
+        manual = "" if row["repairs"] else " [no opt-in repair clears this]"
+        print(
+            f"  {row['code']} ({row['severity']}, {row['occurrences']}){manual}: "
+            f"{row['message']}"
+        )
+    for name, title in (
+        ("selected", "selected, because no other repair clears the code"),
+        ("candidates", "candidates, for you to choose from"),
+        ("held", "held back by this book's profile"),
+    ):
+        if draft[name]:
+            print(f"{title}:")
+        for row in draft[name]:
+            lossy = " [lossy]" if row["lossy"] else ""
+            print(
+                f"  {row['flag']} ({', '.join(row['codes'])}){lossy}: {row['summary']}"
+            )
+    if draft["held"]:
+        print(f"  reason: {'; '.join(draft['profile_holds'])}")
+    if draft["selected"] or draft["candidates"]:
+        print(
+            "next: run `bindery repair-plan` again with the --flags you accept and a "
+            f"name for each in --consent, plus --oracle {report.oracle} "
+            f"--oracle-version {report.oracle_version}"
+        )
+    return 0
+
+
 def run_repair_plan(args: argparse.Namespace) -> int:
     """Export a reviewed repair plan (#315): bytes, oracle, flags,
-    expectations, and named consent."""
+    expectations, and named consent. With --from-validator, draft one."""
     from bindery._deltas import export_plan
 
     source = Path(args.path).expanduser()
     if not source.is_file():
         print(f"error: {source} is not a file.", file=sys.stderr)
         return 2
+    if args.from_validator is not None:
+        return _draft_repair_plan(args, source)
+    missing = [
+        f"--{dest.replace('_', '-')}"
+        for dest in ("flags", "consent", "oracle_version")
+        if getattr(args, dest) is None
+    ]
+    if missing:
+        print(
+            f"error: repair-plan needs {', '.join(missing)}, or --from-validator "
+            "REPORT to draft a plan",
+            file=sys.stderr,
+        )
+        return 2
+    oracle = args.oracle or "epubcheck"
     if refuse_destination(
         "--json", args.json, [("the source EPUB", source)], create_parent=True
     ):
@@ -446,7 +541,7 @@ def run_repair_plan(args: argparse.Namespace) -> int:
     try:
         plan = export_plan(
             source_path=source,
-            oracle=args.oracle,
+            oracle=oracle,
             oracle_version=args.oracle_version,
             flags={f: True for f in flags},
             expected_codes=expected,
@@ -459,7 +554,7 @@ def run_repair_plan(args: argparse.Namespace) -> int:
         return 1
     print(
         f"plan written: {len(flags)} flag(s) bound to {source.name} "
-        f"({plan['source_sha256'][:12]}...), oracle {args.oracle} "
+        f"({plan['source_sha256'][:12]}...), oracle {oracle} "
         f"{args.oracle_version}; replay with `bindery repair --plan "
         f"{args.json}` and the same flags"
     )

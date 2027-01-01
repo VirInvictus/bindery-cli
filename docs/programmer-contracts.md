@@ -220,8 +220,10 @@ The rules that bite. Each states the rule and the one reason behind it.
 - Untrusted metadata XML goes through `safe_xml_parse` in `_archive.py`: DOCTYPE and
   ENTITY declarations are refused before `xml.etree` sees them (the scan covers the whole
   blob in ASCII and both UTF-16 spellings, not a prefix), and a refused metadata file
-  yields the shell book. A single entry above `_MAX_ENTRY_BYTES` (32 MiB) is refused
-  before decompression and lands in `book.corrupt`: the refusal must surface in the
+  yields the shell book.
+- **Unpacked size limits live in `_archive.py`.** `EpubArchive` checks the whole archive
+  and every entry as it opens, so a caller that rewrites a book opens it with that class.
+  `load_book` checks the total itself and records an oversized entry in `book.corrupt`: the refusal must surface in the
   archive verdict, never in a list nothing reads (the 2026-11-30 sweep found the
   discard reading oversized books as CLEAN). The blob cache keeps only text surfaces:
   suffix-matched text files, plus spine and manifest-declared content docs by

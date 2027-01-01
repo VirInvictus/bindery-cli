@@ -1945,7 +1945,7 @@ def spine_resolution(src: Path) -> SpineResolution | None:
     OPF): the veto needs evidence and never fires on a probe failure.
     """
     try:
-        with zipfile.ZipFile(src) as z:
+        with EpubArchive(src, cache_bytes=0) as z:
             opf = _locate_opf(z)
             if not opf:
                 return None
@@ -1980,7 +1980,7 @@ def spine_resolution(src: Path) -> SpineResolution | None:
 def ncx_uid_mismatch(src: Path) -> bool:
     """Cheaply detect NCX-001 (toc.ncx dtb:uid != OPF unique-identifier) without epubcheck."""
     try:
-        with zipfile.ZipFile(src) as z:
+        with EpubArchive(src, cache_bytes=0) as z:
             opf = _locate_opf(z)
             ncx = next((n for n in z.namelist() if n.lower().endswith(".ncx")), None)
             if not opf or not ncx:

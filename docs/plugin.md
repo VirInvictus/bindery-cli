@@ -39,7 +39,8 @@ Behavior and guarantees:
 - One log line per book (fixed / no fixes / refused / errored), appended to
   `bindery_repair.log` in Calibre's config directory by default.
 - Files over the size cap are refused (default 150MB) rather than stalling an
-  import.
+  import. So is a book that would unpack to more than 1 GiB, or that holds a single
+  file over Bindery's size limits.
 
 Configuration is the plugin's customization string, parsed as JSON:
 

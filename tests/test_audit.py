@@ -8,7 +8,7 @@ import types
 import unittest
 from unittest import mock
 
-from bindery import _audit_book, audit
+from bindery import _archive, _audit_book, audit
 from bindery._archive import resolve_href
 from tests.test_library import make_library
 
@@ -2879,7 +2879,7 @@ class TestLibraryModeUnreadableAndShell(unittest.TestCase):
         # decompressed), so a cap of 1000 refuses exactly the body document
         root = self._library(self._epub_bytes(big=True))
         book_path = root / "Author" / "Title (1)" / "Title - Author.epub"
-        with mock.patch.object(_audit_book, "_MAX_ENTRY_BYTES", 1000):
+        with mock.patch.object(_archive, "MAX_TEXT_BYTES", 1000):
             book = audit.load_book(book_path)
         self.assertIn("text.xhtml", book.corrupt)
         r = audit.analyze_corrupt(book)

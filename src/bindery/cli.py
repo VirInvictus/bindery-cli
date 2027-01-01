@@ -20,7 +20,7 @@ from itertools import islice
 from pathlib import Path
 
 from . import __version__, fastsweep
-from ._archive import file_sha256, norm_path
+from ._archive import ArchiveTooLarge, file_sha256, norm_path
 from ._cli_workbench import (
     _run_quality,
     run_capabilities,
@@ -520,6 +520,8 @@ def _unreadable_reason(e: Exception) -> str:
     leaving the sweep. zipfile names the broken entry in its CRC message.
     """
     msg = str(e)
+    if isinstance(e, ArchiveTooLarge):
+        return "too_large"
     if isinstance(e, RuntimeError) and "encrypted" in msg:
         return "encrypted"
     if isinstance(e, zlib.error) or "CRC" in msg:
@@ -2801,16 +2803,26 @@ def build_parser() -> argparse.ArgumentParser:
         "identity and version, the exact flag selection, per-flag "
         "expected codes, and per-flag NAMED human consent. `bindery "
         "repair --plan` with the same flags replays only this selection on "
-        "the same input and refuses anything stale or unconsented. Exit "
+        "the same input and refuses anything stale or unconsented. "
+        "--from-validator drafts a plan from a validator report instead: it "
+        "selects the repairs the report points to and approves none. Exit "
         "codes: 0 exported, 1 the EPUB could not be read or the plan file could "
-        "not be written, 2 usage (an unknown repair name included). "
+        "not be written, 2 usage (an unknown repair name or an unusable "
+        "validator report included). "
         "Never prompts.",
     )
     repairplan.add_argument("path", help="the source EPUB the plan binds to")
     repairplan.add_argument(
+        "--from-validator",
+        metavar="REPORT",
+        help="draft the plan from this EPUBCheck or epubveri JSON report, with no "
+        "repair approved; replaces --flags, --expected, --consent, --oracle and "
+        "--oracle-version",
+    )
+    repairplan.add_argument(
         "--flags",
-        required=True,
-        help="comma-separated repair flag dests (the reviewed selection)",
+        help="comma-separated repair flag dests (the reviewed selection); required "
+        "without --from-validator",
     )
     repairplan.add_argument(
         "--expected",
@@ -2819,19 +2831,18 @@ def build_parser() -> argparse.ArgumentParser:
     )
     repairplan.add_argument(
         "--consent",
-        required=True,
-        help="comma-separated FLAG=NAME pairs: the human who reviewed each flag",
+        help="comma-separated FLAG=NAME pairs: the human who reviewed each flag; "
+        "required without --from-validator",
     )
     repairplan.add_argument(
         "--oracle",
         choices=ORACLES,
-        default="epubcheck",
-        help="the oracle the plan is authored for",
+        help="the oracle the plan is authored for (default: epubcheck)",
     )
     repairplan.add_argument(
         "--oracle-version",
-        required=True,
-        help="the oracle's version string (replay refuses a change)",
+        help="the oracle's version string (replay refuses a change); required "
+        "without --from-validator",
     )
     repairplan.add_argument(
         "--json",

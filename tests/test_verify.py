@@ -15,7 +15,7 @@ from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest import mock
 
-from bindery import _verify, cli
+from bindery import _archive, _verify, cli
 from bindery._audit_book import load_book
 from bindery._graph import build_graph
 from bindery._verify import VerifyRefused, compare_books
@@ -974,8 +974,8 @@ class TestUnreadableImages(_PairCase):
 
     def test_an_oversized_image_is_refused_unread(self):
         book = _package(self.root / "a.epub", self.DOCS, images={"i.png": PNG})
-        with mock.patch.object(_verify, "_MAX_ENTRY_BYTES", len(PNG) - 1):
-            self.assertIn("entry limit", self._refusal(book, book))
+        with mock.patch.object(_archive, "MAX_BINARY_BYTES", len(PNG) - 1):
+            self.assertIn("for one file of its kind", self._refusal(book, book))
 
     def test_multiplicity_reads_the_declared_package(self):
         # A stray package document stored first must not be the one counted.

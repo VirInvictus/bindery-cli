@@ -536,7 +536,8 @@ bindery verify book.epub split.epub --strict
 ```
 
 `bindery repair-plan` records which repairs a person approved for one exact file, and
-`bindery repair --plan` refuses to run anything else.
+`bindery repair --plan` refuses to run anything else. Add `--from-validator REPORT` to
+draft the plan from an EPUBCheck or epubveri JSON report.
 
 What each command reports, and when it refuses, is in
 [docs/workbench.md](https://github.com/VirInvictus/bindery-cli/blob/main/docs/workbench.md).
@@ -704,7 +705,7 @@ refusals are in [docs/repairs.md](https://github.com/VirInvictus/bindery-cli/blo
 | `plan` | drafted, or the plan is valid | the plan is not valid, the book could not be read, or the plan could not be written | usage error | |
 | `split` | new EPUB written | refused, or a file could not be read | usage error | |
 | `deltas` | written | the report could not be written | usage error, or a record that is not EPUBCheck JSON | |
-| `repair-plan` | written | the book could not be read, or the plan could not be written | usage error, or an unknown repair name | |
+| `repair-plan` | written | the book could not be read, or the plan could not be written | usage error, an unknown repair name, or an unusable validator report | |
 | `capabilities` | reported | the book could not be read | usage error | |
 | `observe` | artifact written | usage problem | the census failed mid-run | |
 | `run phase1` | clean | usage problem | any book flagged, rejected, partial, errored, or unreadable, an accepted repair with remaining errors, or a no-change or equal book with measured errors or fatals | |
@@ -744,6 +745,11 @@ book, or it damaged the spine. The summary names the reason, for example
 `(spine collapse)` or `(spine halved)`. Add `--iterative` to keep the repairs that pass by
 themselves, or try the single flag for its error class
 ([above](#which-flag-for-which-epubcheck-error)) instead of `--all`.
+
+**A book is refused because of what it unpacks to.** Bindery reads at most 1 GiB of
+unpacked data per book, 128 MiB for one image, font, audio or video file, and 32 MiB for
+any other file. Real books stay far below that, so a refusal usually means a damaged or
+hostile file. Get a fresh copy.
 
 **A book comes back `reject` with `protected:`.** It is digitally signed, or its
 `encryption.xml` covers something other than embedded fonts. Any rewrite could break the

@@ -322,6 +322,13 @@ class TestPluginRun(unittest.TestCase):
         self.assertIn("refused:", self._log())
         self.assertIn("protected: the book is signed", self._log())
 
+    def test_a_book_that_unpacks_too_large_is_refused_and_imports_unchanged(self):
+        p = self._epub(doc="\ufeff<html><body><p>junk</p></body></html>", pad=4096)
+        archive = sys.modules[f"{self.plugin_module.__name__}._archive"]
+        with patch.object(archive, "MAX_ARCHIVE_BYTES", 4096):
+            self.assertEqual(self.plugin.run(str(p)), str(p))
+        self.assertIn("refused: t.epub: too large: the book unpacks to", self._log())
+
     def test_broken_json_config_falls_back_to_defaults(self):
         self.plugin.site_customization = "{not json"
         p = self._epub(doc="\ufeff<html><body><p>junk</p></body></html>")

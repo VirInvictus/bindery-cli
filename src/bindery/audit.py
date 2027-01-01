@@ -92,7 +92,6 @@ from pathlib import Path
 from ._audit_analyzers import analyze_a11y as analyze_a11y
 from ._audit_analyzers import analyze_corrupt as analyze_corrupt
 from ._audit_analyzers import spine_integrity as spine_integrity
-from ._audit_book import _MAX_ENTRY_BYTES as _MAX_ENTRY_BYTES
 from ._audit_book import _MAX_EXTRA_HTML_BYTES as _MAX_EXTRA_HTML_BYTES
 from ._audit_book import CONTAINER_NS as CONTAINER_NS
 from ._audit_book import CONTENT_EXTS as CONTENT_EXTS

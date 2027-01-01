@@ -154,6 +154,26 @@ usual validator gate still decides whether the result is kept: a plan only
 narrows what may run. `--iterative` and `--bisect-on-reject` cannot be combined
 with `--plan`, because both try other sets of repairs.
 
+### Draft a plan from a validator report
+
+```sh
+epubcheck book.epub --json report.json
+bindery repair-plan book.epub --from-validator report.json --json draft.json
+```
+
+The draft lists every code in the report and the repairs that can clear it. It
+selects a repair only when no other repair clears that code. Codes such as
+`RSC-005` match dozens of repairs, so those are listed as candidates for you to
+choose from. Repairs that are risky for this book, such as markup changes in a
+scripted one, are listed as held back.
+
+Nothing in a draft is approved, so `repair --plan` refuses it. Once you have
+decided, run `repair-plan` again with the `--flags` you accept and a name for each
+in `--consent`. Bindery's default fixes run in every repair, so a report made after
+a plain `bindery repair` gives a shorter draft.
+
+An epubveri report works too: `epubveri -i book.epub --format json > report.json`.
+
 ## Compare two validator reports
 
 ```sh

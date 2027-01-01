@@ -18,6 +18,12 @@ parsing, the code->flag map) and #275 (iterative fallback) already own:
   alters the default gates: replay runs the same gate and compares the
   outcome against the plan's expectation, reporting the delta.
 
+* **Drafts** (`read_validator_report` / `draft_repair_plan`, #383): a plan
+  started from the codes one validator report names. A draft selects a
+  repair only on a code that no other repair clears, lists the rest as
+  candidates, and carries no consent, so replay refuses it until a
+  person approves each flag.
+
 The honesty rules: counts past the cap are truncated with a truthful
 count (never silently dropped); a delta without both records is
 UNKNOWN, not clean; plan consent is per flag and recorded as given by
@@ -34,6 +40,9 @@ from pathlib import Path
 from typing import Any
 
 from ._archive import file_sha256
+from ._audit_book import Book
+from ._capabilities import classify_profile, effective_classification, operation_matrix
+from ._repair_options import _REPAIRS
 from ._reports import plan_digest
 
 PLAN_VERSION = 1
@@ -46,6 +55,8 @@ __all__ = [
     "findings_from_record",
     "finding_delta",
     "export_plan",
+    "read_validator_report",
+    "draft_repair_plan",
     "replay_plan",
 ]
 
@@ -214,6 +225,126 @@ def export_plan(
         "expected": {k: str(v) for k, v in expected_codes.items()},
         "consent": {k: str(v) for k, v in consent.items()},
     }
+
+
+@dataclass(frozen=True)
+class ValidatorReport:
+    """One validator run over one book: who measured it, and what it found."""
+
+    oracle: str
+    oracle_version: str
+    file: str
+    findings: dict[str, Finding]
+
+
+def read_validator_report(record: Any) -> ValidatorReport:
+    """The report behind a draft: EPUBCheck's `--json` file, or epubveri's JSON for
+    one book. Anything that names no codes or no validator version is a ValueError."""
+    if not isinstance(record, dict):
+        raise ValueError("a validator report must be a JSON object")
+    checker = record.get("checker")
+    if isinstance(checker, dict) and isinstance(record.get("messages"), list):
+        oracle = "epubcheck"
+        version = checker.get("checkerVersion")
+        file = checker.get("filename")
+        findings = findings_from_record(record)
+    elif record.get("tool") == "epubveri":
+        inputs = record.get("inputs")
+        if not isinstance(inputs, list) or len(inputs) != 1:
+            raise ValueError("the epubveri report must cover exactly one book")
+        entry = inputs[0]
+        items = entry.get("items") if isinstance(entry, dict) else None
+        if not isinstance(items, list):
+            raise ValueError("the epubveri report lists no findings")
+        oracle = "epubveri"
+        version = record.get("tool_version")
+        file = entry.get("path")
+        findings = findings_from_record(
+            {
+                "messages": [
+                    {**item, "locations": [{"path": item.get("location")}]}
+                    if isinstance(item, dict)
+                    else item
+                    for item in items
+                ]
+            }
+        )
+    else:
+        raise ValueError(
+            "not a full validator report; write one with `epubcheck BOOK --json "
+            "FILE` or `epubveri -i BOOK --format json`"
+        )
+    if not isinstance(version, str) or not version.strip():
+        raise ValueError(f"the {oracle} report does not name the validator's version")
+    return ValidatorReport(
+        oracle, version.strip(), re.split(r"[\\/]", str(file or ""))[-1], findings
+    )
+
+
+def draft_repair_plan(
+    book: Book, *, source_path: Path, report: ValidatorReport
+) -> dict[str, Any]:
+    """An unconsented plan from one report. A code that exactly one repair clears
+    selects that repair. A code several repairs share cannot say which one fits, so
+    those are candidates, as is anything lossy. A repair this book's profile holds
+    is neither. Every code is listed with how many repairs can clear it: none means
+    manual work."""
+    owners: dict[str, int] = {}
+    for spec in _REPAIRS:
+        for code in spec.codes:
+            owners[code] = owners.get(code, 0) + 1
+    rows = {row["operation"]: row for row in operation_matrix()}
+    profile = classify_profile(book)
+    selected: list[dict[str, Any]] = []
+    candidates: list[dict[str, Any]] = []
+    held: list[dict[str, Any]] = []
+    expected: dict[str, str] = {}
+    for spec in _REPAIRS:
+        codes = [code for code in spec.codes if code in report.findings]
+        if not codes:
+            continue
+        own = [code for code in codes if owners[code] == 1]
+        classification = effective_classification(rows[spec.dest], profile)
+        row = {
+            "flag": spec.dest,
+            "codes": codes,
+            "classification": classification,
+            "lossy": spec.lossy,
+            "summary": spec.summary,
+        }
+        if classification == "inspect-only":
+            held.append(row)
+        elif own and not spec.lossy:
+            selected.append(row)
+            expected[spec.dest] = " ".join(own)
+        else:
+            candidates.append(row)
+    plan = export_plan(
+        source_path=source_path,
+        oracle=report.oracle,
+        oracle_version=report.oracle_version,
+        flags={row["flag"]: True for row in selected},
+        expected_codes=expected,
+        consent={},
+    )
+    plan["draft"] = {
+        "report_file": report.file,
+        "selected": selected,
+        "candidates": candidates,
+        "held": held,
+        "profile_holds": list(profile["holds"]),
+        "findings": [
+            {
+                "code": finding.code,
+                "severity": finding.severity,
+                "occurrences": finding.occurrences,
+                "message": finding.message,
+                "repairs": owners.get(code, 0),
+            }
+            for code, finding in sorted(report.findings.items())
+        ],
+    }
+    return plan
 
 
 def replay_plan(
