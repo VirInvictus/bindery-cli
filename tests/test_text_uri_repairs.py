@@ -4,9 +4,6 @@ normalization (#307), and extended URI encoding / external link recovery (#308).
 
 from __future__ import annotations
 
-import json
-import shutil
-import subprocess
 import tempfile
 import unicodedata
 import unittest
@@ -15,15 +12,9 @@ from pathlib import Path
 from xml.etree import ElementTree as ET
 
 from bindery import _text_uri_repairs
-from bindery.epub import RepairFlags, _resolve_href, repair_epub
+from bindery.epub import RepairFlags, repair_epub
 from bindery.transforms import _attr_escape
-
-CONTAINER = (
-    '<?xml version="1.0"?><container version="1.0" '
-    'xmlns="urn:oasis:names:tc:opendocument:xmlns:container">'
-    '<rootfiles><rootfile full-path="OEBPS/content.opf" '
-    'media-type="application/oebps-package+xml"/></rootfiles></container>'
-)
+from tests.helpers import epubcheck_messages, epubcheck_usable, write_epub
 
 NCX2 = (
     '<?xml version="1.0" encoding="utf-8"?>'
@@ -88,50 +79,6 @@ def _doc3(body: str, head_extra: str = "") -> str:
     )
 
 
-def _write_epub(path: Path, files: dict[str, str | bytes]) -> Path:
-    with zipfile.ZipFile(path, "w") as z:
-        z.writestr("mimetype", "application/epub+zip", compress_type=zipfile.ZIP_STORED)
-        z.writestr("META-INF/container.xml", CONTAINER)
-        for name, content in files.items():
-            z.writestr(name, content)
-    return path
-
-
-def _epubcheck_usable() -> bool:
-    exe = shutil.which("epubcheck")
-    if not exe:
-        return False
-    try:
-        proc = subprocess.run(
-            [exe, "--version"],
-            capture_output=True,
-            text=True,
-            timeout=15,
-            check=False,
-        )
-    except OSError:
-        return False
-    return proc.returncode == 0
-
-
-def _epubcheck_codes(epub_path: Path) -> list[tuple[str, str]]:
-    with tempfile.TemporaryDirectory() as tmp:
-        out_json = Path(tmp) / "out.json"
-        subprocess.run(
-            ["epubcheck", str(epub_path), "--json", str(out_json)],
-            capture_output=True,
-            text=True,
-            timeout=60,
-            check=False,
-        )
-        data = json.loads(out_json.read_text(encoding="utf-8"))
-        return [
-            (m["ID"], m["severity"])
-            for m in data.get("messages", [])
-            if m.get("severity") in ("FATAL", "ERROR")
-        ]
-
-
 class FixMissingScriptsTests(unittest.TestCase):
     """Issue #304: recover or remove provably unavailable local <script src>."""
 
@@ -144,7 +91,7 @@ class FixMissingScriptsTests(unittest.TestCase):
                 '<item id="c1" href="c1.xhtml" media-type="application/xhtml+xml" properties="scripted"/>',
             )
             # Case 1: dead script removed -> document becomes inert -> scripted pruned
-            src1 = _write_epub(
+            src1 = write_epub(
                 Path(tmp) / "in1.epub",
                 {
                     "OEBPS/content.opf": opf3_scripted,
@@ -170,7 +117,7 @@ class FixMissingScriptsTests(unittest.TestCase):
                 "</manifest>",
                 '<item id="js1" href="js/app.js" media-type="text/javascript"/></manifest>',
             )
-            src2 = _write_epub(
+            src2 = write_epub(
                 Path(tmp) / "in2.epub",
                 {
                     "OEBPS/content.opf": opf3_with_js,
@@ -216,7 +163,7 @@ class FixMissingScriptsTests(unittest.TestCase):
             '<item id="c1" href="c1.xhtml" media-type="application/xhtml+xml"/>', items
         )
         with tempfile.TemporaryDirectory() as tmp:
-            src = _write_epub(
+            src = write_epub(
                 Path(tmp) / "in.epub",
                 {
                     "OEBPS/content.opf": opf,
@@ -340,7 +287,7 @@ class TranscodedCssSurvivesLaterPasses(unittest.TestCase):
         # Issue #372: an earlier census cached the source text, and the CSS
         # pass then wrote that text back over the transcoded stylesheet.
         with tempfile.TemporaryDirectory() as tmp:
-            src = _write_epub(
+            src = write_epub(
                 Path(tmp) / "in.epub",
                 {
                     "OEBPS/content.opf": OPF2,
@@ -408,7 +355,6 @@ class RewrittenAttributesStayWellFormed(unittest.TestCase):
                         "OEBPS",
                         frozenset({present}),
                         _text_uri_repairs.collect_unique_archive_scripts([present]),
-                        _resolve_href,
                     )
                     self.assertEqual(counts, {"missing_scripts_repointed": 1})
                     script = next(
@@ -441,10 +387,10 @@ class RewrittenAttributesStayWellFormed(unittest.TestCase):
             self.assertEqual(link.get("href"), "mailto:o'reilly@example.com")
 
     def test_epubcheck_sees_no_fatal_after_an_escaped_repoint(self) -> None:
-        if not _epubcheck_usable():
+        if not epubcheck_usable():
             self.skipTest("epubcheck not available")
         with tempfile.TemporaryDirectory() as tmp:
-            src = _write_epub(
+            src = write_epub(
                 Path(tmp) / "in.epub",
                 {
                     "OEBPS/content.opf": OPF3.replace(
@@ -465,7 +411,7 @@ class RewrittenAttributesStayWellFormed(unittest.TestCase):
             )
             dst = Path(tmp) / "out.epub"
             repair_epub(src, dst, RepairFlags(fix_missing_scripts=True))
-            self.assertNotIn("FATAL", [sev for _id, sev in _epubcheck_codes(dst)])
+            self.assertNotIn("FATAL", [sev for _id, sev in epubcheck_messages(dst)])
 
 
 class ScriptAndStyleContentsAreNotMarkup(unittest.TestCase):
@@ -546,7 +492,7 @@ class NormalizeEpub2NfcTests(unittest.TestCase):
 
         # Inert on EPUB 3 end-to-end
         with tempfile.TemporaryDirectory() as tmp:
-            src3 = _write_epub(
+            src3 = write_epub(
                 Path(tmp) / "in3.epub",
                 {
                     "OEBPS/content.opf": OPF3,
@@ -586,7 +532,7 @@ class FixUriRefsTests(unittest.TestCase):
         self.assertEqual(_text_uri_repairs.recover_external_links(out), (out, 0))
 
 
-@unittest.skipUnless(_epubcheck_usable(), "epubcheck not usable")
+@unittest.skipUnless(epubcheck_usable(), "epubcheck not usable")
 class Batch5EpubcheckIntegrationTests(unittest.TestCase):
     """Verify Batch 5 flags clear real EPUBCheck 5.4.0 errors."""
 
@@ -600,7 +546,7 @@ class Batch5EpubcheckIntegrationTests(unittest.TestCase):
                 '<item id="c2" href="ch{1}.xhtml" media-type="application/xhtml+xml"/>'
                 '<item id="css" href="s.css" media-type="text/css"/>',
             ).replace("</spine>", '<itemref idref="c2"/></spine>')
-            src3 = _write_epub(
+            src3 = write_epub(
                 Path(tmp) / "in3.epub",
                 {
                     "OEBPS/content.opf": opf3,
@@ -619,7 +565,7 @@ class Batch5EpubcheckIntegrationTests(unittest.TestCase):
                     "OEBPS/ch{1}.xhtml": _doc3("<p>Chapter 2</p>"),
                 },
             )
-            before3 = _epubcheck_codes(src3)
+            before3 = epubcheck_messages(src3)
             self.assertIn(("RSC-007", "ERROR"), before3)
             self.assertIn(("CSS-004", "ERROR"), before3)
             self.assertIn(("RSC-020", "ERROR"), before3)
@@ -639,10 +585,10 @@ class Batch5EpubcheckIntegrationTests(unittest.TestCase):
             self.assertEqual(rep3.fixes.get("css_transcoded_utf8"), 1)
             self.assertEqual(rep3.fixes.get("xhtml_charset_reconciled"), 1)
             self.assertGreaterEqual(rep3.fixes.get("uri_path_chars_encoded", 0), 2)
-            self.assertEqual(_epubcheck_codes(dst3), [])
+            self.assertEqual(epubcheck_messages(dst3), [])
 
             # 2. EPUB 2: missing-semicolon entity (#306) + NFC normalization (#307)
-            src2 = _write_epub(
+            src2 = write_epub(
                 Path(tmp) / "in2.epub",
                 {
                     "OEBPS/content.opf": OPF2,
@@ -650,7 +596,7 @@ class Batch5EpubcheckIntegrationTests(unittest.TestCase):
                     "OEBPS/c1.xhtml": _doc2("<p>cafe\u0301&nbsp world</p>"),
                 },
             )
-            before2 = _epubcheck_codes(src2)
+            before2 = epubcheck_messages(src2)
             self.assertIn(("RSC-016", "FATAL"), before2)
 
             dst2 = Path(tmp) / "out2.epub"
@@ -664,7 +610,7 @@ class Batch5EpubcheckIntegrationTests(unittest.TestCase):
             )
             self.assertEqual(rep2.fixes.get("unterminated_entities_recovered"), 1)
             self.assertEqual(rep2.fixes.get("epub2_text_nfc_normalized"), 1)
-            self.assertEqual(_epubcheck_codes(dst2), [])
+            self.assertEqual(epubcheck_messages(dst2), [])
             with zipfile.ZipFile(dst2) as z:
                 c1_text = z.read("OEBPS/c1.xhtml").decode("utf-8")
             self.assertIn("café&#160; world", c1_text)

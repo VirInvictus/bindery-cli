@@ -6,7 +6,7 @@ Start with [AGENTS.md](../AGENTS.md) for the rules required in every session. Th
 
 The rules that bite. Each states the rule and the one reason behind it.
 
-### Text matching (transforms.py, epub.py)
+### Text matching (transforms.py, epub.py, and the repair modules)
 
 - **Every greedy loop in a quote-aware tag matcher is possessive (`*+`).** The
   alternation (`"..." | '...' | [^>]`) overlaps, because `[^>]` matches quotes too,
@@ -345,9 +345,13 @@ The rules that bite. Each states the rule and the one reason behind it.
 
 - The vendored modules (`transforms.py`, `epub.py`, `pagination.py`,
   `watermark.py`, `reserialize.py`, `_checks.py`, `_archive.py`, `_css_repairs.py`,
-  `_epub2_markup.py`, `_markup_repairs.py`, `_text_uri_repairs.py`, `_protection.py`) are byte-identical to `src/bindery/`, and a
-  drift test pins the equality. The zip root is a package, so their relative imports
-  resolve unchanged.
+  `_epub2_markup.py`, `_markup_repairs.py`, `_text_uri_repairs.py`, `_references.py`,
+  `_package_xml.py`, `_ncx_repairs.py`, `_opf_repairs.py`, `_protection.py`) are
+  byte-identical to `src/bindery/`, and a drift test pins the equality. The zip root is
+  a package, so their relative imports resolve unchanged.
+- **The repair modules import one way.** `_references.py` and `_package_xml.py` are the
+  base, `_ncx_repairs.py` and `_opf_repairs.py` build on them, and `epub.py` runs them
+  all and re-exports the repairs. None of them imports `epub.py`.
 - **Grammar floor: everything Calibre embeds must parse these modules.** Calibre 7.x
   and 8.x embed Python 3.11, and 9.0+ embeds 3.14. So: parenthesized `except (A, B):`
   tuples everywhere (PEP 758's bare form is a `SyntaxError` on 3.11); ruff's

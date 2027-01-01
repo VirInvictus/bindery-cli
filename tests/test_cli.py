@@ -23,7 +23,8 @@ from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest import mock
 
-from bindery import cli, epub, fastsweep
+from bindery import _cli_workbench, _doctor, cli, epub, fastsweep
+from bindery._reports import write_json
 from bindery.cli import (
     _load_audit,
     _phase1_decisions,
@@ -356,13 +357,13 @@ class TestRepairDiffEntries(unittest.TestCase):
 
 class TestWorkflowSetupAndReports(unittest.TestCase):
     def test_failed_doctor_probe_is_listed_as_a_problem(self):
-        aborted = cli.subprocess.CompletedProcess(
+        aborted = _doctor.subprocess.CompletedProcess(
             ["epubcheck"], 1, "", "could not open jar"
         )
         with (
-            mock.patch.object(cli, "epubcheck_available", return_value=True),
-            mock.patch.object(cli.subprocess, "run", return_value=aborted),
-            mock.patch.object(cli, "probe_epubveri", return_value=None),
+            mock.patch.object(_doctor, "epubcheck_available", return_value=True),
+            mock.patch.object(_doctor.subprocess, "run", return_value=aborted),
+            mock.patch.object(_doctor, "probe_epubveri", return_value=None),
             redirect_stdout(io.StringIO()) as out,
         ):
             self.assertEqual(main(["doctor"]), 0)
@@ -432,10 +433,10 @@ class TestWorkflowSetupAndReports(unittest.TestCase):
             report = Path(td) / "report.json"
             report.write_text('{"previous":true}\n')
             with self.assertRaises(TypeError):
-                cli.write_json(report, {"partial": 1, "invalid": object()})
+                write_json(report, {"partial": 1, "invalid": object()})
             self.assertEqual(report.read_text(), '{"previous":true}\n')
             self.assertEqual(list(Path(td).iterdir()), [report])
-            cli.write_json(report, {"updated": True})
+            write_json(report, {"updated": True})
             self.assertEqual(json.loads(report.read_text()), {"updated": True})
 
     def test_audit_rejects_ids_outside_the_database_range(self):
@@ -2040,10 +2041,10 @@ class TestDoctor(unittest.TestCase):
         out = io.StringIO()
         with (
             mock.patch.dict(os.environ, {"EPUBVERI_BIN": ""}),
-            mock.patch("bindery.cli.epubcheck_available", return_value=True),
-            mock.patch("bindery.cli.shutil.which", return_value="/usr/bin/java"),
+            mock.patch("bindery._doctor.epubcheck_available", return_value=True),
+            mock.patch("bindery._doctor.shutil.which", return_value="/usr/bin/java"),
             mock.patch(
-                "bindery.cli._probe_version",
+                "bindery._doctor._probe_version",
                 side_effect=lambda cmd: (
                     'openjdk version "21.0.1"'
                     if cmd[0] == "java"
@@ -2054,7 +2055,9 @@ class TestDoctor(unittest.TestCase):
                 "bindery.fastsweep.find_jar",
                 return_value=Path("/opt/epubcheck/epubcheck.jar"),
             ),
-            mock.patch("bindery.cli.resolve_library_root", return_value=Path("/lib")),
+            mock.patch(
+                "bindery._doctor.resolve_library_root", return_value=Path("/lib")
+            ),
             redirect_stdout(out),
         ):
             rc = main(["doctor"])
@@ -2074,15 +2077,17 @@ class TestDoctor(unittest.TestCase):
         # repair stays unaffected.
         out = io.StringIO()
         with (
-            mock.patch("bindery.cli.epubcheck_available", return_value=True),
-            mock.patch("bindery.cli._probe_version", return_value="epubcheck v5.4.0"),
+            mock.patch("bindery._doctor.epubcheck_available", return_value=True),
+            mock.patch(
+                "bindery._doctor._probe_version", return_value="epubcheck v5.4.0"
+            ),
             mock.patch(
                 "bindery.fastsweep.find_jar",
                 side_effect=fastsweep.FastSweepError(
                     "could not find the JAR path in the launcher"
                 ),
             ),
-            mock.patch("bindery.cli.resolve_library_root", return_value=None),
+            mock.patch("bindery._doctor.resolve_library_root", return_value=None),
             redirect_stdout(out),
         ):
             rc = main(["doctor"])
@@ -2099,13 +2104,15 @@ class TestDoctor(unittest.TestCase):
         # doctor must answer that with the problem line, never a traceback.
         out = io.StringIO()
         with (
-            mock.patch("bindery.cli.epubcheck_available", return_value=True),
-            mock.patch("bindery.cli._probe_version", return_value="epubcheck v5.4.0"),
+            mock.patch("bindery._doctor.epubcheck_available", return_value=True),
+            mock.patch(
+                "bindery._doctor._probe_version", return_value="epubcheck v5.4.0"
+            ),
             mock.patch(
                 "bindery.fastsweep.find_jar",
                 side_effect=PermissionError(13, "Permission denied"),
             ),
-            mock.patch("bindery.cli.resolve_library_root", return_value=None),
+            mock.patch("bindery._doctor.resolve_library_root", return_value=None),
             redirect_stdout(out),
         ):
             rc = main(["doctor"])
@@ -2117,9 +2124,9 @@ class TestDoctor(unittest.TestCase):
     def test_missing_epubcheck_skips_the_jar_probe(self):
         out = io.StringIO()
         with (
-            mock.patch("bindery.cli.epubcheck_available", return_value=False),
-            mock.patch("bindery.cli.shutil.which", return_value=None),
-            mock.patch("bindery.cli.resolve_library_root", return_value=None),
+            mock.patch("bindery._doctor.epubcheck_available", return_value=False),
+            mock.patch("bindery._doctor.shutil.which", return_value=None),
+            mock.patch("bindery._doctor.resolve_library_root", return_value=None),
             mock.patch.dict(os.environ, {"EPUBVERI_BIN": "", "EPUBCHECK_JAR": ""}),
             mock.patch(
                 "bindery.fastsweep.find_jar",
@@ -2134,9 +2141,9 @@ class TestDoctor(unittest.TestCase):
     def test_missing_oracle_is_a_finding_not_a_failure(self):
         out = io.StringIO()
         with (
-            mock.patch("bindery.cli.epubcheck_available", return_value=False),
-            mock.patch("bindery.cli.shutil.which", return_value=None),
-            mock.patch("bindery.cli.resolve_library_root", return_value=None),
+            mock.patch("bindery._doctor.epubcheck_available", return_value=False),
+            mock.patch("bindery._doctor.shutil.which", return_value=None),
+            mock.patch("bindery._doctor.resolve_library_root", return_value=None),
             mock.patch.dict(os.environ, {"EPUBVERI_BIN": ""}),
             redirect_stdout(out),
         ):
@@ -2181,13 +2188,13 @@ class TestDoctor(unittest.TestCase):
         # missing; on a 3.12/3.13 interpreter that is the documented stack-free
         # tier, not a problem line
         real_find = mock.patch(
-            "bindery.cli.importlib.util.find_spec", return_value=None
+            "bindery._doctor.importlib.util.find_spec", return_value=None
         )
         out = io.StringIO()
         with (
             real_find,
-            mock.patch("bindery.cli.epubcheck_available", return_value=True),
-            mock.patch("bindery.cli.shutil.which", return_value="/usr/bin/java"),
+            mock.patch("bindery._doctor.epubcheck_available", return_value=True),
+            mock.patch("bindery._doctor.shutil.which", return_value="/usr/bin/java"),
             mock.patch(
                 "bindery.fastsweep.find_jar",
                 return_value=Path("/opt/epubcheck/epubcheck.jar"),
@@ -5281,7 +5288,9 @@ class TestUnreadableWorkbenchInputs(unittest.TestCase):
         for argv in self._book_verbs(self.book):
             with (
                 self.subTest(verb=argv[:2]),
-                mock.patch.object(cli, "file_sha256_and_size", side_effect=denied),
+                mock.patch.object(
+                    _cli_workbench, "file_sha256_and_size", side_effect=denied
+                ),
             ):
                 self.assertIn("Permission denied", self._one_line(argv, 1))
 

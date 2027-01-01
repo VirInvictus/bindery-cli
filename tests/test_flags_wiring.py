@@ -18,6 +18,7 @@ from pathlib import Path
 from unittest import mock
 
 from bindery import cli
+from bindery._repair_options import _REPAIR_SPECS
 from bindery.epub import RepairFlags, RepairReport
 
 # argparse dest on the left, RepairFlags field on the right.
@@ -251,7 +252,7 @@ class DocInventoryTests(unittest.TestCase):
         spec = self._doc("spec.md")
         spec = spec.split("- **`no_worse(before, after)`**", 1)[1]
         spec = spec.split("- **the delimiter bar**", 1)[0]
-        for rows in cli._REPAIR_SPECS.values():
+        for rows in _REPAIR_SPECS.values():
             for row in rows:
                 if row.acceptance != "no_worse" or row.lossy:
                     continue

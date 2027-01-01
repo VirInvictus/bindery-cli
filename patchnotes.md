@@ -1,5 +1,21 @@
 # bindery-cli Patch Notes
 
+## v1.48.2 (2027-01-01): Split the command line and repair core into smaller modules
+
+The two largest source files are smaller, which makes changes easier to review (#386).
+Commands, output and repaired files are unchanged.
+
+- **`cli.py` drops from 4,647 to 3,228 lines.** The single-book review commands,
+  `doctor` and `--help-json` each have their own module.
+- **`epub.py` drops from 8,765 to 4,672 lines.** Package repairs, table of contents
+  repairs, and reference handling moved out. The code is the same, and every repair can
+  still be imported from `bindery.epub`.
+- **The Calibre plugin includes the four new repair modules.**
+- **Five test modules share their book builders and EPUBCheck helpers** instead of each
+  keeping a copy.
+
+Suite: 1962 tests.
+
 ## v1.48.1 (2027-01-01): Read book structure through one parser
 
 The review commands now share one reader for a book's manifest, links and table of

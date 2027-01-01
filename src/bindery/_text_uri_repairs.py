@@ -11,7 +11,6 @@ import html.entities
 import posixpath
 import re
 import unicodedata
-from collections.abc import Callable
 from urllib.parse import unquote
 from xml.parsers import expat
 
@@ -27,9 +26,12 @@ from ._markup_repairs import (
     _rewrite_start_tag_attrs,
     _UnsupportedMarkup,
 )
+from ._references import _resolve_href
 from .transforms import (
     _has_internal_subset,
     outside_raw_text_map,
+    rewrite_css_references,
+    rewrite_markup_references,
     walk_attrs,
 )
 
@@ -73,7 +75,6 @@ def fix_missing_scripts(
     doc_dir: str,
     source_present: frozenset[str],
     unique_scripts: dict[str, str],
-    resolve_href: Callable[[str, str], str | None],
 ) -> tuple[str, dict[str, int]]:
     """Recover or remove provably unavailable local ``<script src="...">``
     elements (issue #304).
@@ -111,7 +112,7 @@ def fix_missing_scripts(
         src = raw_src.strip()
         if not src or src.startswith("//") or _URL_SCHEME_RE.match(src):
             continue
-        resolved = resolve_href(doc_dir, src)
+        resolved = _resolve_href(doc_dir, src)
         if resolved is None or resolved in source_present:
             continue
 
@@ -725,7 +726,6 @@ def encode_extended_uri_ref(
     value: str,
     lookup_dir: str,
     present: frozenset[str] | set[str],
-    resolve_href: Callable[[str, str], str | None],
 ) -> str | None:
     """Percent-encode disallowed literal RFC 3986 path characters (``{``, ``}``,
     ``|``, ``^``, `` ` ``, ``\\``, ``<``, ``>``, ``"``) in local references
@@ -737,7 +737,7 @@ def encode_extended_uri_ref(
     path = value[: split.start()] if split else value
     if not any(ch in path for ch in _DISALLOWED_URI_PATH_MAP):
         return None
-    resolved = resolve_href(lookup_dir, value)
+    resolved = _resolve_href(lookup_dir, value)
     if resolved is None or resolved not in present:
         return None
     encoded_path = "".join(_DISALLOWED_URI_PATH_MAP.get(ch, ch) for ch in path)
@@ -855,3 +855,25 @@ def recover_external_links(text: str) -> tuple[str, int]:
             edits.append((node.start, m.end(), new_tag.encode("utf-8")))
 
     return (_apply_byte_edits(raw, edits), len(edits)) if edits else (text, 0)
+
+
+def encode_extended_uri_refs(
+    text: str, lookup_dir: str, present: frozenset[str] | set[str]
+) -> tuple[str, int]:
+    """Percent-encode disallowed literal RFC 3986 path characters (``{``, ``}``,
+    ``|``, ``^``, `` ` ``, ``\\``, etc.) in internal markup references whose
+    archive target exists (issue #308)."""
+    return rewrite_markup_references(
+        text,
+        lambda value, _: encode_extended_uri_ref(value, lookup_dir, present) or value,
+    )
+
+
+def encode_extended_uri_refs_css(
+    text: str, lookup_dir: str, present: frozenset[str] | set[str]
+) -> tuple[str, int]:
+    """Apply extended RFC 3986 path encoding to stylesheet references."""
+    return rewrite_css_references(
+        text,
+        lambda value: encode_extended_uri_ref(value, lookup_dir, present),
+    )

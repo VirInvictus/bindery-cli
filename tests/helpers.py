@@ -1,9 +1,26 @@
 """Shared EPUB fixtures. Malformed tests control the order and compression."""
 
+import json
+import shutil
+import subprocess
 from collections.abc import Iterable, Mapping
+from functools import cache
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from zipfile import ZIP_STORED, ZipFile, ZipInfo
+
+CONTAINER = (
+    '<?xml version="1.0"?><container version="1.0" '
+    'xmlns="urn:oasis:names:tc:opendocument:xmlns:container">'
+    '<rootfiles><rootfile full-path="OEBPS/content.opf" '
+    'media-type="application/oebps-package+xml"/></rootfiles></container>'
+)
+
+PNG_BYTES = (
+    b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01"
+    b"\x08\x02\x00\x00\x00\x90wS\xde\x00\x00\x00\x0cIDATx\x9cc`\x00\x00"
+    b"\x00\x02\x00\x01H\xaf\xa4q\x00\x00\x00\x00IEND\xaeB`\x82"
+)
 
 
 def write_zip(
@@ -51,6 +68,77 @@ def build_epub(
             *entries.items(),
         ),
     )
+
+
+def write_epub(
+    path: Path, files: dict[str, str | bytes], *, dirs: tuple[str, ...] = ()
+) -> Path:
+    """An archive holding exactly `files`, after the mimetype and, unless
+    `files` brings its own, a container that names OEBPS/content.opf."""
+    with ZipFile(path, "w") as z:
+        z.writestr("mimetype", "application/epub+zip", compress_type=ZIP_STORED)
+        if "META-INF/container.xml" not in files:
+            z.writestr("META-INF/container.xml", CONTAINER)
+        for name in dirs:
+            z.writestr(name, b"")
+        for name, data in files.items():
+            z.writestr(name, data)
+    return path
+
+
+@cache
+def epubcheck_usable() -> bool:
+    exe = shutil.which("epubcheck")
+    if not exe:
+        return False
+    try:
+        probe = subprocess.run([exe, "--version"], capture_output=True, timeout=15)
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return probe.returncode == 0
+
+
+def _epubcheck_report(path: Path) -> dict:
+    with TemporaryDirectory() as tmp:
+        out = Path(tmp) / "report.json"
+        subprocess.run(
+            ["epubcheck", str(path), "--json", str(out)],
+            capture_output=True,
+            timeout=120,
+        )
+        return json.loads(out.read_text(encoding="utf-8"))
+
+
+def epubcheck_messages(path: Path) -> list[tuple[str, str]]:
+    """Every fatal and error as an (ID, severity) pair."""
+    return [
+        (m["ID"], m["severity"])
+        for m in _epubcheck_report(path).get("messages", [])
+        if m.get("severity") in ("FATAL", "ERROR")
+    ]
+
+
+def epubcheck_findings(path: Path) -> tuple[int, int, int, set[str]]:
+    """(fatals, errors, warnings, the IDs behind them)."""
+    report = _epubcheck_report(path)
+    checker = report["checker"]
+    codes = {
+        m["ID"]
+        for m in report.get("messages", [])
+        if m.get("severity") in ("FATAL", "ERROR", "WARNING")
+    }
+    return checker["nFatal"], checker["nError"], checker["nWarning"], codes
+
+
+def epubcheck_codes(path: Path) -> tuple[int, int, set[str]]:
+    """(fatals, errors, the IDs behind them)."""
+    report = _epubcheck_report(path)
+    codes = {
+        m["ID"]
+        for m in report.get("messages", [])
+        if m.get("severity") in ("FATAL", "ERROR")
+    }
+    return report["checker"]["nFatal"], report["checker"]["nError"], codes
 
 
 def fake_repair(report):

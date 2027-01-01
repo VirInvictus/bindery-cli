@@ -5,18 +5,14 @@ from __future__ import annotations
 import argparse
 import csv
 import difflib
-import importlib.util
 import json
-import os
 import posixpath
-import re
 import shutil
 import subprocess
 import sys
 import tempfile
 import zipfile
 import zlib
-from collections.abc import Iterable
 from contextlib import closing
 from dataclasses import replace
 from functools import partial
@@ -24,16 +20,31 @@ from itertools import islice
 from pathlib import Path
 
 from . import __version__, fastsweep
-from ._archive import file_sha256, file_sha256_and_size, norm_path
-from ._audit_book import Book
+from ._archive import file_sha256, norm_path
+from ._cli_workbench import (
+    _run_quality,
+    run_capabilities,
+    run_deltas,
+    run_inspect,
+    run_plan_check,
+    run_plan_draft,
+    run_repair_plan,
+    run_search,
+    run_split,
+    run_verify,
+)
 from ._config import ORACLES, ConfigError, config_path, configured_oracle, save_oracle
-from ._graph import build_graph
+from ._doctor import (
+    _probe_version,
+    run_doctor,
+)
+from ._help_json import (
+    _HelpJsonAction,
+)
 from ._iterative import MAX_ATTEMPTS, MAX_SECONDS, repair_iteratively
 from ._oracle_launcher import (
-    MIN_EPUBVERI_VERSION_TEXT,
     OracleSetupError,
     find_epubveri,
-    probe_epubveri,
 )
 from ._phase_reports import (
     _phase1_decisions,
@@ -43,13 +54,12 @@ from ._phase_reports import (
 )
 from ._protection import ProtectedBook
 from ._repair_options import _REPAIR_FLAG_TABLE as _REPAIR_FLAG_TABLE
+from ._repair_options import _REPAIRS as _REPAIRS
 from ._repair_options import (
-    _REPAIR_SPECS,
     _add_repair_flags,
     _flags_from_args,
     fired_repair_specs,
 )
-from ._repair_options import _REPAIRS as _REPAIRS
 from ._repair_options import _can_color_help as _can_color_help
 from ._repair_options import _repair_flag_reference as _repair_flag_reference
 from ._repair_options import render_repairs_doc as render_repairs_doc
@@ -57,14 +67,12 @@ from ._reports import (
     Outcome,
     RepairRecord,
     destination_problem,
-    file_record,
     library_record,
     measured_residual,
-    plan_digest,
+    refuse_destination,
     repair_record,
     report_collision,
-    review_record,
-    write_json,
+    write_json_report,
     write_text,
 )
 from ._ui import available_themes as _ui_available_themes
@@ -75,7 +83,6 @@ from .audit import (
     DEFAULT_MAX_DOC_CHARS,
     DEFAULT_MIN_CHARS,
     DEFAULT_THIN_CHARS,
-    load_book,
     resolve_library_root,
     run_directory,
     run_single,
@@ -110,79 +117,6 @@ from .validate import (
     run_epubveri,
     set_daemon_pool_size,
 )
-
-
-def _write_json_report(destination: str, payload: object) -> bool:
-    path = Path(destination).expanduser()
-    try:
-        write_json(path, payload)
-    except OSError as exc:
-        print(
-            f"error: cannot write --json {path}: {exc.strerror or exc}", file=sys.stderr
-        )
-        return False
-    return True
-
-
-def _refuse_destination(
-    flag: str,
-    destination: str | Path,
-    protected: Iterable[tuple[str, Path]],
-    *,
-    create_parent: bool = False,
-    appends: bool = False,
-) -> bool:
-    """Whether a file a verb is about to write would land on something it must
-    keep: an input, another output, or a Calibre catalogue. Prints the reason.
-
-    `create_parent` is for the verbs that make a missing report directory.
-    `appends` is for writes that go through a hard link instead of replacing
-    the name."""
-    target = Path(destination).expanduser()
-    probe = target
-    if create_parent:
-        while not probe.parent.exists() and probe.parent != probe:
-            probe = probe.parent
-    if problem := destination_problem(probe):
-        print(f"error: cannot write {flag} {destination}: {problem}", file=sys.stderr)
-        return True
-    for kind, path in protected:
-        same = report_collision(target, (path,)) is not None
-        if not same and appends:
-            try:
-                same = target.samefile(path)
-            except OSError:
-                same = False
-        if same:
-            print(
-                f"error: refusing the {flag} destination {destination}: "
-                f"it would overwrite {kind} {path}",
-                file=sys.stderr,
-            )
-            return True
-    resolved = target.resolve()
-    if resolved.name == "metadata.db" and resolved.exists():
-        print(
-            f"error: refusing the {flag} destination {destination}: "
-            f"it would overwrite the library catalogue (metadata.db) {resolved}",
-            file=sys.stderr,
-        )
-        return True
-    return False
-
-
-def _write_workbench_json(destination: str, payload: object) -> bool:
-    """`_write_json_report` for the verbs that create the report directory."""
-    parent = Path(destination).expanduser().parent
-    try:
-        parent.mkdir(parents=True, exist_ok=True)
-    except OSError as exc:
-        print(
-            f"error: cannot write --json {destination}: {exc.strerror or exc}",
-            file=sys.stderr,
-        )
-        return False
-    return _write_json_report(destination, payload)
 
 
 def _epubveri_for_gate(args) -> str | None:
@@ -651,206 +585,6 @@ def _epubs_for_ids(root: Path, id_csv: str) -> list[Path] | None:
     return epubs
 
 
-class _HelpJsonAction(argparse.Action):
-    """The machine surface: dump the complete CLI surface as JSON and exit.
-    Like _HelpRepairsAction, deliberately not a store_true dest, and never
-    colored: the output must stay valid JSON under any environment."""
-
-    def __init__(
-        self,
-        option_strings,
-        dest=argparse.SUPPRESS,
-        default=argparse.SUPPRESS,
-        help=None,
-    ):
-        super().__init__(
-            option_strings=option_strings,
-            dest=dest,
-            default=default,
-            nargs=0,
-            help=help,
-        )
-
-    def __call__(self, parser, namespace, values, option_string=None):
-        payload = {
-            "tool": "bindery",
-            "version": __version__,
-            "exit_contract": {
-                "0": "clean (repair: also probed or written, including partial)",
-                "1": "repair: trouble (refused/failed/unreadable) or "
-                "invocation problem; library/run slices: invocation problem; "
-                "audit: FINDINGS (the inverse contract, per spec.md); "
-                "lock-class refusals (Calibre open at a metadata.db door)",
-                "2": "library/run slices: trouble found (rejected/error/"
-                "unreadable/partial books; a no-change or equal book whose "
-                "sweep measurement found errors or fatals, warnings-only "
-                "stays clean; unscoped phase3 "
-                "sweep); audit: usage/environment errors; argparse usage "
-                "errors; missing vir_tui/cquarry on Python < 3.14",
-                "3": "audit: findings PLUS a failed --json/--tag write",
-                "130": "interrupted",
-                "per_verb": {
-                    "config": "0 displayed or saved; 1 configuration error",
-                    "doctor": "0 always; the output reports diagnostics",
-                    "repair": "0 clean/probed/written (a probe writes "
-                    "nothing, not even the sibling; partial writes, exit 0); "
-                    "1 trouble or invocation problem; never 2",
-                    "audit": "0 clean; 1 findings; 2 usage/environment; "
-                    "3 findings + failed report write",
-                    "library": "0 clean; 2 trouble (rejected/error/"
-                    "unreadable/partial; a measured no-change or equal "
-                    "residual; recovery mode: unresolved journals remain "
-                    "or a guard refused); "
-                    "1 invocation problem (recovery: the environment "
-                    "blocks the door)",
-                    "run phase1": "0 clean; 2 trouble (audit-flagged, "
-                    "rejected, partial, measured no-change or equal residual, "
-                    "accepted repair with remaining errors, error, "
-                    "unreadable); 1 invocation",
-                    "observe": "0 artifact written; 1 invocation problem "
-                    "(no EPUBs, toolchain missing, output inside the scanned "
-                    "root, --against schema mismatch); 2 the census harness "
-                    "failed mid-run",
-                    "run phase3": "the library contract: 0 clean; 2 trouble "
-                    "(rejected/error/unreadable/partial; the library's "
-                    "measured no-change or equal residual rule) and an "
-                    "unscoped sweep; 1 invocation problem",
-                    "fast-sweep": "0 swept (a missing audit row warns on "
-                    "stderr; the books stay candidates; missing optional epubveri "
-                    "warns and falls back to epubcheck); 1 invocation problem "
-                    "(including a failed epubveri version probe)",
-                    "inspect": "0 inspected (a damaged book reports as "
-                    "evidence, not a failure); 1 could not inspect "
-                    "(unreadable archive); 2 usage (missing path, --doc "
-                    "naming no inspected document)",
-                    "verify": "0 compared with no unapproved loss; 1 loss "
-                    "under --strict (unless the candidate digest is "
-                    "approved) or a file that cannot be compared; 2 usage "
-                    "(missing path, --json naming a directory or a "
-                    "non-directory parent)",
-                    "capabilities": "0 emitted the contract; 1 could not "
-                    "open the book; 2 usage (path is not a file)",
-                    "search": "0 searched (no-match is a valid answer, "
-                    "coverage says so, and lists what a slow --regex left "
-                    "unsearched); 1 could not open the book or write --json; 2 "
-                    "usage (path is not a file, pattern does not compile)",
-                    "plan": "draft: 0 written, 1 the book could not be read or "
-                    "the plan written; check: 0 valid, 1 invalid or unreadable; "
-                    "2 usage",
-                    "split": "0 the new EPUB was written; 1 refused, or a file "
-                    "could not be read or written; 2 usage (including an "
-                    "--output that exists)",
-                    "deltas": "0 compared; 1 the --json report could not be "
-                    "written; 2 usage (including a missing record or one that "
-                    "is not EPUBCheck JSON)",
-                    "repair-plan": "0 written; 1 the book could not be read or "
-                    "the plan written; 2 usage (including an unknown repair "
-                    "name or a repair without consent)",
-                    "audit quality": "0 graded, whatever the grade; 1 a book "
-                    "could not be opened or the report written; 2 usage "
-                    "(unlike the other audits, 1 never means findings)",
-                },
-            },
-            "calibre_gates": [
-                "audit --tag",
-                "library --apply --install-to-calibre",
-                "run phase3 (transitively: it wraps library --apply "
-                "--install-to-calibre)",
-                "library --apply --recover",
-                "library --acknowledge-held TX --apply",
-            ],
-            "subcommands": [],
-            "repair_reference": [
-                {
-                    "group": title,
-                    "flags": [
-                        {
-                            "dest": spec.dest,
-                            "summary": spec.summary,
-                            "reference": spec.reference,
-                            "codes": list(spec.codes),
-                        }
-                        for spec in rows
-                    ],
-                }
-                for title, rows in _REPAIR_SPECS.items()
-            ],
-        }
-        subparsers = next(
-            (a for a in parser._actions if isinstance(a, argparse._SubParsersAction)),
-            None,
-        )
-        sub_helps = (
-            {pa.dest: pa.help for pa in subparsers._choices_actions}
-            if subparsers
-            else {}
-        )
-
-        def sub_flags(subparser):
-            out = []
-            for group in subparser._action_groups:
-                for action in group._group_actions:
-                    if action.dest in ("help",):
-                        continue
-                    entry = {
-                        "flags": list(action.option_strings) or [action.dest],
-                        "dest": action.dest,
-                        "help": " ".join((action.help or "").split()),
-                    }
-                    if action.metavar:
-                        met = action.metavar
-                        entry["metavar"] = (
-                            " ".join(met) if isinstance(met, tuple) else met
-                        )
-                    if action.choices:
-                        entry["choices"] = [str(c) for c in action.choices]
-                    out.append(entry)
-            return out
-
-        for name, sub in subparsers.choices.items() if subparsers else []:
-            payload["subcommands"].append(
-                {
-                    "name": name,
-                    "help": " ".join((sub_helps.get(name) or "").split()),
-                    "description": " ".join((sub.description or "").split()),
-                    "flags": sub_flags(sub),
-                    "flag_groups": [
-                        {
-                            "title": group.title,
-                            "flags": [
-                                " ".join((a.help or "").split())
-                                for a in group._group_actions
-                                if a.dest != "help"
-                            ],
-                        }
-                        for group in sub._action_groups
-                        if group.title
-                    ],
-                }
-            )
-            nested = next(
-                (a for a in sub._actions if isinstance(a, argparse._SubParsersAction)),
-                None,
-            )
-            if nested is None:
-                continue
-            nested_helps = {pa.dest: pa.help for pa in nested._choices_actions}
-            entry = payload["subcommands"][-1]
-            entry["subcommands"] = [
-                {
-                    "name": child_name,
-                    "help": " ".join((nested_helps.get(child_name) or "").split()),
-                    "flags": sub_flags(child),
-                }
-                for child_name, child in nested.choices.items()
-            ]
-            if name == "run":
-                # The name this list had before `plan` also had subcommands.
-                entry["slices"] = entry["subcommands"]
-        print(json.dumps(payload, indent=1, sort_keys=True))
-        raise SystemExit(0)
-
-
 def _repair_prerequisites(args, root: Path) -> tuple[Path | None, str | None]:
     backup_dir = Path(args.backup).expanduser() if args.backup else None
     if backup_dir is not None and backup_dir.resolve().is_relative_to(root.resolve()):
@@ -1209,7 +943,7 @@ def run_library(args, *, phase1: bool = False, json_sink: dict | None = None) ->
         ):
             if report:
                 keep_out.append((f"the {flag} report", Path(report).expanduser()))
-        if _refuse_destination("--receipts", args.receipts, keep_out, appends=True):
+        if refuse_destination("--receipts", args.receipts, keep_out, appends=True):
             return 1
     checks: dict[Path, CheckResult] = {}
     digests: dict[Path, str] = {}  # the bytes each sweep measurement describes
@@ -1561,7 +1295,7 @@ def run_library(args, *, phase1: bool = False, json_sink: dict | None = None) ->
             # Issue #227: the internal phase captures ride the sink instead
             # of a temp report file; the public --json writer is unchanged.
             json_sink["payload"] = payload
-        if args.json and not _write_json_report(args.json, payload):
+        if args.json and not write_json_report(args.json, payload):
             reports_written = False
     if not reports_written:
         return 1
@@ -1856,7 +1590,7 @@ def run_repair(args) -> int:
         if epubveri_binary is not None:
             record["oracle"] = "epubveri"
         destination = getattr(args, "json_path", None)
-        return not destination or _write_json_report(destination, record)
+        return not destination or write_json_report(destination, record)
 
     # The #315 plan gate: a --plan pins the bytes, the oracle, and the
     # exact reviewed flag selection; anything stale or unconsented
@@ -2033,43 +1767,6 @@ def _repair_sweep(argv: list[str], *, phase1: bool = False) -> tuple[dict, int]:
     return captured.get("payload") or {}, rc
 
 
-_JAVA_VERSION_RE = re.compile(r'(?:openjdk|java) version "(\d+)(?:\.(\d+))?')
-
-
-def _probe_version(cmd: list[str], timeout: int = 15) -> str | None:
-    """Return the version line, never a JVM environment preamble."""
-    try:
-        r = subprocess.run(
-            cmd,
-            capture_output=True,
-            encoding="utf-8",
-            errors="replace",
-            timeout=timeout,
-        )
-    except (OSError, subprocess.TimeoutExpired, UnicodeError):
-        return None
-    if r.returncode:
-        return None
-    lines = [
-        line.strip()
-        for stream in (r.stdout, r.stderr)
-        for line in stream.splitlines()
-        if line.strip()
-    ]
-    if cmd[0] == "java":
-        # JAVA_TOOL_OPTIONS, JDK_JAVA_OPTIONS and _JAVA_OPTIONS can precede
-        # the actual version on stderr, and may contain sensitive arguments.
-        return next((line for line in lines if _JAVA_VERSION_RE.match(line)), None)
-    return next(
-        (
-            line
-            for line in lines
-            if not line.startswith(("Picked up ", "NOTE: Picked up "))
-        ),
-        None,
-    )
-
-
 def run_config(args) -> int:
     selected = args.oracle
     if selected is None:
@@ -2078,316 +1775,6 @@ def run_config(args) -> int:
     else:
         destination = save_oracle(selected)
     print(f"Repair oracle: {selected}\nConfig: {destination}")
-    return 0
-
-
-# Verbs that need neither the Calibre stack nor a validator.
-_REVIEW_VERBS = (
-    "audit_quality",
-    "capabilities",
-    "deltas",
-    "inspect",
-    "plan",
-    "repair_plan",
-    "search",
-    "split",
-    "verify",
-)
-
-
-def _doctor_capabilities(diagnosis: dict) -> dict:
-    """Report prerequisites, not a promise that a particular book/run will work."""
-    tools = diagnosis["tools"]
-    selected = diagnosis["repair_oracle"]
-    stack = diagnosis["stack"]
-    missing = stack["missing"]
-    library = diagnosis["library"]["found"]
-
-    core = [] if stack["python_supported"] else ["Python 3.12 or newer required"]
-    oracle = [] if selected["available"] else ["selected repair oracle unavailable"]
-    batch = [
-        *(
-            ["Java version probe unavailable"]
-            if not tools["java"]["available"]
-            else []
-            if tools["java"]["source_launcher"] is True
-            else ["Java 11+ source launcher not established"]
-        ),
-        *([] if tools["epubcheck_jar"]["available"] else ["epubcheck JAR unavailable"]),
-    ]
-    full = [f"missing {name}" for name in missing]
-    catalogue = [] if library else ["no discovered metadata.db"]
-
-    def capability(*requirements: list[str]) -> dict:
-        reasons = [reason for group in requirements for reason in group]
-        return {"ready": not reasons, "reasons": reasons}
-
-    census = batch if selected["name"] == "epubcheck" else oracle
-    # The default run also previews repairs, which needs the validator command.
-    preview = oracle if selected["name"] == "epubcheck" else []
-    return {
-        "repair": capability(core, oracle),
-        "directory_library_sweep": capability(core, oracle),
-        "reserialize": capability(
-            core,
-            oracle,
-            [] if tools["html5lib"]["available"] else ["html5lib unavailable"],
-        ),
-        "fast_sweep": capability(core, batch),
-        "observe": capability(core, census, preview),
-        "observe_no_preview": capability(core, census),
-        "warm_epubcheck": capability(core, batch),
-        "audit": capability(core, full),
-        "calibre_library_id": capability(core, full, catalogue, oracle),
-        "calibre_install": capability(core, full, catalogue, oracle),
-        "run_phase1": capability(core, full, oracle),
-        "run_phase3": capability(core, full, catalogue, oracle),
-        **{name: capability(core) for name in _REVIEW_VERBS},
-    }
-
-
-def _collect_doctor() -> dict:
-    """Take one read-only snapshot; both doctor renderers consume it."""
-    problems: list[str] = []
-    try:
-        selected = configured_oracle()
-    except ConfigError as exc:
-        selected = None
-        problems.append(str(exc))
-
-    py = sys.version.split()[0]
-    python_supported = tuple(int(part) for part in py.split(".")[:2]) >= (3, 12)
-    missing = [
-        module
-        for module in ("vir_tui", "cquarry")
-        if importlib.util.find_spec(module) is None
-    ]
-    if not missing:
-        tier = "full"
-    elif py.startswith(("3.12", "3.13")):
-        tier = "core"
-    else:
-        tier = "incomplete"
-        problems.append(
-            f"Missing {', '.join(missing)}. Install Bindery with its full Python 3.14+ dependencies."
-        )
-
-    # An executable on PATH is distinct from a successful version probe.
-    # Keep unknown values as null rather than fabricating a version or path.
-    check_found = epubcheck_available()
-    check_path = shutil.which("epubcheck") if check_found else None
-    check_version = _probe_version(["epubcheck", "--version"]) if check_found else None
-    check_error = None
-    if check_found and check_version is None:
-        check_error = "epubcheck is on PATH but its version probe failed."
-        problems.append(check_error)
-    elif not check_found:
-        check_error = "epubcheck not found on PATH"
-        if selected == "epubcheck":
-            problems.append(
-                "epubcheck is the selected repair oracle and was not found on PATH. "
-                "Install it or select epubveri."
-            )
-
-    # An explicit EPUBCHECK_JAR can make batch commands usable even when the
-    # launcher is absent. Otherwise keep the historical skipped-probe behavior.
-    jar = None
-    jar_error = None
-    jar_checked = check_found or bool(os.environ.get("EPUBCHECK_JAR"))
-    if jar_checked:
-        try:
-            jar = str(fastsweep.find_jar(None))
-        except (fastsweep.FastSweepError, OSError, UnicodeError) as exc:
-            jar_error = str(exc)
-            problems.append(
-                "The batch verbs cannot discover the epubcheck JAR behind the "
-                "launcher. Set EPUBCHECK_JAR to the epubcheck.jar path, or "
-                "pass --jar to fast-sweep. Ordinary repair does not need it."
-            )
-
-    verifier = None
-    veri_error = None
-    try:
-        verifier = probe_epubveri()
-    except OracleSetupError as exc:
-        veri_error = str(exc)
-        if selected == "epubveri":
-            problems.append(veri_error)
-    if verifier is None and veri_error is None and selected == "epubveri":
-        problems.append("epubveri is the selected repair oracle and was not found")
-
-    java_path = shutil.which("java")
-    java_version = _probe_version(["java", "-version"]) if java_path else None
-    java_error = None
-    if java_path and java_version is None:
-        java_error = "java is on PATH but its version probe failed."
-        problems.append(java_error)
-
-    # Batch and warm modes use JEP 330's Java 11+ single-source launcher.
-    # An unrecognized version line is not evidence of this prerequisite.
-    java_major = None
-    if java_version:
-        match = _JAVA_VERSION_RE.match(java_version)
-        if match:
-            java_major = int(match[2] if match[1] == "1" and match[2] else match[1])
-
-    html5lib = importlib.util.find_spec("html5lib") is not None
-    root = resolve_library_root()
-    tools = {
-        "epubcheck": {
-            "found": check_found,
-            "available": check_version is not None,
-            "path": check_path,
-            "version": check_version,
-            "problem": check_error,
-        },
-        "epubcheck_jar": {
-            "checked": jar_checked,
-            "available": jar is not None if jar_checked else None,
-            "path": jar,
-            "problem": jar_error,
-        },
-        "epubveri": {
-            "found": verifier is not None or veri_error is not None,
-            "available": verifier is not None,
-            "path": verifier[0] if verifier else None,
-            "version": verifier[1] if verifier else None,
-            "problem": veri_error,
-        },
-        "java": {
-            "found": java_path is not None,
-            "available": java_version is not None,
-            "path": java_path,
-            "version": java_version,
-            "major": java_major,
-            "source_launcher": java_major >= 11 if java_major is not None else None,
-            "problem": java_error,
-        },
-        "html5lib": {"available": html5lib},
-    }
-    diagnosis = {
-        "schema": "bindery.doctor.v1",
-        "tool": "bindery",
-        "version": __version__,
-        "python": {"version": py, "executable": sys.executable, "minimum": "3.12"},
-        "stack": {
-            "tier": tier,
-            "missing": missing,
-            "python_supported": python_supported,
-        },
-        "tools": tools,
-        "repair_oracle": {
-            "name": selected,
-            "available": tools[selected]["available"]
-            if selected is not None
-            else False,
-            "version": tools[selected]["version"] if selected is not None else None,
-        },
-        "library": {
-            "found": root is not None,
-            "root": str(root) if root is not None else None,
-        },
-        "problems": problems,
-    }
-    diagnosis["capabilities"] = _doctor_capabilities(diagnosis)
-    return diagnosis
-
-
-def _print_doctor(diagnosis: dict) -> None:
-    """Render the existing human-readable diagnostic from the same snapshot."""
-    py = diagnosis["python"]
-    stack = diagnosis["stack"]
-    tools = diagnosis["tools"]
-    selected = diagnosis["repair_oracle"]["name"]
-    print("bindery doctor")
-    print()
-    print(f"python:      {py['version']} (floor 3.12)  [{py['executable']}]")
-    if stack["tier"] == "full":
-        print("stack:       full (vir_tui + cquarry importable)")
-    elif stack["tier"] == "core":
-        print("stack:       stack-free core (vir_tui and cquarry install on 3.14+)")
-        print(
-            "             repair, observe, fast-sweep, config, and directory library sweeps are available"
-        )
-        print(
-            "             audit, run phase1/phase3, library --id, and native Calibre install need the full stack"
-        )
-    else:
-        print("stack:       MISSING (see note)")
-    print()
-
-    check = tools["epubcheck"]
-    if check["found"]:
-        print(
-            f"epubcheck:   {check['version'] or '(version probe failed)'}  [{check['path'] or ''}]"
-        )
-    elif selected == "epubcheck":
-        print("epubcheck:   NOT FOUND (selected repair oracle)")
-    else:
-        print("epubcheck:   NOT FOUND (required for fast-sweep and epubcheck runs)")
-    jar = tools["epubcheck_jar"]
-    if jar["checked"]:
-        if jar["available"]:
-            ready = diagnosis["capabilities"]["fast_sweep"]["ready"]
-            status = "batch verbs ready" if ready else "batch prerequisites incomplete"
-            print(f"epubcheck jar: {jar['path']} ({status})")
-        else:
-            print(f"epubcheck jar: not discoverable ({jar['problem']})")
-
-    veri = tools["epubveri"]
-    if veri["problem"] is not None:
-        print(f"epubveri:    unavailable ({veri['problem']})")
-    elif veri["available"]:
-        print(f"epubveri:    {veri['version']}  [{veri['path']}]")
-    else:
-        print(
-            f"epubveri:    not found (optional, requires {MIN_EPUBVERI_VERSION_TEXT}+)"
-        )
-    print(f"repair oracle: {selected or 'unavailable (invalid config)'}")
-    print()
-
-    java = tools["java"]
-    if java["found"]:
-        print(f"java:        {java['version'] or '(version probe failed)'}")
-    else:
-        print(
-            "java:        not found (optional: runs fall back to the per-book "
-            "epubcheck subprocess)"
-        )
-    if tools["html5lib"]["available"]:
-        print("html5lib:    present (--reserialize works)")
-    else:
-        print(
-            "html5lib:    not installed (optional: only --reserialize needs it; "
-            'uv tool install "bindery-cli[reserialize]")'
-        )
-    print()
-
-    library = diagnosis["library"]
-    if library["found"]:
-        print(f"library:     {library['root']} (metadata.db found)")
-    else:
-        print(
-            "library:     no metadata.db in this directory (run audit/library "
-            "from a Calibre library, or pass a directory to audit)"
-        )
-    print()
-    problems = diagnosis["problems"]
-    if problems:
-        for problem in problems:
-            print(f"problem: {problem}")
-        print(f"\n{len(problems)} problem(s) found; everything else works.")
-    else:
-        print("no problems found for this installation.")
-
-
-def run_doctor(args) -> int:
-    """Diagnose the environment without installing, writing, or failing on findings."""
-    diagnosis = _collect_doctor()
-    if getattr(args, "json_output", False):
-        print(json.dumps(diagnosis, indent=2))
-    else:
-        _print_doctor(diagnosis)
     return 0
 
 
@@ -2531,7 +1918,7 @@ def run_phase1(args) -> int:
         }
         if repair_payload.get("oracle") == "epubveri":
             payload["oracle"] = "epubveri"
-        if not _write_json_report(args.json, payload):
+        if not write_json_report(args.json, payload):
             return 1
 
     # Exit codes per the library contract: a flagged or rejected book is
@@ -2660,7 +2047,7 @@ def run_phase3(args) -> int:
         }
         if repair_payload.get("oracle") == "epubveri":
             payload["oracle"] = "epubveri"
-        if not _write_json_report(args.json, payload):
+        if not write_json_report(args.json, payload):
             return 1
 
     if repair_rc == 1:
@@ -2702,119 +2089,6 @@ def _require_closed_calibre(door: str) -> int:
         )
         return 1
     return 0
-
-
-def _open_book(path: Path, action: str) -> tuple[Book, str, int] | None:
-    """The loaded book with its sha256 and size, or None after one stderr line.
-
-    Hashing and loading fail together here: a file the user cannot read fails
-    at the first open, before the loader's own handling starts."""
-    try:
-        sha, size = file_sha256_and_size(path)
-        return load_book(path), sha, size
-    except Exception as e:
-        reason = " ".join(str(e).split())
-        print(
-            f"error: cannot {action} {path.name}: {type(e).__name__}: {reason}",
-            file=sys.stderr,
-        )
-        return None
-
-
-def _run_quality(args: argparse.Namespace) -> int:
-    """The #288 profile-aware quality grade: one EPUB or a directory of
-    them, read-only, reusing the audit battery's single-pass evidence.
-    Exit codes: 0 graded, 1 the book could not be opened, 2 usage
-    (bad profile, bad validator record, path missing). Never prompts."""
-    from bindery._quality import grade_quality, load_validator_record
-
-    if args.id is not None:
-        print(
-            "error: quality does not accept --id. Pass an EPUB file or directory.",
-            file=sys.stderr,
-        )
-        return 2
-    if args.tag:
-        print(
-            "error: quality is read-only grading; --tag writes, so the "
-            "combination is refused",
-            file=sys.stderr,
-        )
-        return 2
-    try:
-        record = load_validator_record(args.validator_report)
-    except (OSError, ValueError) as e:
-        print(f"error: {e}", file=sys.stderr)
-        return 2
-    root = Path(args.path).expanduser() if args.path else None
-    if root is None:
-        print("error: quality grades a file or a directory of EPUBs.", file=sys.stderr)
-        return 2
-    if root.is_file():
-        books = [root]
-    elif root.is_dir():
-        if record is not None:
-            print(
-                "error: quality --validator-report describes one EPUB; pass a file, not a directory",
-                file=sys.stderr,
-            )
-            return 2
-        books = list(iter_epubs(root))
-        if not books:
-            print(f"error: no EPUB files under {root}.", file=sys.stderr)
-            return 2
-    else:
-        print(f"error: {root} is neither a file nor a directory.", file=sys.stderr)
-        return 2
-    if args.json:
-        if not root.is_file():
-            print(
-                "error: quality --json reports one EPUB; pass a file, not a directory",
-                file=sys.stderr,
-            )
-            return 2
-        inputs = [("the graded EPUB", root)]
-        if args.validator_report:
-            inputs.append(("the validator report", Path(args.validator_report)))
-        if _refuse_destination("--json", args.json, inputs, create_parent=True):
-            return 2
-    rc = 0
-    for path in books:
-        opened = _open_book(path, "grade")
-        if opened is None:
-            rc = 1
-            continue
-        book, sha, size = opened
-        try:
-            result = grade_quality(
-                book,
-                profile_override=args.profile,
-                validator_record=record,
-                max_doc_chars=args.max_doc_chars,
-                min_chars=args.min_chars,
-                thin_chars=args.thin_chars,
-            )
-        except ValueError as e:
-            print(f"error: {e}", file=sys.stderr)
-            return 2
-        envelope = review_record(source=file_record(path, sha, size), grade=result)
-        if args.json and not _write_workbench_json(args.json, envelope):
-            return 1
-        dims = result["dimensions"]
-        known = ", ".join(
-            f"{name}={dims[name]['score']:.0f}" for name in dims if dims[name]["known"]
-        )
-        print(
-            f"{path.name}: grade {result['grade']} ({result['score']:.1f}) "
-            f"profile={result['profile']} confidence={result['confidence']:.2f} "
-            f"[{known}]"
-        )
-        for name, row in dims.items():
-            for reason in row["reasons"][:2]:
-                print(f"    {name}: {reason}")
-        for rec in result["recommendations"][:2]:
-            print(f"    -> {rec}")
-    return rc
 
 
 def run_audit_cmd(args: argparse.Namespace) -> int:
@@ -2906,699 +2180,6 @@ def run_audit_cmd(args: argparse.Namespace) -> int:
         max_doc_chars=max_doc,
         json_path=args.json,
     )
-
-
-def run_inspect(args: argparse.Namespace) -> int:
-    """The read-only structural inspection (#312): one digest-bound
-    evidence graph per book, human tree or --json. Floor-clean: no
-    vir-tui, no cquarry, nothing here writes. A damaged book is
-    inspected like any other -- its damage is evidence, not a refusal --
-    so exit 1 is reserved for files that cannot be opened at all."""
-    path = Path(args.path).expanduser()
-    if not path.is_file():
-        print(f"error: {path} is not a file.", file=sys.stderr)
-        return 2
-    opened = _open_book(path, "inspect")
-    if opened is None:
-        return 1
-    book, sha, size = opened
-    graph = build_graph(book)
-    if args.doc is not None:
-        rows = [row for row in graph["documents"] if row["path"] == args.doc]
-        if not rows:
-            print(
-                f"error: --doc {args.doc!r} names no inspected document.",
-                file=sys.stderr,
-            )
-            return 2
-    envelope = review_record(source=file_record(path, sha, size), graph=graph)
-    if args.json:
-        print(json.dumps(envelope, indent=1))
-        return 0
-    _render_inspect_tree(envelope, doc=args.doc)
-    return 0
-
-
-def run_capabilities(args: argparse.Namespace) -> int:
-    """The restoration-workbench capability contract (#318), read-only
-    and floor-clean like inspect: the profile vocabulary, the operation
-    x feature impact matrix, and the fixture plan, plus -- when a book
-    is named -- its declared profile and every operation's effective
-    classification under that profile's holds."""
-    from bindery._capabilities import capabilities_document
-
-    book = None
-    source = None
-    if args.path is not None:
-        path = Path(args.path).expanduser()
-        if not path.is_file():
-            print(f"error: {path} is not a file.", file=sys.stderr)
-            return 2
-        opened = _open_book(path, "classify")
-        if opened is None:
-            return 1
-        book, sha, size = opened
-        source = file_record(path, sha, size)
-    doc = capabilities_document(book)
-    if source is not None:
-        doc["source"] = source
-    doc["version"] = __version__
-    if args.json:
-        print(json.dumps(doc, indent=1))
-        return 0
-    counts: dict[str, int] = {}
-    for row in doc["operations"]:
-        counts[row["classification"]] = counts.get(row["classification"], 0) + 1
-    print(f"restoration-workbench contract v{doc['contract_version']}")
-    print(
-        f"operations: {len(doc['operations'])} ("
-        + ", ".join(f"{name}: {count}" for name, count in sorted(counts.items()))
-        + ")"
-    )
-    reviewed = [
-        row for row in doc["operations"] if row["family"] != "mechanical-repair"
-    ]
-    if reviewed:
-        print("reviewed surgery:")
-        for row in reviewed:
-            print(f"  {row['operation']} [{row['classification']}]: {row['summary']}")
-    shipped = [row for row in doc["fixtures"] if row["status"] == "shipped"]
-    print(
-        f"fixtures: {len(doc['fixtures'])} planned "
-        f"({len(shipped)} shipped, {len(doc['fixtures']) - len(shipped)} planned lanes)"
-    )
-    if doc.get("profile"):
-        p = doc["profile"]
-        print(f"profile: {p['declared_version'] or 'undeclared'} -> {p['profile']}")
-        if p["variants"]:
-            print(f"  variants: {', '.join(p['variants'])}")
-        for hold in p["holds"]:
-            print(f"  hold: {hold}")
-        downgrades = [
-            row for row in doc["effective"] if row["effective"] != row["declared"]
-        ]
-        if downgrades:
-            print("effective downgrades under holds:")
-            for row in downgrades:
-                print(f"  {row['operation']}: {row['declared']} -> {row['effective']}")
-        else:
-            print("  no effective downgrades under holds")
-    return 0
-
-
-def run_search(args: argparse.Namespace) -> int:
-    """The bounded passage search (#313): hit rows with reproducible
-    locators plus a coverage block that separates no-match from
-    did-not-look. Read-only and floor-clean like inspect."""
-    from bindery._passages import (
-        DEFAULT_CONTEXT_CHARS,
-        DEFAULT_HITS,
-        REGEX_SECONDS,
-        SearchHelperError,
-        search_passages,
-    )
-
-    path = Path(args.path).expanduser()
-    if not path.is_file():
-        print(f"error: {path} is not a file.", file=sys.stderr)
-        return 2
-    if args.json and _refuse_destination(
-        "--json", args.json, [("the searched EPUB", path)], create_parent=True
-    ):
-        return 2
-    opened = _open_book(path, "search")
-    if opened is None:
-        return 1
-    book, sha, size = opened
-    try:
-        result = search_passages(
-            book,
-            args.query,
-            regex=args.regex,
-            case_sensitive=args.case_sensitive,
-            max_hits=args.max_hits if args.max_hits is not None else DEFAULT_HITS,
-            context_chars=(
-                args.context if args.context is not None else DEFAULT_CONTEXT_CHARS
-            ),
-        )
-    except ValueError as e:
-        print(f"error: {e}", file=sys.stderr)
-        return 2
-    except SearchHelperError as e:
-        print(f"error: {e}", file=sys.stderr)
-        return 1
-    envelope = review_record(source=file_record(path, sha, size), result=result)
-    if args.json and not _write_workbench_json(args.json, envelope):
-        return 1
-    coverage = result["coverage"]
-    print(
-        f"query {args.query!r}: {result['matches_total']} hit(s) across "
-        f"{coverage['docs_scanned']}/{coverage['spine_docs']} spine documents"
-    )
-    for hit in result["hits"][:40]:
-        context = " ".join(hit["context"].split())
-        if len(context) > 160:
-            context = context[:160] + "..."
-        heading = hit["heading"] or ""
-        print(
-            f"  {hit['member']}:{hit['offset']}"
-            + (f" [{heading}]" if heading else "")
-            + f" {context}"
-        )
-    shown = len(result["hits"][:40])
-    if result["matches_total"] > shown:
-        print(f"  ... {result['matches_total'] - shown} more (--json FILE carries all)")
-    if coverage["hit_cap_reached"]:
-        print(
-            "  hit cap reached: "
-            f"{coverage['docs_not_scanned_hit_cap']} document(s) after the cap were NOT scanned"
-        )
-    if coverage["time_limit_reached"]:
-        late = coverage["not_scanned_time_limit"]
-        print(
-            f"  the pattern ran past its {REGEX_SECONDS}-second limit: "
-            f"{len(late)} document(s) were NOT searched"
-        )
-        for member in late[:10]:
-            print(f"    {member}")
-        if len(late) > 10:
-            print(f"    ... {len(late) - 10} more (--json FILE carries all)")
-    if coverage["docs_skipped_undecodable"]:
-        print(
-            f"  skipped undecodable: {coverage['docs_skipped_undecodable']} document(s)"
-        )
-    if coverage["no_match"]:
-        print("  no match in any scanned document")
-    return 0
-
-
-def run_deltas(args: argparse.Namespace) -> int:
-    """The per-code finding delta (#315 slice 1): two records in, one
-    bounded classification out."""
-    from bindery._deltas import finding_delta, findings_from_record
-
-    if args.json and _refuse_destination(
-        "--json",
-        args.json,
-        [
-            (f"the {label} record", Path(getattr(args, label)).expanduser())
-            for label in ("before", "after")
-        ],
-        create_parent=True,
-    ):
-        return 2
-    rows = []
-    for label in ("before", "after"):
-        path = Path(getattr(args, label)).expanduser()
-        if not path.is_file():
-            print(f"error: {label} {path} is not a file.", file=sys.stderr)
-            return 2
-        try:
-            record = json.loads(path.read_text(encoding="utf-8"))
-            findings_from_record(record)
-        except (OSError, ValueError, RecursionError) as e:
-            print(f"error: {label} record is unreadable: {e}", file=sys.stderr)
-            return 2
-        rows.append(record)
-    delta = finding_delta(rows[0], rows[1])
-    if args.json and not _write_workbench_json(args.json, delta):
-        return 1
-    counts = delta["counts"]
-    print(
-        f"codes: {delta['total_codes']} "
-        f"(resolved {counts['resolved']}, new {counts['new']}, "
-        f"unmasked {counts['new_unmasked']}, persisting {counts['persisting']})"
-        + (" [TRUNCATED]" if delta["truncated"] else "")
-    )
-    for row in delta["rows"][:40]:
-        locs = ",".join(row["locations"][:3])
-        print(f"  {row['status']:<13} {row['code']:<12} {row['severity']:<8} {locs}")
-    if delta["total_codes"] > 40:
-        print(f"  ... {delta['total_codes'] - 40} more (--json FILE carries all)")
-    return 0
-
-
-def run_repair_plan(args: argparse.Namespace) -> int:
-    """Export a reviewed repair plan (#315): bytes, oracle, flags,
-    expectations, and named consent."""
-    from bindery._deltas import export_plan
-
-    source = Path(args.path).expanduser()
-    if not source.is_file():
-        print(f"error: {source} is not a file.", file=sys.stderr)
-        return 2
-    if _refuse_destination(
-        "--json", args.json, [("the source EPUB", source)], create_parent=True
-    ):
-        return 2
-    flags = [f.strip() for f in args.flags.split(",") if f.strip()]
-    if not flags:
-        print(
-            "error: --flags names no repair; a plan needs at least one", file=sys.stderr
-        )
-        return 2
-    expected = {}
-    for pair in args.expected.split(","):
-        if not pair:
-            continue
-        flag, _, code = pair.partition("=")
-        if not flag or not code:
-            print(
-                f"error: --expected pairs must be FLAG=CODE, got {pair!r}",
-                file=sys.stderr,
-            )
-            return 2
-        expected[flag.strip()] = code.strip()
-    consent = {}
-    for pair in args.consent.split(","):
-        if not pair:
-            continue
-        flag, _, name = pair.partition("=")
-        if not flag.strip() or not name.strip():
-            print(
-                f"error: --consent pairs must be FLAG=NAME, got {pair!r}",
-                file=sys.stderr,
-            )
-            return 2
-        consent[flag.strip()] = name.strip()
-    known = {spec.dest for spec in _REPAIRS}
-    if unknown := sorted({*flags, *expected, *consent} - known):
-        print(
-            f"error: unknown repair(s) {', '.join(unknown)}; write names like "
-            "fix_ids, as `bindery capabilities --json` lists them",
-            file=sys.stderr,
-        )
-        return 2
-    unconsented = [f for f in flags if f not in consent]
-    if unconsented:
-        print(
-            f"error: flags {unconsented} carry no consent entry; every "
-            "flag needs a named human reviewer",
-            file=sys.stderr,
-        )
-        return 2
-    try:
-        plan = export_plan(
-            source_path=source,
-            oracle=args.oracle,
-            oracle_version=args.oracle_version,
-            flags={f: True for f in flags},
-            expected_codes=expected,
-            consent=consent,
-        )
-    except OSError as e:
-        print(f"error: cannot read {source.name}: {e}", file=sys.stderr)
-        return 1
-    if not _write_workbench_json(args.json, plan):
-        return 1
-    print(
-        f"plan written: {len(flags)} flag(s) bound to {source.name} "
-        f"({plan['source_sha256'][:12]}...), oracle {args.oracle} "
-        f"{args.oracle_version}; replay with `bindery repair --plan "
-        f"{args.json}` and the same flags"
-    )
-    return 0
-
-
-def run_plan_draft(args: argparse.Namespace) -> int:
-    """Authoring half of #290: a DRAFT plan from the document's heading
-    anchors. Read-only; approvals stay false because a draft is not a
-    decision."""
-    from bindery._splitplan import PlanError, draft_plan
-
-    path = Path(args.path).expanduser()
-    if not path.is_file():
-        print(f"error: {path} is not a file.", file=sys.stderr)
-        return 2
-    if _refuse_destination(
-        "--json", args.json, [("the source EPUB", path)], create_parent=True
-    ):
-        return 2
-    opened = _open_book(path, "plan")
-    if opened is None:
-        return 1
-    book, sha, _size = opened
-    try:
-        plan = draft_plan(
-            book,
-            doc=args.doc,
-            reviewer=args.reviewer,
-            levels=tuple(int(x) for x in args.levels.split(",") if x),
-        )
-    except (PlanError, ValueError) as e:
-        print(f"error: {e}", file=sys.stderr)
-        return 2
-    plan["source_sha256"] = sha
-    if not _write_workbench_json(args.json, plan):
-        return 1
-    count = len(plan["splits"][0]["boundaries"])
-    print(
-        f"draft plan written: {count} boundary candidate(s) in {args.doc}; "
-        "every one is UNAPPROVED. Edit titles, set approved/approver "
-        "per boundary, then `bindery plan check`."
-    )
-    if skipped := plan["nested_headings_skipped"]:
-        print(
-            f"{skipped} heading(s) skipped: they sit inside another element, "
-            "such as a <div>, and cannot be split points."
-        )
-    return 0
-
-
-def run_plan_check(args: argparse.Namespace) -> int:
-    """Validation half of #290: the plan against the actual bytes."""
-    from bindery._splitplan import PlanError, load_plan, validate_plan
-
-    plan_path = Path(args.plan)
-    source = Path(args.path).expanduser()
-    if not plan_path.is_file() or not source.is_file():
-        print("error: plan and source must both be files.", file=sys.stderr)
-        return 2
-    try:
-        plan = load_plan(plan_path)
-    except PlanError as e:
-        print(f"error: {e}", file=sys.stderr)
-        return 1
-    opened = _open_book(source, "check the plan against")
-    if opened is None:
-        return 1
-    book, sha, _size = opened
-    try:
-        docs = validate_plan(plan, source_sha256=sha, book=book)
-    except (PlanError, ValueError) as e:
-        print(f"INVALID: {e}", file=sys.stderr)
-        return 1
-    boundaries = sum(len(s["boundaries"]) for s in plan["splits"])
-    approved = sum(
-        1 for s in plan["splits"] for b in s["boundaries"] if b.get("approved")
-    )
-    print(
-        f"valid: {boundaries} boundar(y) plan across {len(docs)} document(s) "
-        f"({', '.join(docs)}); {approved} approved, all must be approved "
-        "to run; bound to " + sha[:12] + "..."
-    )
-    return 0
-
-
-def run_split(args: argparse.Namespace) -> int:
-    """Execution half of #291: the validated plan becomes a candidate
-    EPUB. This writes ONE new file; it never installs, never tags, and
-    refuses plans the validator rejects."""
-    from bindery._protection import ProtectedBook
-    from bindery._splitengine import split_book
-    from bindery._splitplan import PlanError, load_plan, validate_plan
-
-    plan_path = Path(args.plan).expanduser()
-    source = Path(args.path).expanduser()
-    output = Path(args.output).expanduser()
-    if not plan_path.is_file() or not source.is_file():
-        print("error: plan and source must both be files.", file=sys.stderr)
-        return 2
-    if os.path.lexists(output):
-        print(
-            f"error: {output} already exists; pick a new candidate path.",
-            file=sys.stderr,
-        )
-        return 2
-    inputs = [("the source EPUB", source), ("the split plan", plan_path)]
-    if _refuse_destination("--output", output, inputs):
-        return 2
-    if args.json and _refuse_destination(
-        "--json",
-        args.json,
-        [*inputs, ("the candidate EPUB", output)],
-        create_parent=True,
-    ):
-        return 2
-    try:
-        plan = load_plan(plan_path)
-    except PlanError as e:
-        print(f"error: {e}", file=sys.stderr)
-        return 1
-    opened = _open_book(source, "split")
-    if opened is None:
-        return 1
-    book, sha, _size = opened
-    try:
-        docs = validate_plan(plan, source_sha256=sha, book=book)
-    except (PlanError, ValueError) as e:
-        print(f"REFUSED: {e}", file=sys.stderr)
-        return 1
-    try:
-        result = split_book(source, plan, docs=docs, output=output)
-    except (ValueError, KeyError, ProtectedBook) as e:
-        print(f"error: the engine refused: {e}", file=sys.stderr)
-        return 1
-    except (OSError, RuntimeError, EOFError, zipfile.BadZipFile, zlib.error) as e:
-        print(f"error: cannot write the candidate: {e}", file=sys.stderr)
-        return 1
-    receipt = review_record(
-        source=file_record(source, sha),
-        plan_sha256=plan_digest(plan),
-        candidate=file_record(output, result.candidate_sha256),
-        result=result.to_dict(),
-    )
-    if args.json and not _write_workbench_json(args.json, receipt):
-        return 1
-    print(
-        f"candidate written: {output} ({len(result.outputs)} outputs, "
-        f"{result.references_rewritten} reference(s) remapped, "
-        f"{result.untouched_entries} entries copied byte-identical)"
-    )
-    print(
-        "next: `bindery verify` the candidate against the source, run "
-        "the epubcheck gate, and only then talk about install. This "
-        "verb stops here by design."
-    )
-    return 0
-
-
-def run_verify(args: argparse.Namespace) -> int:
-    """The source/candidate preservation proof (#314): ordered text
-    alignment, asset inventory, package metadata, markup semantics,
-    linked targets, and nav mapping between two EPUBs. Read-only;
-    floor-clean like inspect (no vir-tui, no cquarry, nothing writes).
-    Exit codes: 0 compared with no unapproved loss, 1 loss detected
-    (strict) or a file that cannot be compared, 2 usage errors. Never
-    prompts."""
-    from ._verify import VerifyRefused, compare_books
-
-    source = Path(args.source).expanduser()
-    candidate = Path(args.candidate).expanduser()
-    for label, path in (("source", source), ("candidate", candidate)):
-        if not path.is_file():
-            print(f"error: {label} {path} is not a file.", file=sys.stderr)
-            return 2
-    if args.max_rows < 0:
-        print("error: --max-rows cannot be negative", file=sys.stderr)
-        return 2
-    if args.json_path and _refuse_destination(
-        "--json",
-        args.json_path,
-        [("the source EPUB", source), ("the candidate EPUB", candidate)],
-    ):
-        return 2
-    try:
-        report = compare_books(
-            source,
-            candidate,
-            strict=args.strict,
-            approve_candidate=args.approve_candidate,
-            max_rows=args.max_rows,
-        )
-    except VerifyRefused as e:
-        print(f"error: cannot compare: {e}", file=sys.stderr)
-        return 1
-    envelope = review_record(report=report)
-    if args.json_path and not _write_json_report(args.json_path, envelope):
-        return 1
-    _render_verify_summary(report)
-    loss = report["verdict"] == "loss"
-    if args.strict and loss and not report["approved"]:
-        print("exit: strict gate refused the candidate.", file=sys.stderr)
-        return 1
-    return 0
-
-
-def _render_verify_summary(report: dict) -> None:
-    """The bounded human view: verdict, the counts that matter, and the
-    first rows of any loss. The full report carries everything."""
-    text = report["text"]
-    assets = report["assets"]
-    src = report["source"]
-    cand = report["candidate"]
-    print(f"source    {src['path']}  sha256 {src['sha256'][:16]}")
-    print(f"candidate {cand['path']}  sha256 {cand['sha256'][:16]}")
-    verdict = report["verdict"]
-    if report["approved"]:
-        verdict += " (approved by candidate digest)"
-    print(
-        f"verdict: {verdict}  units {text['source_units']} -> "
-        f"{text['candidate_units']}  preserved {text['preserved']}  "
-        f"restructured {text['restructured']}  reordered {text['reordered']}"
-    )
-    if text["lost_total"]:
-        print(f"LOST {text['lost_total']} text unit(s):")
-        for row in text["lost"]:
-            snippet = row["text"][:100]
-            print(f"  {row['doc']}#{row['index']} ({row['kind']}): {snippet}")
-        if text["lost_total"] > len(text["lost"]):
-            print(f"  ... {text['lost_total'] - len(text['lost'])} more (see --json)")
-    if text["added_total"]:
-        print(f"added {text['added_total']} text unit(s)")
-    if text["duplicated"]:
-        print(f"duplicated {text['duplicated']} added unit(s)")
-    if text["whitespace_sensitive"]["pre_changed"]:
-        print(
-            f"pre-formatted blocks changed: {text['whitespace_sensitive']['pre_changed']}"
-        )
-    if assets["missing_total"]:
-        print(
-            f"missing images: {assets['missing_total']}  {', '.join(assets['missing'])}"
-        )
-    if assets["changed_total"]:
-        print(
-            f"changed images: {assets['changed_total']}  (cover resize is reported, not gated)"
-        )
-    if assets["added_total"]:
-        print(f"added images: {assets['added_total']}")
-    if report["metadata"]["identical"]:
-        print("metadata: identical")
-    else:
-        print("metadata: differs (see --json)")
-    markup = report["markup"]
-    if markup["losses_total"]:
-        print(f"MARKUP LOSS {markup['losses_total']} unit(s):")
-        for row in markup["losses"]:
-            kinds = ",".join(row["kinds"])
-            print(f"  {row['doc']}#{row['index']} [{kinds}]: {row['text'][:80]}")
-        if markup["losses_total"] > len(markup["losses"]):
-            print(
-                f"  ... {markup['losses_total'] - len(markup['losses'])} more (see --json)"
-            )
-    elif markup["changed_units"]:
-        print(
-            f"markup re-wrapped in {markup['changed_units']} unit(s) (reported, not gated)"
-        )
-    links = report["links"]
-    if links["lost_total"]:
-        print(f"LINK TARGETS LOST {links['lost_total']}:")
-        for row in links["lost"]:
-            print(f"  {row['from_candidate_doc']} -> {row['target']} x{row['missing']}")
-    if links["unmapped_links"]:
-        print(
-            f"coverage: {links['unmapped_links']} link(s) in unmapped documents (see --json)"
-        )
-    nav = report["nav"]
-    if nav["lost_total"]:
-        print(f"NAV ENTRIES LOST {nav['lost_total']}:")
-        for row in nav["lost"]:
-            print(f"  {row['label']} -> {row['target']}")
-    if nav["added_total"]:
-        print(f"nav entries added: {nav['added_total']} (reported, not gated)")
-    if report["multiplicity"]["changed_total"]:
-        print(
-            f"image multiplicity changed: {report['multiplicity']['changed_total']} digest(s) (reported, not gated)"
-        )
-    coverage = text["coverage"]
-    if coverage["source_docs_truncated"] or coverage["candidate_docs_truncated"]:
-        print("coverage: unit budget truncated some documents (see --json)")
-    print(
-        "coverage: rendering fidelity is not compared; markup losses gate, "
-        "re-wrapping is reported"
-    )
-
-
-def _render_inspect_tree(envelope: dict, doc: str | None) -> None:
-    """The human view of the evidence graph: a compact tree, plain text
-    (floor-clean, so no _ui palette here)."""
-    graph = envelope["graph"]
-    source = envelope["source"]
-    print(f"{source['path']}  sha256 {source['sha256'][:16]}  {source['bytes']} bytes")
-    print(f"rootfiles: {', '.join(graph['rootfiles']) or '(none)'}")
-    if not graph["opf_parsed"]:
-        print("package: PARSE FAILED (see coverage)")
-    spine = graph["spine"]
-    resolved = sum(1 for row in spine if row["resolved"])
-    print(f"spine: {len(spine)} itemref(s), {resolved} resolved")
-    for side in ("nav", "ncx"):
-        entry = graph[side]
-        if entry["path"] is None:
-            continue
-        if entry["parsed"] is False:
-            print(f"{side}: {entry['path']}  PARSE FAILED")
-            continue
-        if entry["parsed"] is None:
-            print(f"{side}: {entry['path']}  (unreadable)")
-            continue
-        entries = _count_toc_entries(entry["toc"])
-        depth = _toc_depth(entry["toc"])
-        print(
-            f"{side}: {entry['path']}  ({entries} entr{'y' if entries == 1 else 'ies'}, "
-            f"depth {depth})"
-        )
-    docs = graph["documents"]
-    print(
-        f"documents: {sum(1 for d in docs if d['source'] == 'spine')} spine, "
-        f"{sum(1 for d in docs if d['source'] == 'extra')} off-spine readable"
-    )
-    orphans = graph["orphans"]
-    if orphans["count"]:
-        shown = ", ".join(orphans["records"][:3])
-        more = f" (+{orphans['count'] - 3})" if orphans["count"] > 3 else ""
-        print(f"orphans: {orphans['count']}: {shown}{more}")
-    unlisted = graph["unlisted"]
-    if unlisted["count"]:
-        shown = ", ".join(unlisted["records"][:3])
-        more = f" (+{unlisted['count'] - 3})" if unlisted["count"] > 3 else ""
-        print(f"unlisted entries: {unlisted['count']}: {shown}{more}")
-    dups = graph["duplicates"]
-    print(
-        f"duplicates: archive {dups['archive_names']['count']}, "
-        f"manifest ids {dups['manifest_ids']['count']}, "
-        f"html ids {dups['html_ids']['count']}"
-    )
-    refs = graph["references"]
-    print(
-        f"references: {refs['count']} (unresolved {refs['unresolved']}, "
-        f"external {refs['external']}, in-page {refs['in_page']})"
-    )
-    for row in refs["records"]:
-        if row.get("in_page"):
-            continue
-        if not row.get("external") and not row.get("resolves"):
-            print(f"  unresolved: {row['target']}  <- {row['from']} ({row['kind']})")
-    if doc is not None:
-        row = next(d for d in docs if d["path"] == doc)
-        print(f"document {doc} ({row['source']}):")
-        print(
-            f"  decoded {row['decoded_chars']} chars"
-            + (
-                f", visible {row['visible_chars']}"
-                if row["visible_chars"] is not None
-                else ""
-            )
-        )
-        for heading in row["outline"][:100]:
-            print(
-                f"  {'  ' * (heading['level'] - 1)}h{heading['level']}: {heading['text']}"
-            )
-
-
-def _count_toc_entries(tree: list) -> int:
-    count = 0
-    for node in tree:
-        if node.get("href"):
-            count += 1
-        count += _count_toc_entries(node.get("children") or [])
-    return count
-
-
-def _toc_depth(tree: list) -> int:
-    depth = 0
-    for node in tree:
-        depth = max(depth, 1 + _toc_depth(node.get("children") or []))
-    return depth
 
 
 def run_fast_sweep(args) -> int:

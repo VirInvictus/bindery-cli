@@ -205,7 +205,11 @@ implement.
 | Path | Owns |
 |---|---|
 | `src/bindery/transforms.py` | Pure `str -> (str, int)` text transforms, the regex matchers, and the matcher hardening rules |
-| `src/bindery/epub.py` | `RepairFlags`, `RepairReport`, the archive rewrite, the NCX pipeline, `spine_resolution`, and every opt-in repair's package-level plumbing |
+| `src/bindery/epub.py` | `RepairFlags`, `RepairReport`, the archive rewrite, the per-file repair pipelines, `spine_resolution`, and the census each repair reads. Re-exports the repairs from the four modules below |
+| `src/bindery/_opf_repairs.py` | Repairs to the package document and container.xml: metadata, manifest, spine, and guide (vendored) |
+| `src/bindery/_ncx_repairs.py` | Repairs to the NCX, and the stub entries of an EPUB 3 navigation document (vendored) |
+| `src/bindery/_package_xml.py` | The tag and attribute matchers, namespaces, and strict parses those repairs share (vendored) |
+| `src/bindery/_references.py` | Href decoding, space renames, and the bracket and delimiter encodings (vendored) |
 | `src/bindery/pagination.py` | The page-number strip, and the canonical roman and number grammar (audit imports from it; it vendors into the plugin) |
 | `src/bindery/watermark.py` | The watermark strip |
 | `src/bindery/reserialize.py` | The html5lib rebuild |
@@ -221,7 +225,7 @@ implement.
 | `src/bindery/_protection.py` | The signature and encryption preflight shared by repair and audit |
 | `src/bindery/_checks.py` | Validator counts and the shared acceptance comparison |
 | `src/bindery/_oracle_launcher.py` | Discover validators and share the Java census runner and report parsing |
-| `src/bindery/_reports.py` | Repair outcomes, structured records, and the review verbs' JSON envelope and plan digest |
+| `src/bindery/_reports.py` | Repair outcomes, structured records, the review verbs' JSON envelope, plan digests, and the checks on report destinations |
 | `src/bindery/_iterative.py` | The one-flag-at-a-time retry behind `--iterative` |
 | `src/bindery/_ui.py` | Terminal palette, theme selection, and progress import |
 | `src/bindery/library.py` | The Calibre walk, `atomic_replace`, `make_backup`, `CalibreIdResolver`, `install_format` |
@@ -240,7 +244,10 @@ implement.
 | `src/bindery/_deltas.py` | `deltas`, `repair-plan`, and the `repair --plan` gate (#315) |
 | `src/bindery/_audit_report.py`, `src/bindery/_audit_sections.py` | Verdict lines and the JSON report; the library console sections and the `_LazyUI` proxy |
 | `src/bindery/observe.py` | The whole-library census harness and the `.observe` artifact |
-| `src/bindery/cli.py` | The parser, exit contracts, `process_book`, and the run verbs |
+| `src/bindery/cli.py` | The parser, `process_book`, and the repair, library, run, audit, and sweep verbs |
+| `src/bindery/_cli_workbench.py` | The single-book review verbs: loading, output, and exit codes. Stack-free |
+| `src/bindery/_doctor.py` | `doctor`: tool probes and command readiness |
+| `src/bindery/_help_json.py` | `--help-json` and the per-verb exit contracts |
 | `src/bindery/_repair_options.py`, `src/bindery/_phase_reports.py` | Flag registration, help, keyed acceptance metadata, and acquisition summaries |
 | `plugin/__init__.py`, `scripts/build_plugin.py` | The Bindery Repair Calibre plugin and its builder |
 | `scripts/render_repairs_doc.py` | Regenerates `docs/repairs.md` |
