@@ -344,6 +344,60 @@ class TestFatalOverrides(unittest.TestCase):
             ):
                 grade_quality(book, validator_record=record)
 
+    def test_foreign_empty_arrays_and_conflicting_records_are_refused(self):
+        with tempfile.TemporaryDirectory() as td:
+            book = _chaptered(Path(td) / "a.epub")
+        zero = {"fatal": 0, "error": 0, "warning": 0}
+        finding = {"type": "finding", "severity": "error"}
+        for record in (
+            {"items": []},
+            {"messages": []},
+            {"messages": [{"severity": "suppressed"}]},
+            {"items": [{"type": "notice", "severity": "info"}]},
+            {"tool": "other", "messages": [{"severity": "info"}]},
+            {"messages": [], "checker": {"nFatal": 0, "nError": 1, "nWarning": 0}},
+            {"messages": [], "after": {"fatals": 3, "errors": 12}},
+            {"tool": "epubveri", "convention": "0.8", "items": [finding]},
+            {"tool": "epubveri", "status": "ok", "items": [finding]},
+            {"tool": "epubveri", "inputs": [{"summary": zero, "items": [finding]}]},
+            {"tool": "epubveri", "inputs": [{"summary": zero}], "items": [finding]},
+            {"tool": "epubveri", "items": [finding], "summary": zero},
+        ):
+            with (
+                self.subTest(record=record),
+                self.assertRaisesRegex(ValueError, "validator"),
+            ):
+                grade_quality(book, validator_record=record)
+
+    def test_epubcheck_checker_disambiguates_empty_and_counts_real_messages(self):
+        with tempfile.TemporaryDirectory() as td:
+            book = _chaptered(Path(td) / "a.epub")
+        checker = {"nFatal": 0, "nError": 0, "nWarning": 0}
+        # EPUBCheck uses `items` for manifest resources, not findings.
+        record = {"checker": checker, "messages": [], "items": [{"id": "c1"}]}
+        clean = grade_quality(book, validator_record=record)["dimensions"][
+            "conformance"
+        ]
+        self.assertTrue(clean["known"])
+        self.assertEqual(clean["score"], 100.0)
+        record = {
+            **record,
+            "checker": {**checker, "nError": 1},
+            "messages": [{"severity": "ERROR", "ID": "RSC-005"}],
+        }
+        error = grade_quality(book, validator_record=record)["dimensions"][
+            "conformance"
+        ]
+        self.assertEqual(error["evidence"], ["validator-errors"])
+
+    def test_fixed_layout_preserves_placeholder_signature_without_short_stub(self):
+        book = TestProfiles()._picture_book(
+            declared=True, caption="Content unavailable. " + "A very long notice. " * 50
+        )
+        content = grade_quality(book)["dimensions"]["content"]
+        self.assertIn("placeholder-stubs", content["evidence"])
+        self.assertLess(content["score"], 100)
+
     def test_clean_validator_record_scores_known(self):
         with tempfile.TemporaryDirectory() as td:
             book = _chaptered(Path(td) / "a.epub")

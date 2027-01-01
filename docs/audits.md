@@ -84,12 +84,16 @@ and lowers `confidence`, which says how much of the grade was measured. Supply
 EPUBCheck JSON (`epubcheck book.epub --json epubcheck.json`), epubveri findings
 or a single-input summary, or a Bindery repair record. For a repair, Bindery
 uses the counts after repair if available and the counts before it otherwise.
-Check that the report belongs to the book. An unrecognized or malformed
-record exits 2.
+Check that the report belongs to the book; directory grading refuses a
+single validator report. Nonempty finding excerpts are accepted, but an
+empty list alone does not establish a clean result. Full reports must have
+consistent counts and findings. Unrecognized, contradictory or malformed
+records exit 2.
 
 A profile keeps unusual but valid books from losing marks. `epub2-legacy` and
 `fixed-layout` are detected. Fixed layouts can have little text or page images
-without losing points. Other findings, such as ads, still count.
+without losing points. Other findings, such as ads or real placeholder
+signatures, still count.
 `--profile prose-monolith` suits poetry, reference, and technical books with
 long documents by design. The advisory alone does not recommend a repair.
 Compare grades only between runs with the same profile.

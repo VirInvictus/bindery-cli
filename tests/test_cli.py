@@ -3137,6 +3137,18 @@ class TestQualityCLI(unittest.TestCase):
                     self.assertEqual(out, "")
                     self.assertIn("--id", err)
 
+    def test_quality_refuses_one_validator_report_for_a_directory(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            build(root / "one.epub")
+            build(root / "two.epub")
+            report = root / "report.json"
+            report.write_text('{"fatal": 0, "errors": 0, "warnings": 0}')
+            rc, out, err = self._run(td, "--validator-report", str(report))
+            self.assertEqual(rc, 2)
+            self.assertEqual(out, "")
+            self.assertIn("--validator-report", err)
+
     def test_bad_record_is_a_usage_error_without_a_partial_grade(self):
         with tempfile.TemporaryDirectory() as td:
             book = Path(td) / "book.epub"

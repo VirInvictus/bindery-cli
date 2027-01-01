@@ -175,59 +175,118 @@ def load_validator_record(path: str | None) -> dict[str, Any] | None:
     return data
 
 
-def _validator_counts(record: dict[str, Any]) -> tuple[int, int, int]:
-    """Read one measured result. Missing or malformed counts cannot certify a book."""
-    epubveri = record.get("tool") == "epubveri"
-    if ("messages" in record or "items" in record) and not (
-        epubveri and "inputs" in record
-    ):
-        messages = record.get("messages", record.get("items"))
-        if not isinstance(messages, list):
-            raise ValueError("validator messages or items must be a list")
-        totals = {"fatal": 0, "error": 0, "warning": 0}
-        for message in messages:
-            severity = message.get("severity") if isinstance(message, dict) else None
-            if not isinstance(severity, str):
-                raise ValueError("validator finding is missing its severity")
-            level = severity.lower()
-            if level in totals:
-                totals[level] += 1
-            elif level not in ("info", "usage", "suppressed"):
-                raise ValueError("unknown validator severity")
-        return totals["fatal"], totals["error"], totals["warning"]
+def _finding_counts(
+    findings: object, *, epubveri: bool, allow_empty: bool = False
+) -> tuple[int, int, int]:
+    if not isinstance(findings, list) or (not findings and not allow_empty):
+        raise ValueError("validator findings require a list and evidence when empty")
+    totals = {"fatal": 0, "error": 0, "warning": 0}
+    for finding in findings:
+        if not isinstance(finding, dict) or (
+            epubveri and finding.get("type") != "finding"
+        ):
+            raise ValueError("invalid validator finding")
+        severity = finding.get("severity")
+        if not isinstance(severity, str):
+            raise ValueError("validator finding is missing its severity")
+        level = severity.lower()
+        if level in totals:
+            totals[level] += 1
+        elif level not in ("info", "usage"):
+            raise ValueError("unknown or suppressed validator severity")
+    return totals["fatal"], totals["error"], totals["warning"]
 
-    if epubveri:
-        inputs = record.get("inputs")
+
+def _epubveri_counts(
+    record: dict[str, Any], entry: dict[str, Any]
+) -> tuple[int, int, int]:
+    counts = epubveri_summary_counts(entry.get("summary"))
+    if "summary" in entry and counts is None:
+        raise ValueError("invalid epubveri validator summary")
+    if "items" in entry:
+        measured = _finding_counts(
+            entry["items"], epubveri=True, allow_empty=counts is not None
+        )
+        if counts is not None and measured != counts:
+            raise ValueError("epubveri validator findings disagree with summary")
+        counts = measured
+    if counts is None:
+        raise ValueError("epubveri validator report has no measured findings")
+    verdict = "problems" if counts[0] or counts[1] else "ok"
+    if (
+        record.get("convention", "0.7") != "0.7"
+        or record.get("status", verdict) != verdict
+        or entry.get("status", verdict) != verdict
+    ):
+        raise ValueError("unsupported or inconsistent epubveri validator report")
+    return counts
+
+
+def _validator_counts(record: dict[str, Any]) -> tuple[int, int, int]:
+    """Read one measured result. Missing or conflicting counts cannot certify a book."""
+    tool = record.get("tool")
+    explicit = {"before", "after", "fatal", "fatals", "errors", "warnings"}
+    if tool == "epubveri" and "inputs" in record:
+        inputs = record["inputs"]
         if (
             not isinstance(inputs, list)
             or len(inputs) != 1
             or not isinstance(inputs[0], dict)
+            or record.keys() & (explicit | {"messages", "checker", "items", "summary"})
+            or "summary" not in inputs[0]
         ):
             raise ValueError("epubveri validator report must describe one input")
-        entry = inputs[0]
-        counts = epubveri_summary_counts(entry.get("summary"))
-        if counts is None:
-            raise ValueError("invalid epubveri validator summary")
-        verdict = "problems" if counts[0] or counts[1] else "ok"
+        return _epubveri_counts(record, inputs[0])
+
+    if "messages" in record or "checker" in record:
+        # EPUBCheck includes manifest `items`, not findings. A bare, nonempty
+        # messages excerpt is supported, but an empty array alone establishes
+        # no successful check; require the checker counts for that case.
         if (
-            record.get("convention", "0.7") != "0.7"
-            or record.get("status", verdict) != verdict
-            or entry.get("status", verdict) != verdict
+            tool not in (None, "epubcheck")
+            or record.keys() & (explicit | {"inputs", "summary"})
+            or ("items" in record and "checker" not in record)
         ):
-            raise ValueError("unsupported or inconsistent epubveri validator report")
-    else:
-        # A repair can have a measurement only before the attempted change.
-        nested = "after" in record or "before" in record
-        data = record.get("after") if nested else record
-        if data is None:
-            data = record.get("before")
-        if not isinstance(data, dict) or ("fatal" in data and "fatals" in data):
-            raise ValueError("invalid validator counts")
-        counts = (
-            data.get("fatals", data.get("fatal")),
-            data.get("errors"),
-            data.get("warnings", 0 if nested else None),
+            raise ValueError("ambiguous or unrecognized EPUBCheck validator report")
+        checker = record.get("checker")
+        counts = _finding_counts(
+            record.get("messages"),
+            epubveri=False,
+            allow_empty=isinstance(checker, dict),
         )
+        if "checker" in record:
+            if not isinstance(checker, dict):
+                raise ValueError("invalid EPUBCheck validator counts")
+            measured = tuple(checker.get(k) for k in ("nFatal", "nError", "nWarning"))
+            if any(type(n) is not int or n < 0 for n in measured) or measured != counts:
+                raise ValueError(
+                    "EPUBCheck validator messages disagree with checker counts"
+                )
+        return counts
+
+    if "items" in record or tool == "epubveri":
+        # A single, nonempty excerpt of findings remains a supported input.
+        # Empty items require a complete count summary and the tool identity.
+        if (
+            tool not in (None, "epubveri")
+            or record.keys() & (explicit | {"inputs"})
+            or ("summary" in record and tool != "epubveri")
+        ):
+            raise ValueError("ambiguous or unrecognized epubveri validator report")
+        return _epubveri_counts(record, record)
+
+    # A repair can have a measurement only before the attempted change.
+    nested = "after" in record or "before" in record
+    data = record.get("after") if nested else record
+    if data is None:
+        data = record.get("before")
+    if not isinstance(data, dict) or ("fatal" in data and "fatals" in data):
+        raise ValueError("invalid validator counts")
+    counts = (
+        data.get("fatals", data.get("fatal")),
+        data.get("errors"),
+        data.get("warnings", 0 if nested else None),
+    )
     if any(type(n) is not int or n < 0 for n in counts):
         raise ValueError(
             "expected non-negative integer validator counts for fatal, errors and warnings"
@@ -348,6 +407,11 @@ def grade_quality(
             dims["content"].major_hit(
                 "placeholder-stubs", f"{stub_total} placeholder stub document(s)"
             )
+    elif profile == "fixed-layout" and empty.get("placeholder"):
+        # A signature can occur in a notice too long for the short-stub pool.
+        dims["content"].major_hit(
+            "placeholder-stubs", "placeholder/DRM signature detected in spine content"
+        )
     ocr = analyze_ocr(book)
     if is_ocr_damaged(ocr):
         dims["content"].major_hit("ocr-damage", "OCR conversion damage signals present")

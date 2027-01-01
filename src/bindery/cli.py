@@ -2679,6 +2679,12 @@ def _run_quality(args: argparse.Namespace) -> int:
     if root.is_file():
         books = [root]
     elif root.is_dir():
+        if record is not None:
+            print(
+                "error: quality --validator-report describes one EPUB; pass a file, not a directory",
+                file=sys.stderr,
+            )
+            return 2
         books = list(iter_epubs(root))
         if not books:
             print(f"error: no EPUB files under {root}.", file=sys.stderr)
@@ -3856,7 +3862,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--validator-report",
         default=None,
         metavar="FILE",
-        help="quality mode: score the conformance dimension from a "
+        help="quality mode (one EPUB only): score the conformance dimension from a "
         "validator record a prior sweep wrote (JSON); without it the "
         "dimension is UNKNOWN and lowers confidence",
     )

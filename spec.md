@@ -1845,16 +1845,23 @@ The selected profile applies before scoring. A `fixed-layout` book skips
 the empty, partial, thin-text and image-carrier penalties. Contamination,
 OCR damage and corruption still count. Short captions count as placeholder
 stubs only when the analyzer detects a placeholder signature or repeated
-text. Advisory structure evidence alone produces no repair recommendation.
+text. A recognized placeholder signature outside the short-stub length
+bounds still produces a major content finding. Advisory structure evidence
+alone produces no repair recommendation.
 
-`--validator-report` accepts a JSON object with EPUBCheck `messages`,
-epubveri `items` or a single epubveri input summary, or explicit counts
-(`fatal` or `fatals`, `errors`, `warnings`). An epubveri summary may suppress
-only `info` and `usage`. When present, the convention must be `0.7` and
-report and input statuses must agree with the counts. A Bindery repair record uses
-`after`, falling back to `before` only when `after` is absent or null.
-Repair counts may omit `warnings`, which defaults to zero. Counts must be
-nonnegative integers. Unrecognized or malformed reports exit 2.
+`--validator-report` describes one EPUB; it is refused on directories.
+It accepts EPUBCheck `messages` with matching `checker` severity counts,
+epubveri findings or a single epubveri input summary, or explicit counts
+(`fatal` or `fatals`, `errors`, `warnings`). A nonempty finding excerpt is
+supported, but an empty `messages` or `items` array alone is not a clean
+measurement. EPUBCheck's `items` lists resources, not findings. An epubveri
+summary may suppress only `info` and `usage`. When present, the convention
+must be `0.7` and report and input statuses and any findings must agree
+with the summary; suppressed or unknown finding severities are refused.
+A Bindery repair record uses `after`, falling back to `before` only when
+`after` is absent or null. Repair counts may omit `warnings`, which defaults
+to zero. Counts must be nonnegative integers. Unrecognized, contradictory
+or malformed reports exit 2.
 
 The honesty rules: a missing `--validator-report` leaves the
 conformance dimension UNKNOWN, excluded from the weighted score and
