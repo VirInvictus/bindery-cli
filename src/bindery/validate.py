@@ -30,7 +30,12 @@ from typing import TYPE_CHECKING, NamedTuple
 
 from ._checks import CheckResult as CheckResult
 from ._checks import counts_from_json as _counts_from_json
-from ._checks import first_epubveri_finding, first_error, first_finding
+from ._checks import (
+    epubveri_summary_counts,
+    first_epubveri_finding,
+    first_error,
+    first_finding,
+)
 from ._checks import no_worse as no_worse
 from ._oracle_launcher import JAVA_REPORT_FIELDS, classpath, find_epubcheck_jar
 from ._repair_options import DELIMITER_COUNTER, NO_WORSE_COUNTERS
@@ -139,16 +144,8 @@ def _parse_epubveri_report(
         entry = inputs[0]
         if (entry["path"], entry["status"]) != (path, verdict):
             return None
-        summary = entry["summary"]
-        severities = ("fatal", "error", "warning")
-        counts = [summary[key] for key in severities]
-        suppressed = summary.get("suppressed", [])
-        if (
-            any(type(count) is not int or count < 0 for count in counts)
-            or not isinstance(suppressed, list)
-            or any(level not in ("info", "usage") for level in suppressed)
-            or bool(counts[0] or counts[1]) != bool(status)
-        ):
+        counts = epubveri_summary_counts(entry["summary"])
+        if counts is None or bool(counts[0] or counts[1]) != bool(status):
             return None
         return CheckResult(*counts), entry
     except (ValueError, TypeError, KeyError, AttributeError):

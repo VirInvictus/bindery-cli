@@ -60,6 +60,53 @@ def _chaptered(path: Path, *, chapters: int = 6, version: str = "3.0"):
 
 
 class TestProfiles(unittest.TestCase):
+    def _picture_book(self, *, declared=False, caption=""):
+        opf = _opf(
+            '<item id="page" href="page.xhtml" media-type="application/xhtml+xml"/>',
+            '<itemref idref="page"/>',
+        )
+        if declared:
+            opf = opf.replace(
+                "<metadata/>",
+                '<metadata><meta property="rendition:layout">pre-paginated</meta></metadata>',
+            )
+        page = (
+            f"<html {XHTML_NS}><head/><body>"
+            f'<img src="page.jpg" alt="View"/>{caption}</body></html>'
+        )
+        with tempfile.TemporaryDirectory() as td:
+            return load_book(
+                build_epub(Path(td) / "book.epub", opf, {"page.xhtml": page})
+            )
+
+    def test_declared_fixed_layout_does_not_lose_points_for_empty_pages(self):
+        book = self._picture_book(declared=True)
+        result = grade_quality(book)
+        self.assertEqual(result["profile"], "fixed-layout")
+        content = result["dimensions"]["content"]
+        self.assertEqual(content["score"], 100.0)
+        self.assertEqual(content["evidence"], [])
+        self.assertEqual(content["reasons"], [])
+
+    def test_profile_override_controls_image_and_text_penalties_but_keeps_ads(self):
+        book = self._picture_book(caption="Download your favorite novels today")
+        regular = grade_quality(book)["dimensions"]
+        self.assertIn("thin-text", regular["content"]["evidence"])
+        self.assertIn("scanned-images", regular["presentation"]["evidence"])
+        fixed = grade_quality(book, profile_override="fixed-layout")["dimensions"]
+        self.assertNotIn("scanned-images", fixed["presentation"]["evidence"])
+        self.assertEqual(fixed["content"]["score"], 95.0)
+        self.assertEqual(fixed["content"]["evidence"], ["contamination-ads"])
+        self.assertEqual(len(fixed["content"]["reasons"]), 1)
+
+    def test_a_short_picture_caption_is_not_a_placeholder(self):
+        book = self._picture_book(
+            declared=True, caption="The coast seen from the ridge"
+        )
+        content = grade_quality(book)["dimensions"]["content"]
+        self.assertEqual(content["score"], 100.0)
+        self.assertEqual(content["evidence"], [])
+
     def test_pristine_chaptered_book_is_an_a(self):
         with tempfile.TemporaryDirectory() as td:
             book = _chaptered(Path(td) / "a.epub")
@@ -100,6 +147,10 @@ class TestProfiles(unittest.TestCase):
         )
         self.assertGreater(poetry["score"], reflow["score"])
         self.assertEqual(poetry["profile_source"], "override")
+        self.assertFalse(
+            any(r.startswith("repair:") for r in poetry["recommendations"])
+        )
+        self.assertTrue(any(r.startswith("repair:") for r in reflow["recommendations"]))
 
     def test_unknown_profile_is_a_strict_refusal(self):
         with tempfile.TemporaryDirectory() as td:
@@ -190,6 +241,8 @@ class TestFatalOverrides(unittest.TestCase):
             result = grade_quality(book)
         self.assertEqual(result["grade"], "F")
         self.assertTrue(result["dimensions"]["content"]["fatal"])
+        fixed = grade_quality(book, profile_override="fixed-layout")
+        self.assertTrue(fixed["dimensions"]["content"]["fatal"])
 
     def test_missing_validator_report_is_unknown_not_clean(self):
         with tempfile.TemporaryDirectory() as td:
@@ -209,6 +262,87 @@ class TestFatalOverrides(unittest.TestCase):
             )
         self.assertEqual(result["grade"], "F")
         self.assertTrue(result["dimensions"]["conformance"]["fatal"])
+
+    def test_repair_counts_prefer_after_and_accept_before_if_unmeasured(self):
+        with tempfile.TemporaryDirectory() as td:
+            book = _chaptered(Path(td) / "a.epub")
+        failed = {"fatals": 3, "errors": 12}
+        clean = {"fatals": 0, "errors": 0, "warnings": 0}
+        for record in (
+            {"before": clean, "after": failed},
+            {"before": failed, "after": None},
+            {**failed, "warnings": 0},
+        ):
+            with self.subTest(record=record):
+                result = grade_quality(book, validator_record=record)
+                self.assertEqual(result["grade"], "F")
+                self.assertEqual(
+                    result["dimensions"]["conformance"]["evidence"],
+                    ["validator-errors", "validator-fatal"],
+                )
+
+    def test_epubveri_findings_are_counted(self):
+        with tempfile.TemporaryDirectory() as td:
+            book = _chaptered(Path(td) / "a.epub")
+        for record in (
+            {"items": [{"type": "finding", "severity": "warning"}]},
+            {
+                "tool": "epubveri",
+                "inputs": [{"summary": {"fatal": 0, "error": 0, "warning": 1}}],
+            },
+        ):
+            with self.subTest(record=record):
+                result = grade_quality(book, validator_record=record)
+                conf = result["dimensions"]["conformance"]
+                self.assertEqual(conf["score"], 95.0)
+                self.assertEqual(conf["evidence"], ["validator-warnings"])
+
+    def test_epubveri_summary_must_agree_with_the_report(self):
+        with tempfile.TemporaryDirectory() as td:
+            book = _chaptered(Path(td) / "a.epub")
+        summary = {"fatal": 0, "error": 0, "warning": 0, "suppressed": ["usage"]}
+        entry = {"status": "ok", "summary": summary}
+        report = {
+            "tool": "epubveri",
+            "convention": "0.7",
+            "status": "ok",
+            "inputs": [entry],
+        }
+        result = grade_quality(book, validator_record=report)
+        self.assertEqual(result["dimensions"]["conformance"]["score"], 100.0)
+        for change in (
+            {"convention": "0.8"},
+            {"status": "problems"},
+            {"inputs": [{**entry, "status": "problems"}]},
+            {"inputs": [{"summary": {**summary, "error": 1}}]},
+            {"inputs": [{"summary": {**summary, "suppressed": ["error"]}}]},
+            {"inputs": [{"summary": {**summary, "suppressed": "info"}}]},
+        ):
+            with (
+                self.subTest(change=change),
+                self.assertRaisesRegex(ValueError, "validator"),
+            ):
+                grade_quality(book, validator_record={**report, **change})
+
+    def test_unrecognized_or_malformed_records_are_not_clean(self):
+        with tempfile.TemporaryDirectory() as td:
+            book = _chaptered(Path(td) / "a.epub")
+        for record in (
+            {},
+            {"messages": [None]},
+            {"messages": [{"severity": "unrecognized"}]},
+            {"items": [{}]},
+            {"tool": "epubveri", "inputs": []},
+            {"after": {}, "before": {"fatal": 0, "errors": 0, "warnings": 0}},
+            {"fatal": -1, "errors": 0, "warnings": 0},
+            {"fatal": 0, "errors": "0", "warnings": 0},
+            {"fatal": 0, "errors": 0, "warnings": False},
+        ):
+            with (
+                self.subTest(record=record),
+                self.assertRaisesRegex(ValueError, "validator"),
+            ):
+                grade_quality(book, validator_record=record)
 
     def test_clean_validator_record_scores_known(self):
         with tempfile.TemporaryDirectory() as td:

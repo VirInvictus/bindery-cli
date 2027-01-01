@@ -117,6 +117,21 @@ def first_finding(messages: object) -> dict | None:
     return None
 
 
+def epubveri_summary_counts(summary: object) -> tuple[int, int, int] | None:
+    """Reject partial counts and suppressed findings that affect the verdict."""
+    if not isinstance(summary, dict):
+        return None
+    counts = (summary.get("fatal"), summary.get("error"), summary.get("warning"))
+    suppressed = summary.get("suppressed", [])
+    if (
+        any(type(count) is not int or count < 0 for count in counts)
+        or not isinstance(suppressed, list)
+        or any(level not in ("info", "usage") for level in suppressed)
+    ):
+        return None
+    return counts
+
+
 def first_epubveri_finding(items: object) -> dict | None:
     """`first_finding` for epubveri's convention 0.7 `items` (issue #254)."""
     if not isinstance(items, list):

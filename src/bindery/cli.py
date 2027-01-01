@@ -2654,6 +2654,12 @@ def _run_quality(args: argparse.Namespace) -> int:
     from bindery._audit_book import load_book
     from bindery._quality import grade_quality, load_validator_record
 
+    if args.id is not None:
+        print(
+            "error: quality does not accept --id. Pass an EPUB file or directory.",
+            file=sys.stderr,
+        )
+        return 2
     if args.tag:
         print(
             "error: quality is read-only grading; --tag writes, so the "
@@ -2673,7 +2679,7 @@ def _run_quality(args: argparse.Namespace) -> int:
     if root.is_file():
         books = [root]
     elif root.is_dir():
-        books = sorted(p for p in root.rglob("*.epub") if p.is_file())
+        books = list(iter_epubs(root))
         if not books:
             print(f"error: no EPUB files under {root}.", file=sys.stderr)
             return 2

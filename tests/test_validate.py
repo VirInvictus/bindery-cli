@@ -51,7 +51,7 @@ class TestEpubveriOracle(unittest.TestCase):
             "status": "problems",
             "inputs": [
                 {
-                    "path": str(_BOOK),
+                    "path": str(_BOOK.absolute()),
                     "status": "problems",
                     "summary": {
                         "fatal": 0,

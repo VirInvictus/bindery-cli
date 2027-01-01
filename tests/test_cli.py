@@ -3108,6 +3108,48 @@ class TestAuditChoices(unittest.TestCase):
         self.assertEqual(tuple(mode.choices), (*cli.ALL, "all", "quality"))
 
 
+class TestQualityCLI(unittest.TestCase):
+    def _run(self, *args):
+        out, err = io.StringIO(), io.StringIO()
+        with redirect_stdout(out), redirect_stderr(err):
+            rc = main(["audit", "quality", *args])
+        return rc, out.getvalue(), err.getvalue()
+
+    def test_sweep_skips_caltrash_and_includes_uppercase_suffixes(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            build(root / "first.EPUB")
+            (root / ".caltrash").mkdir()
+            build(root / ".caltrash" / "deleted.epub")
+            rc, out, err = self._run(td)
+        self.assertEqual(rc, 0, err)
+        self.assertIn("first.EPUB: grade", out)
+        self.assertNotIn("deleted.epub", out)
+
+    def test_quality_rejects_library_ids_instead_of_grading_a_different_book(self):
+        with tempfile.TemporaryDirectory() as td:
+            book = Path(td) / "book.epub"
+            build(book)
+            for args in ([], [str(book)]):
+                with self.subTest(args=args):
+                    rc, out, err = self._run(*args, "--id", "42")
+                    self.assertEqual(rc, 2)
+                    self.assertEqual(out, "")
+                    self.assertIn("--id", err)
+
+    def test_bad_record_is_a_usage_error_without_a_partial_grade(self):
+        with tempfile.TemporaryDirectory() as td:
+            book = Path(td) / "book.epub"
+            report = Path(td) / "report.json"
+            build(book)
+            report.write_text('{"messages": [null]}')
+            rc, out, err = self._run(str(book), "--validator-report", str(report))
+        self.assertEqual(rc, 2)
+        self.assertEqual(out, "")
+        self.assertIn("validator", err)
+        self.assertEqual(len(err.splitlines()), 1)
+
+
 class TestAuditIdWiring(unittest.TestCase):
     """The audit --id flag must exist on the console-script subparser and reach
     run_single. v0.19.0 documented --id and shipped run_single, but only the
