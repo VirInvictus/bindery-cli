@@ -47,7 +47,6 @@ from bindery._oracle_launcher import (
     OracleSetupError,
     find_epubcheck_jar,
 )
-from bindery._oracle_launcher import MIN_EPUBVERI_VERSION as MIN_EPUBVERI_VERSION
 from bindery._oracle_launcher import (
     MIN_EPUBVERI_VERSION_TEXT as MIN_EPUBVERI_VERSION_TEXT,
 )

@@ -12,7 +12,7 @@ from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from xml.etree import ElementTree as ET
 
-from ._archive import norm_path
+from ._archive import norm_path, safe_xml_parse
 
 # Publisher font embedding: the head of the font is scrambled but the entry
 # decompresses fine. The ns.adobe.com URI is what ADE-processed files carry;
@@ -59,24 +59,11 @@ def _local(element: ET.Element) -> str:
     return element.tag.rpartition("}")[2] if isinstance(element.tag, str) else ""
 
 
-def _parse(blob: bytes) -> ET.Element | None:
-    """The document element, or None when it is malformed or declares a DTD."""
-    views = [blob.upper()]
-    for encoding in ("utf-16-le", "utf-16-be"):
-        views.append(blob.decode(encoding, "ignore").upper().encode("ascii", "ignore"))
-    if any(b"<!DOCTYPE" in view or b"<!ENTITY" in view for view in views):
-        return None
-    try:
-        return ET.fromstring(blob)
-    except (ET.ParseError, ValueError, LookupError):
-        return None
-
-
 def parse_encryption(
     blob: bytes, names: Iterable[str]
 ) -> tuple[list[Declaration], str | None]:
     """The declared targets, and why the descriptor cannot be fully trusted."""
-    root = _parse(blob)
+    root = safe_xml_parse(blob)
     if root is None or _local(root) != "encryption":
         return [], f"{ENCRYPTION} is unreadable"
     stored = set(names)
@@ -146,7 +133,7 @@ def contradictions(
 
 
 def signature_problem(blob: bytes) -> str | None:
-    root = _parse(blob)
+    root = safe_xml_parse(blob)
     if root is None:
         return f"{SIGNATURES} is unreadable"
     if any(_local(element) == "Signature" for element in root.iter()):

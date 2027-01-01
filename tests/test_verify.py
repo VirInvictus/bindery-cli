@@ -17,6 +17,7 @@ from unittest import mock
 
 from bindery import _verify, cli
 from bindery._audit_book import load_book
+from bindery._graph import build_graph
 from bindery._verify import VerifyRefused, compare_books
 from tests.helpers import build_epub
 
@@ -723,6 +724,31 @@ class TestNcxNavigation(_PairCase):
                 self.assertEqual((rc, report["nav"]["lost_total"]), (1, 1))
         rc, report = self.strict(a, _package(self.root / "none.epub", self.DOCS))
         self.assertEqual((rc, report["nav"]["lost_total"]), (1, 3))
+
+    def test_a_damaged_source_reads_like_its_repaired_copy(self):
+        # Issue #385: the strict navigation trees report a document with a bare
+        # "&" as unparsed, which would hide every entry a repair then lost.
+        points = self._points().replace("Chapter Two", "Salt & Two")
+        ncx = _ncx(points)
+        nav = [("One", "../ch1.xhtml"), ("Salt & Two", "../ch2.xhtml")]
+        for kind, damaged, fixed in (
+            ("ncx", {"ncx": ncx}, {"ncx": ncx.replace(" & ", " &amp; ")}),
+            (
+                "nav",
+                {"nav": nav},
+                {"nav": [(label.replace("&", "&amp;"), href) for label, href in nav]},
+            ),
+        ):
+            with self.subTest(kind=kind):
+                a = _package(self.root / f"{kind}-a.epub", self.DOCS, **damaged)
+                b = _package(self.root / f"{kind}-b.epub", self.DOCS, **fixed)
+                self.assertFalse(build_graph(load_book(a))[kind]["parsed"])
+                found, entries = _verify._nav_entries(load_book(a))
+                self.assertEqual(found, kind)
+                self.assertIn(("Salt & Two", "OEBPS/ch2.xhtml"), entries)
+                self.assertEqual(_verify._nav_entries(load_book(b)), (kind, entries))
+                rc, report = self.strict(a, b)
+                self.assertEqual((rc, report["nav"]["lost_total"]), (0, 0))
 
     def test_a_textless_page_keeps_its_own_identity(self):
         # A plate has no text to align, so nothing maps it but its name.

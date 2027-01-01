@@ -39,10 +39,11 @@ from html.parser import HTMLParser
 from pathlib import Path
 from xml.etree import ElementTree as ET
 
-from ._archive import resolve_href
+from ._archive import file_sha256, resolve_href
 from ._audit_book import _MAX_ENTRY_BYTES, Book, load_book
+from ._graph import cover_paths, manifest_items, scan_content, toc_entries
+from ._reports import file_record
 
-OPF_NS = "{http://www.idpf.org/2007/opf}"
 DC_NS = "{http://purl.org/dc/elements/1.1/}"
 
 # Block elements whose directly-held text forms one comparison unit. A
@@ -511,14 +512,6 @@ def _lis_length(seq: list[int]) -> int:
     return len(tails)
 
 
-def _digest(path: Path) -> str:
-    h = hashlib.sha256()
-    with path.open("rb") as f:
-        for chunk in iter(lambda: f.read(1 << 20), b""):
-            h.update(chunk)
-    return h.hexdigest()
-
-
 def _image_hashes(path: Path) -> dict[str, str]:
     """Name -> sha256 for every image-format entry in the archive. Read
     straight from the file so cover vs noncover stays a package question,
@@ -560,28 +553,6 @@ def _entry_sha256(z: zipfile.ZipFile, name: str, path: Path) -> str:
             f"cannot read image {name!r} in {path}: {type(e).__name__}: {e}"
         ) from e
     return digest.hexdigest()
-
-
-def _cover_paths(book: Book) -> set[str]:
-    """Archive paths the package marks as the cover: the EPUB 2
-    ``meta[name=cover]`` pointer and any EPUB 3 ``cover-image`` property,
-    both resolved to archive members. Nothing here guesses from
-    filenames."""
-    if book.opf is None:
-        return set()
-    base = posixpath.dirname(book.opf_path)
-    ids: set[str] = set()
-    for meta in book.opf.iter(f"{OPF_NS}meta"):
-        if (meta.get("name") or "").lower() == "cover":
-            ids.add(meta.get("content") or "")
-    paths: set[str] = set()
-    for item in book.opf.iter(f"{OPF_NS}item"):
-        props = (item.get("properties") or "").split()
-        if (item.get("id") or "") in ids or "cover-image" in props:
-            href = item.get("href")
-            if href:
-                paths.add(resolve_href(href, base))
-    return paths
 
 
 def _metadata(root: ET.Element | None) -> dict[str, list[str]]:
@@ -762,23 +733,6 @@ def _heading_order(a: list[_Unit], b: list[_Unit]) -> dict:
     }
 
 
-class _HrefGrabber(HTMLParser):
-    """The href harvest for one content document: every ``<a href>`` in
-    document order. Resolution and spine filtering happen outside."""
-
-    def __init__(self) -> None:
-        super().__init__(convert_charrefs=True)
-        self.hrefs: list[str] = []
-
-    def handle_starttag(self, tag, attrs):
-        if tag.lower() != "a":
-            return
-        for name, value in attrs:
-            if (name or "").lower() == "href" and value:
-                self.hrefs.append(value)
-                return
-
-
 def _internal_links(book: Book) -> dict[str, list[str]]:
     """Per spine document, the resolved archive paths of every internal
     link (an href that resolves to a spine member). Fragments are
@@ -788,23 +742,15 @@ def _internal_links(book: Book) -> dict[str, list[str]]:
     out: dict[str, list[str]] = {}
     spine = set(book.spine)
     for doc in book.spine:
-        html = book.docs.get(doc)
+        scan = scan_content(book.docs.get(doc) or "")
         targets: list[str] = []
-        if html is not None:
-            try:
-                grabber = _HrefGrabber()
-                grabber.feed(html)
-                grabber.close()
-            except Exception:
-                grabber = None
-            if grabber is not None:
-                for href in grabber.hrefs:
-                    path = href.split("#", 1)[0]
-                    if not path:
-                        continue
-                    resolved = resolve_href(path, posixpath.dirname(doc) or "")
-                    if resolved in spine:
-                        targets.append(resolved)
+        for href in [] if scan.partial else scan.links:
+            path = href.split("#", 1)[0]
+            if not path:
+                continue
+            resolved = resolve_href(path, posixpath.dirname(doc))
+            if resolved in spine:
+                targets.append(resolved)
         out[doc] = targets
     return out
 
@@ -910,123 +856,16 @@ def _link_compare(
 
 
 def _nav_entries(book: Book) -> tuple[str, list[tuple[str, str]]]:
-    """The book's table of contents as (collapsed label, resolved spine
-    target) pairs: the EPUB 3 nav document's toc list, falling back to
-    the EPUB 2 toc.ncx navMap. Returns ("nav"|"ncx"|"none", entries)."""
-    for kind, text, member, grabber in (
-        ("nav", book.nav_html, book.nav, _NavGrabber()),
-        ("ncx", book.ncx, book.ncx_path, _NcxGrabber()),
-    ):
-        if not text or not member:
-            continue
-        try:
-            grabber.feed(text)
-            grabber.close()
-        except Exception:
-            continue
-        spine = set(book.spine)
-        entries: list[tuple[str, str]] = []
-        for label, href in grabber.entries:
-            path = href.split("#", 1)[0]
-            if not path:
-                continue
-            resolved = resolve_href(path, posixpath.dirname(member))
-            if resolved in spine:
-                entries.append((label, resolved))
-        return kind, entries
-    return "none", []
-
-
-class _NavGrabber(HTMLParser):
-    """The EPUB 3 nav harvest: anchors inside ``<nav epub:type="toc">``
-    (or any <nav> when none declares a type -- single-nav books are the
-    norm). One (label, href) per anchor, depth-first."""
-
-    def __init__(self) -> None:
-        super().__init__(convert_charrefs=True)
-        self.entries: list[tuple[str, str]] = []
-        self._nav_depth = 0
-        self._any_nav_open = False
-        self._anchor_href: str | None = None
-        self._anchor_label: list[str] = []
-
-    def handle_starttag(self, tag, attrs):
-        low = tag.lower()
-        if low == "nav":
-            self._nav_depth += 1
-            self._any_nav_open = True
-            for name, value in attrs:
-                if (name or "").lower() == "epub:type" and value:
-                    tokens = value.lower().split()
-                    if not any(t.endswith("toc") for t in tokens):
-                        self._any_nav_open = False
-                    break
-        elif low == "a" and self._any_nav_open and self._anchor_href is None:
-            for name, value in attrs:
-                if (name or "").lower() == "href":
-                    self._anchor_href = value or ""
-                    self._anchor_label = []
-                    break
-
-    def handle_endtag(self, tag):
-        low = tag.lower()
-        if low == "nav":
-            self._nav_depth = max(0, self._nav_depth - 1)
-            if self._nav_depth == 0:
-                self._any_nav_open = False
-        elif low == "a" and self._anchor_href is not None:
-            label = " ".join("".join(self._anchor_label).split())
-            if label:
-                self.entries.append((label, self._anchor_href))
-            self._anchor_href = None
-            self._anchor_label = []
-
-    def handle_data(self, data):
-        if self._anchor_href is not None:
-            self._anchor_label.append(data)
-
-
-class _NcxGrabber(HTMLParser):
-    """The EPUB 2 toc.ncx harvest: each navPoint's own label and content
-    src, in document order, whichever of the two comes first. Element
-    names match with or without a namespace prefix."""
-
-    def __init__(self) -> None:
-        super().__init__(convert_charrefs=True)
-        # [label, src] per navPoint, and the ones still open
-        self._points: list[list[str | None]] = []
-        self._open: list[list[str | None]] = []
-        self._label: list[str] | None = None
-
-    @property
-    def entries(self) -> list[tuple[str, str]]:
-        return [(label, src) for label, src in self._points if label and src]
-
-    def handle_starttag(self, tag, attrs):
-        low = tag.rpartition(":")[2]
-        if low == "navpoint":
-            point: list[str | None] = [None, None]
-            self._points.append(point)
-            self._open.append(point)
-        elif not self._open:
-            return  # a pageList or navList target, not the table of contents
-        elif low == "navlabel":
-            self._label = []
-        elif low == "content" and self._open[-1][1] is None:
-            self._open[-1][1] = (dict(attrs).get("src") or "").strip()
-
-    def handle_endtag(self, tag):
-        low = tag.rpartition(":")[2]
-        if low == "navpoint" and self._open:
-            self._open.pop()
-        elif low == "navlabel" and self._label is not None:
-            if self._open and self._open[-1][0] is None:
-                self._open[-1][0] = " ".join("".join(self._label).split())
-            self._label = None
-
-    def handle_data(self, data):
-        if self._label is not None:
-            self._label.append(data)
+    """The graph's table-of-contents entries that reach a spine document, as
+    (label, resolved target) pairs."""
+    kind, member, entries = toc_entries(book)
+    spine = set(book.spine)
+    resolved = []
+    for label, href in entries:
+        path = href.split("#", 1)[0]
+        if path and (target := resolve_href(path, posixpath.dirname(member))) in spine:
+            resolved.append((label, target))
+    return kind, resolved
 
 
 def _nav_compare(
@@ -1091,17 +930,11 @@ def _multiplicity_compare(
     change, and only the bytes themselves gate (the asset inventory)."""
 
     def _manifest_counts(book: Book, hashes: dict[str, str]) -> Counter[str]:
-        counts: Counter[str] = Counter()
-        if book.opf is None:
-            return counts
-        base = posixpath.dirname(book.opf_path or "")
-        for item in book.opf.iter(f"{OPF_NS}item"):
-            href = item.get("href")
-            if href and href.lower().endswith(_IMAGE_SUFFIXES):
-                digest = hashes.get(resolve_href(href, base))
-                if digest is not None:
-                    counts[digest] += 1
-        return counts
+        return Counter(
+            hashes[item.path]
+            for item in manifest_items(book.opf, book.opf_path)
+            if item.path in hashes
+        )
 
     counts_a = _manifest_counts(source, source_images)
     counts_b = _manifest_counts(candidate, candidate_images)
@@ -1163,7 +996,7 @@ def compare_books(
         moves,
     ) = _align(a_units, b_units)
 
-    covers = _cover_paths(source) | _cover_paths(candidate)
+    covers = cover_paths(source) | cover_paths(candidate)
     # A cover page may be replaced or removed: its alt text goes with it.
     kept_lost = [u for u in lost if not u.images or not covers.issuperset(u.images)]
     cover_alt_lost = len(lost) - len(kept_lost)
@@ -1175,8 +1008,8 @@ def compare_books(
         1 for u in added if u.kind == "pre"
     )
 
-    source_digest = _digest(source_path)
-    candidate_digest = _digest(candidate_path)
+    source_digest = file_sha256(source_path)
+    candidate_digest = file_sha256(candidate_path)
     source_images = _image_hashes(source_path)
     candidate_images = _image_hashes(candidate_path)
     missing = sorted(set(source_images) - set(candidate_images))
@@ -1247,8 +1080,8 @@ def compare_books(
         verdict = "changed"
 
     return {
-        "source": {"path": str(source_path), "sha256": source_digest},
-        "candidate": {"path": str(candidate_path), "sha256": candidate_digest},
+        "source": file_record(source_path, source_digest),
+        "candidate": file_record(candidate_path, candidate_digest),
         "strict": strict,
         "approved": approved,
         "verdict": verdict,

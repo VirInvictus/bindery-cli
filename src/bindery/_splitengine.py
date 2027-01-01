@@ -56,15 +56,14 @@ from typing import Any
 from urllib.parse import quote, unquote
 from xml.etree import ElementTree as ET
 
-from ._archive import resolve_href
-from ._audit_book import _MAX_ENTRY_BYTES, _safe_xml_parse
+from ._archive import file_sha256, resolve_href, safe_xml_parse
+from ._audit_book import _MAX_ENTRY_BYTES, rootfile_paths
+from ._graph import manifest_items
 from ._protection import require_repairable
 from ._splitplan import scan_document
 from .transforms import _attr_escape, outside_protected_map, outside_raw_text_map
 
 __all__ = ["SplitResult", "split_book"]
-
-OPF_NS = "http://www.idpf.org/2007/opf"
 
 # Members that can point into a content document, by name or declared type.
 _REFERRER_SUFFIXES = (".xhtml", ".html", ".htm", ".xht", ".ncx", ".svg", ".smil")
@@ -155,10 +154,13 @@ def split_book(
         if opf_name is None:
             raise ValueError("no OPF package found; the archive is not an EPUB")
         opf_data = _read(zin, opf_name)
-        package = _safe_xml_parse(opf_data)
+        package = safe_xml_parse(opf_data)
         if package is None:
             raise ValueError(f"the package document {opf_name!r} does not parse")
-        media_types = _media_types(package, opf_name)
+        media_types = {
+            item.path: item.media_type.lower()
+            for item in manifest_items(package, opf_name)
+        }
         require_repairable(zin, media_types)
 
         names = set(zin.namelist())
@@ -278,7 +280,7 @@ def _write_candidate(
                 with zin.open(entry) as reader, zout.open(info, "w") as writer:
                     shutil.copyfileobj(reader, writer)
                 result.untouched_entries += 1
-        result.candidate_sha256 = _file_sha256(temporary)
+        result.candidate_sha256 = file_sha256(temporary)
         if os.path.lexists(output):
             raise ValueError(f"refusing to overwrite {output}; it now exists")
         os.replace(temporary, output)
@@ -313,23 +315,8 @@ def _cut(raw: str, cuts: list[int]) -> tuple[str, list[str], str, str]:
 def _find_opf(zin: zipfile.ZipFile) -> str | None:
     if "META-INF/container.xml" not in zin.namelist():
         return None
-    root = _safe_xml_parse(_read(zin, "META-INF/container.xml"))
-    if root is None:
-        return None
-    for element in root.iter():
-        if element.tag.rsplit("}", 1)[-1] == "rootfile" and element.get("full-path"):
-            return element.get("full-path")
-    return None
-
-
-def _media_types(package: ET.Element, opf_name: str) -> dict[str, str]:
-    base = posixpath.dirname(opf_name)
-    return {
-        resolve_href(item.get("href") or "", base): (
-            item.get("media-type") or ""
-        ).lower()
-        for item in package.iter(f"{{{OPF_NS}}}item")
-    }
+    root = safe_xml_parse(_read(zin, "META-INF/container.xml"))
+    return next(iter(rootfile_paths(root)), None) if root is not None else None
 
 
 def _collect_ids(markup: str) -> list[str]:
@@ -388,14 +375,9 @@ def _fan_out(
     """Replace the doc's manifest item and spine itemref with one per
     output. The tags are edited in place, because serializing the parsed
     package would drop the prefixes of attributes such as `opf:role`."""
-    base = posixpath.dirname(opf_name)
     used = {element.get("id") for element in package.iter()}
     item_id = next(
-        (
-            item.get("id") or ""
-            for item in package.iter(f"{{{OPF_NS}}}item")
-            if resolve_href(item.get("href") or "", base) == doc
-        ),
+        (item.id for item in manifest_items(package, opf_name) if item.path == doc),
         None,
     )
     if item_id is None:
@@ -458,11 +440,3 @@ def _set_attributes(attributes: str, changes: dict[str, str | None]) -> str:
         )
 
     return _ATTR_RE.sub(attribute, attributes)
-
-
-def _file_sha256(path: Path) -> str:
-    digest = hashlib.sha256()
-    with path.open("rb") as f:
-        for chunk in iter(lambda: f.read(1 << 20), b""):
-            digest.update(chunk)
-    return digest.hexdigest()

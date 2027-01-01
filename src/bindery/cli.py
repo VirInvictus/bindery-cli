@@ -5,7 +5,6 @@ from __future__ import annotations
 import argparse
 import csv
 import difflib
-import hashlib
 import importlib.util
 import json
 import os
@@ -25,7 +24,7 @@ from itertools import islice
 from pathlib import Path
 
 from . import __version__, fastsweep
-from ._archive import norm_path
+from ._archive import file_sha256, file_sha256_and_size, norm_path
 from ._audit_book import Book
 from ._config import ORACLES, ConfigError, config_path, configured_oracle, save_oracle
 from ._graph import build_graph
@@ -58,10 +57,13 @@ from ._reports import (
     Outcome,
     RepairRecord,
     destination_problem,
+    file_record,
     library_record,
     measured_residual,
+    plan_digest,
     repair_record,
     report_collision,
+    review_record,
     write_json,
     write_text,
 )
@@ -93,7 +95,6 @@ from .library import (
     CalibreIdResolver,
     FormatInstallError,
     atomic_replace,
-    file_sha256,
     install_format,
     iter_epubs,
     make_backup,
@@ -2703,23 +2704,13 @@ def _require_closed_calibre(door: str) -> int:
     return 0
 
 
-def _file_digest(path: Path) -> tuple[str, int]:
-    digest = hashlib.sha256()
-    size = 0
-    with path.open("rb") as f:
-        for chunk in iter(lambda: f.read(1 << 20), b""):
-            digest.update(chunk)
-            size += len(chunk)
-    return digest.hexdigest(), size
-
-
 def _open_book(path: Path, action: str) -> tuple[Book, str, int] | None:
     """The loaded book with its sha256 and size, or None after one stderr line.
 
     Hashing and loading fail together here: a file the user cannot read fails
     at the first open, before the loader's own handling starts."""
     try:
-        sha, size = _file_digest(path)
+        sha, size = file_sha256_and_size(path)
         return load_book(path), sha, size
     except Exception as e:
         reason = " ".join(str(e).split())
@@ -2806,12 +2797,7 @@ def _run_quality(args: argparse.Namespace) -> int:
         except ValueError as e:
             print(f"error: {e}", file=sys.stderr)
             return 2
-        envelope = {
-            "tool": "bindery",
-            "version": __version__,
-            "source": {"path": str(path), "sha256": sha, "bytes": size},
-            "grade": result,
-        }
+        envelope = review_record(source=file_record(path, sha, size), grade=result)
         if args.json and not _write_workbench_json(args.json, envelope):
             return 1
         dims = result["dimensions"]
@@ -2945,12 +2931,7 @@ def run_inspect(args: argparse.Namespace) -> int:
                 file=sys.stderr,
             )
             return 2
-    envelope = {
-        "tool": "bindery",
-        "version": __version__,
-        "source": {"path": str(path), "sha256": sha, "bytes": size},
-        "graph": graph,
-    }
+    envelope = review_record(source=file_record(path, sha, size), graph=graph)
     if args.json:
         print(json.dumps(envelope, indent=1))
         return 0
@@ -2977,7 +2958,7 @@ def run_capabilities(args: argparse.Namespace) -> int:
         if opened is None:
             return 1
         book, sha, size = opened
-        source = {"path": str(path), "sha256": sha, "bytes": size}
+        source = file_record(path, sha, size)
     doc = capabilities_document(book)
     if source is not None:
         doc["source"] = source
@@ -3066,12 +3047,7 @@ def run_search(args: argparse.Namespace) -> int:
     except SearchHelperError as e:
         print(f"error: {e}", file=sys.stderr)
         return 1
-    envelope = {
-        "tool": "bindery",
-        "version": __version__,
-        "source": {"path": str(path), "sha256": sha, "bytes": size},
-        "result": result,
-    }
+    envelope = review_record(source=file_record(path, sha, size), result=result)
     if args.json and not _write_workbench_json(args.json, envelope):
         return 1
     coverage = result["coverage"]
@@ -3330,7 +3306,7 @@ def run_split(args: argparse.Namespace) -> int:
     refuses plans the validator rejects."""
     from bindery._protection import ProtectedBook
     from bindery._splitengine import split_book
-    from bindery._splitplan import PlanError, load_plan, plan_digest, validate_plan
+    from bindery._splitplan import PlanError, load_plan, validate_plan
 
     plan_path = Path(args.plan).expanduser()
     source = Path(args.path).expanduser()
@@ -3376,14 +3352,12 @@ def run_split(args: argparse.Namespace) -> int:
     except (OSError, RuntimeError, EOFError, zipfile.BadZipFile, zlib.error) as e:
         print(f"error: cannot write the candidate: {e}", file=sys.stderr)
         return 1
-    receipt = {
-        "tool": "bindery",
-        "version": __version__,
-        "source": {"path": str(source), "sha256": sha},
-        "plan_sha256": plan_digest(plan),
-        "candidate": {"path": str(output), "sha256": result.candidate_sha256},
-        "result": result.to_dict(),
-    }
+    receipt = review_record(
+        source=file_record(source, sha),
+        plan_sha256=plan_digest(plan),
+        candidate=file_record(output, result.candidate_sha256),
+        result=result.to_dict(),
+    )
     if args.json and not _write_workbench_json(args.json, receipt):
         return 1
     print(
@@ -3435,7 +3409,7 @@ def run_verify(args: argparse.Namespace) -> int:
     except VerifyRefused as e:
         print(f"error: cannot compare: {e}", file=sys.stderr)
         return 1
-    envelope = {"tool": "bindery", "version": __version__, "report": report}
+    envelope = review_record(report=report)
     if args.json_path and not _write_json_report(args.json_path, envelope):
         return 1
     _render_verify_summary(report)

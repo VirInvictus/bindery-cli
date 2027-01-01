@@ -292,9 +292,9 @@ def _headings_for(book: Book, doc: str) -> list[str]:
     documents; the outline scan is the graph's, rebuilt here only when
     the caller did not hand one in (single scan per document, cached by
     the caller when searching repeatedly)."""
-    from bindery._graph import _scan_doc
+    from bindery._graph import scan_content
 
     text = book.docs.get(doc) or ""
     if not text:
         return []
-    return [h.get("text", "") for h in _scan_doc(text).headings]
+    return [h.get("text", "") for h in scan_content(text).headings]

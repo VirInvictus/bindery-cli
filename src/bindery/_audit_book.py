@@ -10,7 +10,7 @@ from pathlib import Path
 from xml.etree import ElementTree as ET
 
 from . import _protection
-from ._archive import norm_path, resolve_href
+from ._archive import norm_path, resolve_href, safe_xml_parse
 from .transforms import visible_text as _visible_text
 
 CONTAINER_NS = {"c": "urn:oasis:names:tc:opendocument:xmlns:container"}
@@ -200,35 +200,14 @@ CONTENT_EXTS = (".xhtml", ".html", ".htm")
 # is prose, not an unknown binary.
 _CONTENT_MEDIA_TYPES = ("application/xhtml+xml", "text/html")
 
-# a stand-in root for a refused metadata parse: iter() over it is empty
-_ET_EMPTY = ET.Element("empty")
 
-
-def _has_dtd(blob: bytes) -> bool:
-    """A DOCTYPE or ENTITY declaration in any spelling xml.etree accepts.
-    The v0.43.0 scan read only the first 4 KiB as ASCII, so a declaration
-    behind a long leading comment or encoded as UTF-16 slipped through into
-    the parser (issue #52)."""
-    views = [blob.upper()]
-    for encoding in ("utf-16-le", "utf-16-be"):
-        views.append(blob.decode(encoding, "ignore").upper().encode("ascii", "ignore"))
-    return any(b"<!DOCTYPE" in v or b"<!ENTITY" in v for v in views)
-
-
-def _safe_xml_parse(blob: bytes | None):
-    """xml.etree parse for UNTRUSTED metadata files, stdlib-hardened: a
-    DOCTYPE or ENTITY declaration anywhere in the blob is refused before
-    parsing, which is defusedxml's entity protection without the
-    dependency. Returns None for a refused or unparseable blob; callers
-    treat that exactly like a missing file."""
-    if blob is None:
-        return None
-    if _has_dtd(blob):
-        return None
-    try:
-        return ET.fromstring(blob)
-    except Exception:
-        return None
+def rootfile_paths(container: ET.Element) -> list[str]:
+    """Every package path a parsed container.xml declares, in order."""
+    return [
+        path
+        for el in container.findall(".//c:rootfile", CONTAINER_NS)
+        if (path := el.get("full-path"))
+    ]
 
 
 def _sidecar_calibre_id(opf_text: bytes | None) -> str | None:
@@ -467,7 +446,7 @@ def load_book(path: Path) -> Book:
                 ncx=None,
                 nav_html="",
             )
-        container = _safe_xml_parse(container_blob)
+        container = safe_xml_parse(container_blob)
         if container is None:
             # A container that PARSES but was refused (DOCTYPE/ENTITY
             # declarations: untrusted-XML policy, v0.43.0) or is otherwise
@@ -497,15 +476,11 @@ def load_book(path: Path) -> Book:
         opf_path = rootfile.get("full-path") if rootfile is not None else None
         # every declared rootfile, in order: multiple-rootfile books are
         # real (the inspect graph reports them), load_book reads the first
-        rootfiles = [
-            el.get("full-path")
-            for el in container.findall(".//c:rootfile", CONTAINER_NS)
-            if el.get("full-path")
-        ]
+        rootfiles = rootfile_paths(container)
         if not opf_path:
             raise ValueError("container.xml has no rootfile")
         opf_text = _read(opf_path)
-        opf = _safe_xml_parse(opf_text)
+        opf = safe_xml_parse(opf_text)
         if opf is None:
             # same shell-book outcome for a refused/unparseable OPF
             obfuscated = _readable_obfuscated()

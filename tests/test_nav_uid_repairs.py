@@ -175,6 +175,14 @@ class FixNcxStructureTests(unittest.TestCase):
             self.assertEqual(n, 1, bad_toc)
             self.assertIn('toc="ncx"', out)
             self.assertEqual(epub.fix_spine_toc_stale(out), (out, 0))
+        # Both flags write the same attribute, whatever the id needs escaped.
+        for item_id in ("ncx", "a&amp;b"):
+            opf = base_opf.format(
+                items=one_ncx.replace('"ncx"', f'"{item_id}"'), toc=""
+            )
+            wired = epub.fix_spine_toc_ref(opf)
+            self.assertIn(f'<spine toc="{item_id}">', wired[0])
+            self.assertEqual(epub.fix_spine_toc_stale(opf), wired)
         # Valid toc stays untouched
         valid_opf = base_opf.format(items=one_ncx, toc=' toc="ncx"')
         self.assertEqual(epub.fix_spine_toc_stale(valid_opf), (valid_opf, 0))

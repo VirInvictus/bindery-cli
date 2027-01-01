@@ -26,7 +26,6 @@ from bindery.epub import (
     fix_manifest_ids,
     prune_missing_manifest_items,
     repair_epub,
-    spine_dangles,
     spine_resolution,
 )
 from bindery.validate import CheckResult
@@ -56,6 +55,11 @@ def _opf(items: str, refs: str) -> str:
         f"<manifest>{items}</manifest>"
         f"<spine>{refs}</spine></package>"
     )
+
+
+def spine_dangles(src: Path) -> int | None:
+    resolution = spine_resolution(src)
+    return None if resolution is None else resolution.dangles
 
 
 class _TempBook(unittest.TestCase):

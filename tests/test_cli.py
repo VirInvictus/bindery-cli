@@ -5281,7 +5281,7 @@ class TestUnreadableWorkbenchInputs(unittest.TestCase):
         for argv in self._book_verbs(self.book):
             with (
                 self.subTest(verb=argv[:2]),
-                mock.patch.object(cli, "_file_digest", side_effect=denied),
+                mock.patch.object(cli, "file_sha256_and_size", side_effect=denied),
             ):
                 self.assertIn("Permission denied", self._one_line(argv, 1))
 
@@ -5338,8 +5338,8 @@ class TestUnreadableWorkbenchInputs(unittest.TestCase):
                 argv = [*base, "--flags", flags, "--consent", consent, *extra]
                 self.assertIn(needle, self._one_line(argv, 2))
         argv = [*base, "--flags", "fix_ids", "--consent", "fix_ids=R"]
-        with mock.patch.object(
-            Path, "read_bytes", side_effect=PermissionError(13, "no")
+        with mock.patch(
+            "bindery._deltas.file_sha256", side_effect=PermissionError(13, "no")
         ):
             self.assertIn("cannot read book.epub", self._one_line(argv, 1))
         self.assertEqual(self.plan.read_text(), before)

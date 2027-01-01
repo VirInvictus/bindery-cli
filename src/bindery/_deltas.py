@@ -28,12 +28,13 @@ they were.
 
 from __future__ import annotations
 
-import hashlib
-import json
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
+
+from ._archive import file_sha256
+from ._reports import plan_digest
 
 PLAN_VERSION = 1
 _MAX_ROWS = 400
@@ -46,7 +47,6 @@ __all__ = [
     "finding_delta",
     "export_plan",
     "replay_plan",
-    "plan_digest",
 ]
 
 
@@ -204,7 +204,7 @@ def export_plan(
     """Build the plan record. `consent` maps flag name -> the human who
     reviewed it; a flag without consent is a refusal at replay (the
     module never consents on anyone's behalf)."""
-    digest = hashlib.sha256(source_path.read_bytes()).hexdigest()
+    digest = file_sha256(source_path)
     return {
         "plan_version": PLAN_VERSION,
         "source_sha256": digest,
@@ -214,11 +214,6 @@ def export_plan(
         "expected": {k: str(v) for k, v in expected_codes.items()},
         "consent": {k: str(v) for k, v in consent.items()},
     }
-
-
-def plan_digest(plan: dict[str, Any]) -> str:
-    payload = json.dumps(plan, sort_keys=True, ensure_ascii=False)
-    return hashlib.sha256(payload.encode("utf-8")).hexdigest()
 
 
 def replay_plan(
@@ -240,7 +235,7 @@ def replay_plan(
             f"plan_version {plan.get('plan_version')!r} is not "
             f"{PLAN_VERSION}; re-export the plan"
         )
-    digest = hashlib.sha256(source_path.read_bytes()).hexdigest()
+    digest = file_sha256(source_path)
     if plan.get("source_sha256") != digest:
         raise PlanError(
             "the plan is stale: its source_sha256 does not match the file on disk"

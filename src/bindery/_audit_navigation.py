@@ -7,8 +7,8 @@ import os
 import re
 from xml.etree import ElementTree as ET
 
-from ._archive import resolve_href
-from ._audit_book import OPF_NS, Book, _safe_xml_parse
+from ._archive import resolve_href, safe_xml_parse
+from ._audit_book import OPF_NS, Book
 from .transforms import _scan_doctype_span, fix_named_entities
 
 
@@ -71,7 +71,7 @@ def _parse_navigation_xml(markup: str) -> ET.Element | None:
     if span is not None:
         markup = markup[: span[0]] + markup[span[1] :]
     markup, _ = fix_named_entities(markup)
-    return _safe_xml_parse(markup.encode("utf-8"))
+    return safe_xml_parse(markup.encode("utf-8"))
 
 
 def _toc_labels_from_nav(nav_html: str) -> list[tuple[str, str]]:
