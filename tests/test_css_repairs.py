@@ -3,9 +3,6 @@ normalization (#294), and missing CSS image / inline font-face repairs (#295).""
 
 from __future__ import annotations
 
-import json
-import shutil
-import subprocess
 import tempfile
 import unittest
 import zipfile
@@ -13,13 +10,7 @@ from pathlib import Path
 
 from bindery import _css_repairs, epub
 from bindery.epub import RepairFlags, repair_epub
-
-CONTAINER = (
-    '<?xml version="1.0"?><container version="1.0" '
-    'xmlns="urn:oasis:names:tc:opendocument:xmlns:container">'
-    '<rootfiles><rootfile full-path="OEBPS/content.opf" '
-    'media-type="application/oebps-package+xml"/></rootfiles></container>'
-)
+from tests.helpers import epubcheck_codes, epubcheck_usable, write_epub
 
 DOC2 = (
     '<?xml version="1.0" encoding="utf-8"?>'
@@ -51,56 +42,6 @@ OPF2 = (
     '<item id="css" href="style.css" media-type="text/css"/>'
     '</manifest><spine toc="ncx"><itemref idref="c1"/></spine></package>'
 )
-
-PNG_BYTES = (
-    b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01"
-    b"\x08\x02\x00\x00\x00\x90wS\xde\x00\x00\x00\x0cIDATx\x9cc`\x00\x00"
-    b"\x00\x02\x00\x01H\xaf\xa4q\x00\x00\x00\x00IEND\xaeB`\x82"
-)
-
-
-def _write_epub(path: Path, files: dict[str, str | bytes]) -> Path:
-    with zipfile.ZipFile(path, "w") as z:
-        z.writestr("mimetype", "application/epub+zip", compress_type=zipfile.ZIP_STORED)
-        z.writestr("META-INF/container.xml", CONTAINER)
-        for name, data in files.items():
-            z.writestr(name, data)
-    return path
-
-
-def _epubcheck_usable() -> bool:
-    if not shutil.which("epubcheck"):
-        return False
-    try:
-        res = subprocess.run(
-            ["epubcheck", "--version"],
-            capture_output=True,
-            text=True,
-            timeout=15,
-            check=False,
-        )
-    except (OSError, subprocess.SubprocessError):
-        return False
-    return res.returncode == 0
-
-
-def _epubcheck_codes(path: Path) -> tuple[int, int, set[str]]:
-    with tempfile.TemporaryDirectory() as tmp:
-        out = Path(tmp) / "report.json"
-        subprocess.run(
-            ["epubcheck", str(path), "--json", str(out)],
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-        data = json.loads(out.read_text(encoding="utf-8"))
-    checker = data["checker"]
-    codes = {
-        m["ID"]
-        for m in data.get("messages", [])
-        if m.get("severity") in ("FATAL", "ERROR")
-    }
-    return checker["nFatal"], checker["nError"], codes
 
 
 class FixCssSyntaxTests(unittest.TestCase):
@@ -136,7 +77,7 @@ class FixCssSyntaxTests(unittest.TestCase):
                 "</head>",
                 "<style>/*<![CDATA[*/p { color: red;/*]]>*/</style></head>",
             )
-            src = _write_epub(
+            src = write_epub(
                 Path(tmp) / "in.epub",
                 {
                     "OEBPS/content.opf": OPF2,
@@ -184,7 +125,7 @@ class FixLegacyCssTests(unittest.TestCase):
             '<p style="color: grey; border: 1px solid currentColor;">Hello world.</p>',
         )
         with tempfile.TemporaryDirectory() as tmp:
-            src = _write_epub(
+            src = write_epub(
                 Path(tmp) / "in2.epub",
                 {
                     "OEBPS/content.opf": OPF2,
@@ -206,7 +147,7 @@ class FixLegacyCssTests(unittest.TestCase):
         self.assertEqual(_css_repairs.fix_legacy_epub2_css(css), (css, 0))
         with tempfile.TemporaryDirectory() as tmp:
             opf3 = OPF2.replace('version="2.0"', 'version="3.0"')
-            src = _write_epub(
+            src = write_epub(
                 Path(tmp) / "in3.epub",
                 {
                     "OEBPS/content.opf": opf3,
@@ -253,9 +194,7 @@ class CssValuesKeepTheirMeaning(unittest.TestCase):
         css = 'p { background-image: url("//example.com/a.png"); }'
         for images in ({}, {"a.png": "OEBPS/img/a.png"}):
             self.assertEqual(
-                _css_repairs.fix_missing_css_images(
-                    css, "OEBPS", frozenset(), images, epub._resolve_href
-                ),
+                _css_repairs.fix_missing_css_images(css, "OEBPS", frozenset(), images),
                 (css, {}),
             )
 
@@ -303,9 +242,7 @@ class FixCssImagesTests(unittest.TestCase):
         )
         present = frozenset({"OEBPS/live.png", "OEBPS/img/moved.png"})
         unique = _css_repairs.collect_unique_archive_images(sorted(present))
-        out, counts = _css_repairs.fix_missing_css_images(
-            css, "OEBPS", present, unique, epub._resolve_href
-        )
+        out, counts = _css_repairs.fix_missing_css_images(css, "OEBPS", present, unique)
         self.assertEqual(counts.get("css_image_refs_recovered"), 1)
         self.assertEqual(counts.get("css_missing_images_fixed"), 2)
         self.assertIn('background-image: url("live.png"), none;', out)
@@ -317,9 +254,7 @@ class FixCssImagesTests(unittest.TestCase):
         self.assertIn('url("https://example.com/a.png")', out)
         # Idempotent
         self.assertEqual(
-            _css_repairs.fix_missing_css_images(
-                out, "OEBPS", present, unique, epub._resolve_href
-            ),
+            _css_repairs.fix_missing_css_images(out, "OEBPS", present, unique),
             (out, {}),
         )
 
@@ -333,7 +268,7 @@ class FixCssImagesTests(unittest.TestCase):
                 "<body><div style=\"background: #eee url('absent.png') no-repeat\">Hi</div>"
                 "</body></html>"
             )
-            src = _write_epub(
+            src = write_epub(
                 Path(tmp) / "in.epub",
                 {
                     "OEBPS/content.opf": OPF2,
@@ -353,13 +288,13 @@ class FixCssImagesTests(unittest.TestCase):
             self.assertIn('style="background: #eee none no-repeat"', c1)
 
 
-@unittest.skipUnless(_epubcheck_usable(), "epubcheck not usable")
+@unittest.skipUnless(epubcheck_usable(), "epubcheck not usable")
 class Batch3EpubcheckIntegrationTests(unittest.TestCase):
     """Real EPUBCheck verification by rule ID for #293 and #295."""
 
     def test_epubcheck_clears_css008_and_rsc007_css_images(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
-            src_syn = _write_epub(
+            src_syn = write_epub(
                 Path(tmp) / "syn.epub",
                 {
                     "OEBPS/content.opf": OPF2,
@@ -369,12 +304,12 @@ class Batch3EpubcheckIntegrationTests(unittest.TestCase):
                 },
             )
             dst_syn = Path(tmp) / "syn_out.epub"
-            _, _, bcodes = _epubcheck_codes(src_syn)
+            _, _, bcodes = epubcheck_codes(src_syn)
             self.assertIn("CSS-008", bcodes)
             repair_epub(src_syn, dst_syn, RepairFlags(fix_css_syntax=True))
-            self.assertEqual(_epubcheck_codes(dst_syn), (0, 0, set()))
+            self.assertEqual(epubcheck_codes(dst_syn), (0, 0, set()))
 
-            src_img = _write_epub(
+            src_img = write_epub(
                 Path(tmp) / "img.epub",
                 {
                     "OEBPS/content.opf": OPF2,
@@ -387,10 +322,10 @@ class Batch3EpubcheckIntegrationTests(unittest.TestCase):
                 },
             )
             dst_img = Path(tmp) / "img_out.epub"
-            _, _, icodes = _epubcheck_codes(src_img)
+            _, _, icodes = epubcheck_codes(src_img)
             self.assertIn("RSC-007", icodes)
             repair_epub(src_img, dst_img, RepairFlags(fix_css_images=True))
-            self.assertEqual(_epubcheck_codes(dst_img), (0, 0, set()))
+            self.assertEqual(epubcheck_codes(dst_img), (0, 0, set()))
 
 
 if __name__ == "__main__":

@@ -12,6 +12,7 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 
 from ._archive import norm_path as _norm_path
+from ._references import _resolve_href
 
 _CSS_ESCAPE_RE = re.compile(r"\\(?:([0-9a-fA-F]{1,6})[ \t\r\n\f]?|([^\r\n\f]))")
 _URL_SCHEME_RE = re.compile(r"^[a-zA-Z][a-zA-Z0-9+.-]*:")
@@ -930,7 +931,6 @@ def _repair_image_decls(
     css_dir: str,
     present: frozenset[str],
     unique_images: Mapping[str, str],
-    resolve_href: Callable[[str, str], str | None],
 ) -> tuple[str, dict[str, int]]:
     spans = _split_top_level_decls(body)
     out_parts: list[str] = []
@@ -971,7 +971,7 @@ def _repair_image_decls(
                 or "?" in cooked
             ):
                 continue
-            resolved = resolve_href(css_dir, cooked)
+            resolved = _resolve_href(css_dir, cooked)
             if resolved is None or resolved in present:
                 continue
             # 1. Try unambiguous archive recovery by unique image basename
@@ -1009,7 +1009,6 @@ def fix_missing_css_images(
     css_dir: str,
     present: frozenset[str],
     unique_images: Mapping[str, str],
-    resolve_href: Callable[[str, str], str | None],
     *,
     is_inline_attr: bool = False,
 ) -> tuple[str, dict[str, int]]:
@@ -1023,9 +1022,7 @@ def fix_missing_css_images(
     if "url(" not in css_text.lower():
         return css_text, {}
     if is_inline_attr:
-        return _repair_image_decls(
-            css_text, css_dir, present, unique_images, resolve_href
-        )
+        return _repair_image_decls(css_text, css_dir, present, unique_images)
     scan = _scan_css_structure(css_text)
     if (
         scan.unterminated_comment
@@ -1098,7 +1095,7 @@ def fix_missing_css_images(
                     parts.append(header + "{" + inner + "}")
                 else:
                     new_inner, sub = _repair_image_decls(
-                        inner, css_dir, present, unique_images, resolve_href
+                        inner, css_dir, present, unique_images
                     )
                     for k, v in sub.items():
                         total_counts[k] = total_counts.get(k, 0) + v

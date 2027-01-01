@@ -6,6 +6,7 @@ import hashlib
 import json
 import os
 import stat
+import sys
 import tempfile
 from collections.abc import Iterable
 from dataclasses import dataclass, field
@@ -254,3 +255,62 @@ def report_collision(json_path: str | Path, protected: Iterable[Path]) -> Path |
         except (OSError, RuntimeError):
             continue
     return None
+
+
+def write_json_report(destination: str, payload: object) -> bool:
+    path = Path(destination).expanduser()
+    try:
+        write_json(path, payload)
+    except OSError as exc:
+        print(
+            f"error: cannot write --json {path}: {exc.strerror or exc}", file=sys.stderr
+        )
+        return False
+    return True
+
+
+def refuse_destination(
+    flag: str,
+    destination: str | Path,
+    protected: Iterable[tuple[str, Path]],
+    *,
+    create_parent: bool = False,
+    appends: bool = False,
+) -> bool:
+    """Whether a file a verb is about to write would land on something it must
+    keep: an input, another output, or a Calibre catalogue. Prints the reason.
+
+    `create_parent` is for the verbs that make a missing report directory.
+    `appends` is for writes that go through a hard link instead of replacing
+    the name."""
+    target = Path(destination).expanduser()
+    probe = target
+    if create_parent:
+        while not probe.parent.exists() and probe.parent != probe:
+            probe = probe.parent
+    if problem := destination_problem(probe):
+        print(f"error: cannot write {flag} {destination}: {problem}", file=sys.stderr)
+        return True
+    for kind, path in protected:
+        same = report_collision(target, (path,)) is not None
+        if not same and appends:
+            try:
+                same = target.samefile(path)
+            except OSError:
+                same = False
+        if same:
+            print(
+                f"error: refusing the {flag} destination {destination}: "
+                f"it would overwrite {kind} {path}",
+                file=sys.stderr,
+            )
+            return True
+    resolved = target.resolve()
+    if resolved.name == "metadata.db" and resolved.exists():
+        print(
+            f"error: refusing the {flag} destination {destination}: "
+            f"it would overwrite the library catalogue (metadata.db) {resolved}",
+            file=sys.stderr,
+        )
+        return True
+    return False

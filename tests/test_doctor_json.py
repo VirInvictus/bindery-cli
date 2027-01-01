@@ -9,7 +9,7 @@ from contextlib import ExitStack, redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest import mock
 
-from bindery import __version__, cli, fastsweep
+from bindery import __version__, _doctor, cli, fastsweep
 from bindery._config import ConfigError
 from bindery._oracle_launcher import OracleSetupError
 
@@ -21,22 +21,24 @@ class TestDoctorJson(unittest.TestCase):
             mock.patch.dict(os.environ, {"EPUBCHECK_JAR": ""})
         )
         self.oracle = stack.enter_context(
-            mock.patch("bindery.cli.configured_oracle", return_value="epubcheck")
+            mock.patch("bindery._doctor.configured_oracle", return_value="epubcheck")
         )
         self.spec = stack.enter_context(
-            mock.patch("bindery.cli.importlib.util.find_spec", return_value=object())
+            mock.patch(
+                "bindery._doctor.importlib.util.find_spec", return_value=object()
+            )
         )
         self.check = stack.enter_context(
-            mock.patch("bindery.cli.epubcheck_available", return_value=True)
+            mock.patch("bindery._doctor.epubcheck_available", return_value=True)
         )
         self.which = stack.enter_context(
             mock.patch(
-                "bindery.cli.shutil.which", side_effect=lambda name: f"/bin/{name}"
+                "bindery._doctor.shutil.which", side_effect=lambda name: f"/bin/{name}"
             )
         )
         self.version = stack.enter_context(
             mock.patch(
-                "bindery.cli._probe_version",
+                "bindery._doctor._probe_version",
                 side_effect=lambda cmd: (
                     'openjdk version "21.0.1"'
                     if cmd[0] == "java"
@@ -51,13 +53,13 @@ class TestDoctorJson(unittest.TestCase):
         )
         self.veri = stack.enter_context(
             mock.patch(
-                "bindery.cli.probe_epubveri",
+                "bindery._doctor.probe_epubveri",
                 return_value=("/bin/epubveri", "epubveri 0.55.0"),
             )
         )
         self.library = stack.enter_context(
             mock.patch(
-                "bindery.cli.resolve_library_root",
+                "bindery._doctor.resolve_library_root",
                 return_value=Path("/synthetic/library"),
             )
         )
@@ -178,7 +180,7 @@ class TestDoctorJson(unittest.TestCase):
         report = self.run_json()
         self.assertFalse(report["capabilities"]["fast_sweep"]["ready"])
         with redirect_stdout(io.StringIO()) as out:
-            cli._print_doctor(report)
+            _doctor._print_doctor(report)
         self.assertNotIn("batch verbs ready", out.getvalue())
         self.assertIn("batch prerequisites incomplete", out.getvalue())
 
@@ -216,7 +218,7 @@ class TestDoctorJson(unittest.TestCase):
         self.which.side_effect = lambda name: None
         self.spec.side_effect = lambda name: None
         capabilities = self.run_json()["capabilities"]
-        for name in cli._REVIEW_VERBS:
+        for name in _doctor._REVIEW_VERBS:
             self.assertEqual(capabilities[name], {"ready": True, "reasons": []}, name)
         verbs = {
             action.dest
@@ -241,7 +243,9 @@ class TestDoctorJson(unittest.TestCase):
     def test_text_and_json_share_discovery(self):
         report = self.run_json()
         with (
-            mock.patch("bindery.cli._collect_doctor", return_value=report) as collect,
+            mock.patch(
+                "bindery._doctor._collect_doctor", return_value=report
+            ) as collect,
             redirect_stdout(io.StringIO()) as out,
         ):
             self.assertEqual(cli.main(["doctor"]), 0)
@@ -264,24 +268,24 @@ class TestDoctorJson(unittest.TestCase):
 
 class TestDoctorVersionProbe(unittest.TestCase):
     def test_java_version_probe_skips_environment_preamble(self):
-        result = cli.subprocess.CompletedProcess(
+        result = _doctor.subprocess.CompletedProcess(
             ["java", "-version"],
             0,
             "",
             "Picked up JAVA_TOOL_OPTIONS: -Dexample=redacted\n"
             'openjdk version "21.0.1"\nRuntime environment\n',
         )
-        with mock.patch("bindery.cli.subprocess.run", return_value=result):
+        with mock.patch("bindery._doctor.subprocess.run", return_value=result):
             self.assertEqual(
-                cli._probe_version(["java", "-version"]), 'openjdk version "21.0.1"'
+                _doctor._probe_version(["java", "-version"]), 'openjdk version "21.0.1"'
             )
 
     def test_failed_java_version_probe_does_not_report_env_preamble(self):
-        result = cli.subprocess.CompletedProcess(
+        result = _doctor.subprocess.CompletedProcess(
             ["java", "-version"],
             0,
             "",
             "Picked up JAVA_TOOL_OPTIONS: -Dexample=redacted\n",
         )
-        with mock.patch("bindery.cli.subprocess.run", return_value=result):
-            self.assertIsNone(cli._probe_version(["java", "-version"]))
+        with mock.patch("bindery._doctor.subprocess.run", return_value=result):
+            self.assertIsNone(_doctor._probe_version(["java", "-version"]))

@@ -13,6 +13,7 @@ import unittest
 from pathlib import Path
 
 from bindery import cli
+from bindery._repair_options import _REPAIR_SPECS
 
 REPO = Path(__file__).resolve().parents[1]
 DOC = REPO / "docs" / "repairs.md"
@@ -58,7 +59,7 @@ class RepairsDocSyncTests(unittest.TestCase):
         """Issue #255: each README row names codes its flags declare."""
         specs = {
             f"--{spec.dest.replace('_', '-')}": set(spec.codes)
-            for rows in cli._REPAIR_SPECS.values()
+            for rows in _REPAIR_SPECS.values()
             for spec in rows
         }
         for flag, codes in specs.items():

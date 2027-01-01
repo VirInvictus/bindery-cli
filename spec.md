@@ -2500,10 +2500,11 @@ Each release vendors the repair core into a Calibre plugin zip,
 `BinderyRepair-v<VERSION>.zip`, generated from the tagged tree by
 `scripts/build_plugin.py` and attached to the GitHub release. The zip carries
 `transforms.py`, `_css_repairs.py`, `_epub2_markup.py`, `_markup_repairs.py`,
-`_text_uri_repairs.py`, `epub.py`, `pagination.py`, `watermark.py`,
-`reserialize.py`, `_checks.py`, `_archive.py`, and `_protection.py`, byte-identical to `src/bindery/` (the zip root is a package,
-so their relative imports resolve unchanged; a suite drift test pins the
-equality) plus the plugin entry `plugin/__init__.py` with the version tuple
+`_text_uri_repairs.py`, `_references.py`, `_package_xml.py`, `_ncx_repairs.py`,
+`_opf_repairs.py`, `epub.py`, `pagination.py`, `watermark.py`, `reserialize.py`,
+`_checks.py`, `_archive.py`, and `_protection.py`, byte-identical to `src/bindery/`
+(the zip root is a package, so their relative imports resolve unchanged; a suite drift
+test pins the equality) plus the plugin entry `plugin/__init__.py` with the version tuple
 substituted from the single-source version, `VERSION` in
 `src/bindery/__init__.py` (this repo deliberately has no VERSION file;
 `pyproject.toml` mirrors it and the pin test enforces the pair). Builds are

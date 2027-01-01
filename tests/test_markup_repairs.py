@@ -3,9 +3,6 @@ malformed nested lists (#301), and narrowly invalid legacy attrs (#302)."""
 
 from __future__ import annotations
 
-import json
-import shutil
-import subprocess
 import tempfile
 import unittest
 import zipfile
@@ -13,13 +10,7 @@ from pathlib import Path
 
 from bindery import _markup_repairs
 from bindery.epub import RepairFlags, _fxl_layout_flags, repair_epub
-
-CONTAINER = (
-    '<?xml version="1.0"?><container version="1.0" '
-    'xmlns="urn:oasis:names:tc:opendocument:xmlns:container">'
-    '<rootfiles><rootfile full-path="OEBPS/content.opf" '
-    'media-type="application/oebps-package+xml"/></rootfiles></container>'
-)
+from tests.helpers import epubcheck_messages, epubcheck_usable, write_epub
 
 NCX2 = (
     '<?xml version="1.0" encoding="utf-8"?>'
@@ -92,50 +83,6 @@ def _doc3(
         f"<head><title>Ch1</title>{head_extra}</head>"
         f"<body{body_attrs}>{body}</body></html>"
     )
-
-
-def _write_epub(path: Path, files: dict[str, str | bytes]) -> Path:
-    with zipfile.ZipFile(path, "w") as z:
-        z.writestr("mimetype", "application/epub+zip", compress_type=zipfile.ZIP_STORED)
-        z.writestr("META-INF/container.xml", CONTAINER)
-        for name, content in files.items():
-            z.writestr(name, content)
-    return path
-
-
-def _epubcheck_usable() -> bool:
-    exe = shutil.which("epubcheck")
-    if not exe:
-        return False
-    try:
-        proc = subprocess.run(
-            [exe, "--version"],
-            capture_output=True,
-            text=True,
-            timeout=15,
-            check=False,
-        )
-    except OSError:
-        return False
-    return proc.returncode == 0
-
-
-def _epubcheck_codes(epub_path: Path) -> list[tuple[str, str]]:
-    with tempfile.TemporaryDirectory() as tmp:
-        out_json = Path(tmp) / "out.json"
-        subprocess.run(
-            ["epubcheck", str(epub_path), "--json", str(out_json)],
-            capture_output=True,
-            text=True,
-            timeout=60,
-            check=False,
-        )
-        data = json.loads(out_json.read_text(encoding="utf-8"))
-        return [
-            (m["ID"], m["severity"])
-            for m in data.get("messages", [])
-            if m.get("severity") in ("FATAL", "ERROR")
-        ]
 
 
 class FixSvgCasingTests(unittest.TestCase):
@@ -408,7 +355,7 @@ class FixLegacyAttrsTests(unittest.TestCase):
             ("/* wbr {} */ p { margin: 0 }", False),
         ):
             with self.subTest(css=css), tempfile.TemporaryDirectory() as tmp:
-                src = _write_epub(
+                src = write_epub(
                     Path(tmp) / "in.epub",
                     {
                         "OEBPS/content.opf": OPF2,
@@ -425,7 +372,7 @@ class FixLegacyAttrsTests(unittest.TestCase):
                     )
 
 
-@unittest.skipUnless(_epubcheck_usable(), "epubcheck not usable")
+@unittest.skipUnless(epubcheck_usable(), "epubcheck not usable")
 class Batch4EpubcheckIntegrationTests(unittest.TestCase):
     """Verify Batch 4 flags clear real EPUBCheck 5.4.0 errors."""
 
@@ -442,7 +389,7 @@ class Batch4EpubcheckIntegrationTests(unittest.TestCase):
                 head_extra='<meta name="Adept.resource" value="urn:uuid:123"/>',
                 body_attrs=' link="#00f"',
             )
-            src2 = _write_epub(
+            src2 = write_epub(
                 Path(tmp) / "in2.epub",
                 {
                     "OEBPS/content.opf": OPF2,
@@ -450,7 +397,7 @@ class Batch4EpubcheckIntegrationTests(unittest.TestCase):
                     "OEBPS/c1.xhtml": doc2,
                 },
             )
-            before2 = _epubcheck_codes(src2)
+            before2 = epubcheck_messages(src2)
             self.assertIn(("RSC-005", "ERROR"), before2)
 
             dst2 = Path(tmp) / "out2.epub"
@@ -466,7 +413,7 @@ class Batch4EpubcheckIntegrationTests(unittest.TestCase):
             )
             self.assertGreaterEqual(rep2.fixes.get("svg_names_restored", 0), 2)
             self.assertGreaterEqual(rep2.fixes.get("nested_lists_attached", 0), 1)
-            self.assertEqual(_epubcheck_codes(dst2), [])
+            self.assertEqual(epubcheck_messages(dst2), [])
 
             # 2. EPUB 3 FXL: viewport meta casing (#296) + lang/xml:lang sync (#300) + non-link target (#302)
             doc3 = _doc3(
@@ -474,7 +421,7 @@ class Batch4EpubcheckIntegrationTests(unittest.TestCase):
                 html_attrs=' lang="en" xml:lang=""',
                 head_extra='<meta name="VIEWPORT" content="width=600, height=800"/>',
             )
-            src3 = _write_epub(
+            src3 = write_epub(
                 Path(tmp) / "in3.epub",
                 {
                     "OEBPS/content.opf": OPF3_FXL,
@@ -482,7 +429,7 @@ class Batch4EpubcheckIntegrationTests(unittest.TestCase):
                     "OEBPS/c1.xhtml": doc3,
                 },
             )
-            before3 = _epubcheck_codes(src3)
+            before3 = epubcheck_messages(src3)
             self.assertIn(("HTM-046", "ERROR"), before3)
             self.assertIn(("RSC-005", "ERROR"), before3)
 
@@ -499,7 +446,7 @@ class Batch4EpubcheckIntegrationTests(unittest.TestCase):
             self.assertEqual(rep3.fixes.get("viewport_meta_cased"), 1)
             self.assertEqual(rep3.fixes.get("lang_attrs_synced"), 1)
             self.assertEqual(rep3.fixes.get("legacy_target_attrs_removed"), 1)
-            self.assertEqual(_epubcheck_codes(dst3), [])
+            self.assertEqual(epubcheck_messages(dst3), [])
 
 
 if __name__ == "__main__":

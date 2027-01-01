@@ -4,9 +4,6 @@ media type normalization (#309), OCF hygiene (#310), and EPUB version grammar
 
 from __future__ import annotations
 
-import json
-import shutil
-import subprocess
 import tempfile
 import unittest
 import zipfile
@@ -14,12 +11,12 @@ from pathlib import Path
 
 from bindery import epub
 from bindery.epub import RepairFlags, repair_epub
-
-CONTAINER = (
-    '<?xml version="1.0"?><container version="1.0" '
-    'xmlns="urn:oasis:names:tc:opendocument:xmlns:container">'
-    '<rootfiles><rootfile full-path="OEBPS/content.opf" '
-    'media-type="application/oebps-package+xml"/></rootfiles></container>'
+from tests.helpers import (
+    CONTAINER,
+    PNG_BYTES,
+    epubcheck_findings,
+    epubcheck_usable,
+    write_epub,
 )
 
 DOC2 = (
@@ -51,61 +48,6 @@ NCX2 = (
     '<navPoint id="np1" playOrder="1"><navLabel><text>Ch1</text></navLabel>'
     '<content src="c1.xhtml"/></navPoint></navMap></ncx>'
 )
-
-PNG_BYTES = (
-    b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01"
-    b"\x08\x02\x00\x00\x00\x90wS\xde\x00\x00\x00\x0cIDATx\x9cc`\x00\x00"
-    b"\x00\x02\x00\x01H\xaf\xa4q\x00\x00\x00\x00IEND\xaeB`\x82"
-)
-
-
-def _write_epub(
-    path: Path, files: dict[str, str | bytes], *, dirs: tuple[str, ...] = ()
-) -> Path:
-    with zipfile.ZipFile(path, "w") as z:
-        z.writestr("mimetype", "application/epub+zip", compress_type=zipfile.ZIP_STORED)
-        if "META-INF/container.xml" not in files:
-            z.writestr("META-INF/container.xml", CONTAINER)
-        for d in dirs:
-            z.writestr(d, b"")
-        for name, data in files.items():
-            z.writestr(name, data)
-    return path
-
-
-def _epubcheck_usable() -> bool:
-    if not shutil.which("epubcheck"):
-        return False
-    try:
-        res = subprocess.run(
-            ["epubcheck", "--version"],
-            capture_output=True,
-            text=True,
-            timeout=15,
-            check=False,
-        )
-    except (OSError, subprocess.SubprocessError):
-        return False
-    return res.returncode == 0
-
-
-def _epubcheck_findings(path: Path) -> tuple[int, int, int, set[str]]:
-    with tempfile.TemporaryDirectory() as tmp:
-        out = Path(tmp) / "report.json"
-        subprocess.run(
-            ["epubcheck", str(path), "--json", str(out)],
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-        data = json.loads(out.read_text(encoding="utf-8"))
-    checker = data["checker"]
-    codes = {
-        m["ID"]
-        for m in data.get("messages", [])
-        if m.get("severity") in ("FATAL", "ERROR", "WARNING")
-    }
-    return checker["nFatal"], checker["nError"], checker["nWarning"], codes
 
 
 class FixOpfMetadataTests(unittest.TestCase):
@@ -162,7 +104,7 @@ class NormalizeMediaTypesTests(unittest.TestCase):
 
     def test_normalizes_stale_raster_extensionless_xhtml_and_legacy_font(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
-            src = _write_epub(
+            src = write_epub(
                 Path(tmp) / "in.epub",
                 {
                     "OEBPS/content.opf": (
@@ -222,7 +164,7 @@ class NormalizeMediaTypesTests(unittest.TestCase):
 
     def test_preserves_obfuscated_font_media_type(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
-            src = _write_epub(
+            src = write_epub(
                 Path(tmp) / "in.epub",
                 {
                     "META-INF/encryption.xml": (
@@ -262,7 +204,7 @@ class FixOcfHygieneTests(unittest.TestCase):
 
     def test_prunes_reserved_manifest_empty_dirs_and_fixes_leading_slash(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
-            src = _write_epub(
+            src = write_epub(
                 Path(tmp) / "in.epub",
                 {
                     "META-INF/container.xml": CONTAINER.replace(
@@ -402,13 +344,13 @@ class FixVersionGrammarTests(unittest.TestCase):
         self.assertEqual(epub.fix_version_grammar(oeb12), (oeb12, {}))
 
 
-@unittest.skipUnless(_epubcheck_usable(), "epubcheck not usable")
+@unittest.skipUnless(epubcheck_usable(), "epubcheck not usable")
 class Batch2EpubcheckIntegrationTests(unittest.TestCase):
     """Real EPUBCheck verification by rule ID for #299, #309, #310, and #311."""
 
     def test_epubcheck_clears_opf_metadata_lexemes_and_empty_dc(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
-            src = _write_epub(
+            src = write_epub(
                 Path(tmp) / "meta.epub",
                 {
                     "OEBPS/content.opf": (
@@ -429,15 +371,15 @@ class Batch2EpubcheckIntegrationTests(unittest.TestCase):
                 },
             )
             dst = Path(tmp) / "meta_out.epub"
-            _, _, _, bcodes = _epubcheck_findings(src)
+            _, _, _, bcodes = epubcheck_findings(src)
             self.assertIn("OPF-092", bcodes)
             self.assertIn("RSC-005", bcodes)
             repair_epub(src, dst, RepairFlags(fix_opf_metadata=True))
-            self.assertEqual(_epubcheck_findings(dst), (0, 0, 0, set()))
+            self.assertEqual(epubcheck_findings(dst), (0, 0, 0, set()))
 
     def test_epubcheck_clears_verified_media_type_error(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
-            src = _write_epub(
+            src = write_epub(
                 Path(tmp) / "mime.epub",
                 {
                     "OEBPS/content.opf": (
@@ -459,18 +401,18 @@ class Batch2EpubcheckIntegrationTests(unittest.TestCase):
                 },
             )
             dst = Path(tmp) / "mime_out.epub"
-            bf, be, _, bcodes = _epubcheck_findings(src)
+            bf, be, _, bcodes = epubcheck_findings(src)
             self.assertEqual(bf, 0)
             self.assertGreater(be, 0)
             self.assertIn("OPF-029", bcodes)
             repair_epub(src, dst, RepairFlags(normalize_media_types=True))
-            af, ae, _, acodes = _epubcheck_findings(dst)
+            af, ae, _, acodes = epubcheck_findings(dst)
             self.assertEqual((af, ae), (0, 0))
             self.assertNotIn("OPF-029", acodes)
 
     def test_epubcheck_clears_ocf_hygiene_and_version_grammar(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
-            src_ocf = _write_epub(
+            src_ocf = write_epub(
                 Path(tmp) / "ocf.epub",
                 {
                     "META-INF/container.xml": CONTAINER.replace(
@@ -494,13 +436,13 @@ class Batch2EpubcheckIntegrationTests(unittest.TestCase):
                 dirs=("OEBPS/empty_dir/",),
             )
             dst_ocf = Path(tmp) / "ocf_out.epub"
-            _, _, _, bcodes = _epubcheck_findings(src_ocf)
+            _, _, _, bcodes = epubcheck_findings(src_ocf)
             self.assertIn("PKG-014", bcodes)
             self.assertIn("RSC-026", bcodes)
             repair_epub(src_ocf, dst_ocf, RepairFlags(fix_ocf_hygiene=True))
-            self.assertEqual(_epubcheck_findings(dst_ocf), (0, 0, 0, set()))
+            self.assertEqual(epubcheck_findings(dst_ocf), (0, 0, 0, set()))
 
-            src_ver = _write_epub(
+            src_ver = write_epub(
                 Path(tmp) / "ver.epub",
                 {
                     "OEBPS/content.opf": (
@@ -523,10 +465,10 @@ class Batch2EpubcheckIntegrationTests(unittest.TestCase):
                 },
             )
             dst_ver = Path(tmp) / "ver_out.epub"
-            _, _, _, vcodes = _epubcheck_findings(src_ver)
+            _, _, _, vcodes = epubcheck_findings(src_ver)
             self.assertIn("RSC-005", vcodes)
             repair_epub(src_ver, dst_ver, RepairFlags(fix_version_grammar=True))
-            self.assertEqual(_epubcheck_findings(dst_ver), (0, 0, 0, set()))
+            self.assertEqual(epubcheck_findings(dst_ver), (0, 0, 0, set()))
 
 
 if __name__ == "__main__":

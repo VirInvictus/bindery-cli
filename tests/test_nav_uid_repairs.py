@@ -3,9 +3,6 @@ and empty optional navigation/guide removal (#303)."""
 
 from __future__ import annotations
 
-import json
-import shutil
-import subprocess
 import tempfile
 import unittest
 import zipfile
@@ -13,13 +10,7 @@ from pathlib import Path
 
 from bindery import _epub2_markup, epub
 from bindery.epub import RepairFlags, repair_epub
-
-CONTAINER = (
-    '<?xml version="1.0"?><container version="1.0" '
-    'xmlns="urn:oasis:names:tc:opendocument:xmlns:container">'
-    '<rootfiles><rootfile full-path="OEBPS/content.opf" '
-    'media-type="application/oebps-package+xml"/></rootfiles></container>'
-)
+from tests.helpers import epubcheck_codes, epubcheck_usable, write_epub
 
 DOC2 = (
     '<?xml version="1.0" encoding="utf-8"?>'
@@ -34,35 +25,6 @@ DOC3 = (
     '<html xmlns="http://www.w3.org/1999/xhtml">'
     "<head><title>Ch1</title></head><body><p>Hello world.</p></body></html>"
 )
-
-
-def _write_epub(path: Path, files: dict[str, str | bytes]) -> Path:
-    with zipfile.ZipFile(path, "w") as z:
-        z.writestr("mimetype", "application/epub+zip", compress_type=zipfile.ZIP_STORED)
-        if "META-INF/container.xml" not in files:
-            z.writestr("META-INF/container.xml", CONTAINER)
-        for name, data in files.items():
-            z.writestr(name, data)
-    return path
-
-
-def _epubcheck_codes(path: Path) -> tuple[int, int, set[str]]:
-    with tempfile.TemporaryDirectory() as tmp:
-        out = Path(tmp) / "report.json"
-        subprocess.run(
-            ["epubcheck", str(path), "--json", str(out)],
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-        data = json.loads(out.read_text(encoding="utf-8"))
-    checker = data["checker"]
-    codes = {
-        m["ID"]
-        for m in data.get("messages", [])
-        if m.get("severity") in ("FATAL", "ERROR")
-    }
-    return checker["nFatal"], checker["nError"], codes
 
 
 class FixNcxStructureTests(unittest.TestCase):
@@ -226,7 +188,7 @@ class RecoverUidFromNcxTests(unittest.TestCase):
 
     def test_recovers_missing_dc_identifier_and_is_idempotent(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
-            src = _write_epub(
+            src = write_epub(
                 Path(tmp) / "in.epub",
                 {
                     "OEBPS/content.opf": self._opf(),
@@ -248,7 +210,7 @@ class RecoverUidFromNcxTests(unittest.TestCase):
 
     def test_fills_empty_declared_target(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
-            src = _write_epub(
+            src = write_epub(
                 Path(tmp) / "in.epub",
                 {
                     "OEBPS/content.opf": self._opf(
@@ -269,7 +231,7 @@ class RecoverUidFromNcxTests(unittest.TestCase):
 
     def test_avoids_colliding_unique_id_name(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
-            src = _write_epub(
+            src = write_epub(
                 Path(tmp) / "in.epub",
                 {
                     "OEBPS/content.opf": self._opf(
@@ -340,7 +302,7 @@ class RecoverUidFromNcxTests(unittest.TestCase):
         }
         for label, files in cases.items():
             with self.subTest(case=label), tempfile.TemporaryDirectory() as tmp:
-                src = _write_epub(Path(tmp) / "in.epub", files)
+                src = write_epub(Path(tmp) / "in.epub", files)
                 dst = Path(tmp) / "out.epub"
                 rep = repair_epub(src, dst, RepairFlags(recover_uid_from_ncx=True))
                 self.assertEqual(
@@ -400,29 +362,13 @@ class PruneEmptyNavTests(unittest.TestCase):
             self.assertEqual(epub.prune_empty_guide(opf), (opf, 0), keep_guide)
 
 
-def _epubcheck_usable() -> bool:
-    if not shutil.which("epubcheck"):
-        return False
-    try:
-        res = subprocess.run(
-            ["epubcheck", "--version"],
-            capture_output=True,
-            text=True,
-            timeout=15,
-            check=False,
-        )
-    except (OSError, subprocess.SubprocessError):
-        return False
-    return res.returncode == 0
-
-
-@unittest.skipUnless(_epubcheck_usable(), "epubcheck not usable")
+@unittest.skipUnless(epubcheck_usable(), "epubcheck not usable")
 class Batch1EpubcheckIntegrationTests(unittest.TestCase):
     """Real EPUBCheck verification by rule ID for #297, #298, and #303."""
 
     def test_epubcheck_clears_ncx_structure_and_stale_spine_toc(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
-            src = _write_epub(
+            src = write_epub(
                 Path(tmp) / "ncx.epub",
                 {
                     "OEBPS/content.opf": (
@@ -455,18 +401,18 @@ class Batch1EpubcheckIntegrationTests(unittest.TestCase):
                 },
             )
             dst = Path(tmp) / "ncx_out.epub"
-            bf, be, bcodes = _epubcheck_codes(src)
+            bf, be, bcodes = epubcheck_codes(src)
             self.assertEqual(bf, 0)
             self.assertGreater(be, 0)
             self.assertIn("OPF-050", bcodes)
             rep = repair_epub(src, dst, RepairFlags(fix_ncx_structure=True))
             self.assertTrue(rep.fixes)
-            af, ae, acodes = _epubcheck_codes(dst)
+            af, ae, acodes = epubcheck_codes(dst)
             self.assertEqual((af, ae, acodes), (0, 0, set()))
 
     def test_epubcheck_clears_recovered_uid_from_ncx(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
-            src = _write_epub(
+            src = write_epub(
                 Path(tmp) / "uid.epub",
                 {
                     "OEBPS/content.opf": (
@@ -492,17 +438,17 @@ class Batch1EpubcheckIntegrationTests(unittest.TestCase):
                 },
             )
             dst = Path(tmp) / "uid_out.epub"
-            bf, be, bcodes = _epubcheck_codes(src)
+            bf, be, bcodes = epubcheck_codes(src)
             self.assertEqual(bf, 0)
             self.assertIn("OPF-030", bcodes)
             self.assertIn("RSC-005", bcodes)
             repair_epub(src, dst, RepairFlags(recover_uid_from_ncx=True))
-            af, ae, acodes = _epubcheck_codes(dst)
+            af, ae, acodes = epubcheck_codes(dst)
             self.assertEqual((af, ae, acodes), (0, 0, set()))
 
     def test_epubcheck_clears_empty_guide_and_empty_optional_nav(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
-            src_guide = _write_epub(
+            src_guide = write_epub(
                 Path(tmp) / "guide.epub",
                 {
                     "OEBPS/content.opf": (
@@ -530,12 +476,12 @@ class Batch1EpubcheckIntegrationTests(unittest.TestCase):
                 },
             )
             dst_guide = Path(tmp) / "guide_out.epub"
-            _, _, bcodes = _epubcheck_codes(src_guide)
+            _, _, bcodes = epubcheck_codes(src_guide)
             self.assertIn("RSC-005", bcodes)
             repair_epub(src_guide, dst_guide, RepairFlags(prune_empty_nav=True))
-            self.assertEqual(_epubcheck_codes(dst_guide), (0, 0, set()))
+            self.assertEqual(epubcheck_codes(dst_guide), (0, 0, set()))
 
-            src_nav = _write_epub(
+            src_nav = write_epub(
                 Path(tmp) / "nav.epub",
                 {
                     "OEBPS/content.opf": (
@@ -564,10 +510,10 @@ class Batch1EpubcheckIntegrationTests(unittest.TestCase):
                 },
             )
             dst_nav = Path(tmp) / "nav_out.epub"
-            _, _, bcodes = _epubcheck_codes(src_nav)
+            _, _, bcodes = epubcheck_codes(src_nav)
             self.assertIn("RSC-005", bcodes)
             repair_epub(src_nav, dst_nav, RepairFlags(prune_empty_nav=True))
-            self.assertEqual(_epubcheck_codes(dst_nav), (0, 0, set()))
+            self.assertEqual(epubcheck_codes(dst_nav), (0, 0, set()))
 
 
 if __name__ == "__main__":
