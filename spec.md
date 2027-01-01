@@ -1123,7 +1123,8 @@ The fourth lossy mode, the page-number strip, has its own section below.
 `--help-repairs` on either verb prints the full reference for every flag, the same text
 as `docs/repairs.md`. `bindery --help-json` prints the whole command surface as one JSON
 document on stdout, never colored: every verb and flag, the exit contract per verb, and
-the gate annotations. Each repair flag also lists its `codes`, the EPUBCheck codes it can
+the gate annotations. A verb with its own subcommands (`run`, `plan`) lists them under
+`subcommands`, each with every argument; `run` repeats the list as `slices`. Each repair flag also lists its `codes`, the EPUBCheck codes it can
 clear, and `docs/repairs.md` ends with the same map ordered by code. A repair whose target
 the validator does not report has an empty list. The map helps choose a flag from a
 report; it never selects one and has no part in the gate. Each prints and exits 0 without running anything.
@@ -2039,8 +2040,14 @@ stopped the scan mid-book (`hit_cap_reached` +
 `docs_not_scanned_hit_cap`). Literal substring matching is the default,
 case-insensitive unless `--case-sensitive`, and always against the original
 text, so `offset` and `end` slice exactly the reported match; `--regex` compiles a
-length-capped pattern (a compile error is a strict usage error, and a
-pathological pattern wastes at most one document's scan). Bounds:
+length-capped Python pattern (a compile error is a strict usage error). Any
+pattern that compiles is accepted. Python's matcher backtracks and cannot be
+interrupted, so a regex search runs in a helper process with 5 seconds for the
+whole book. When time runs out the hits found so far are reported, and the
+coverage block lists every document that was not finished
+(`time_limit_reached`, `docs_not_scanned_time_limit`,
+`not_scanned_time_limit`); `no_match` is then false. A helper that cannot run is
+exit 1, never an empty answer. Literal search needs no helper. Bounds:
 max-hits 1..500 (default 100), context 1..400 chars (default 120).
 Element-id and DOM-node locators, off-spine documents, and OCR
 uncertainty classes are later slices on the same engine; nothing here
@@ -2426,13 +2433,17 @@ network or write operations. The object has:
   `problems`, the same list of environment findings printed by text doctor;
 - `capabilities`, a mapping from feature name to ready (boolean) and reasons
   (array of unmet prerequisites): repair, directory_library_sweep,
-  reserialize, fast_sweep, observe, warm_epubcheck, audit, calibre_library_id,
-  calibre_install, run_phase1 and run_phase3. These are conservative
+  reserialize, fast_sweep, observe, observe_no_preview, warm_epubcheck, audit,
+  calibre_library_id, calibre_install, run_phase1, run_phase3, and the review verbs
+  audit_quality, capabilities, deltas, inspect, plan, repair_plan, search, split and
+  verify, which need only a supported Python. These are conservative
   prerequisites, not results from invoking a validator on a book, testing
   the JAR, checking catalogue contents or granting write permissions.
   Loose repair needs the selected working executable; warm EPUBCheck and
-  fast_sweep require the Java 11+ source launcher and a discovered JAR; observe follows the selected
-  oracle (Java/JAR for epubcheck, supported binary for epubveri). Stack module
+  fast_sweep require the Java 11+ source launcher and a discovered JAR;
+  observe_no_preview follows the selected oracle (Java/JAR for epubcheck, supported
+  binary for epubveri), and observe also needs the `epubcheck` command when epubcheck
+  is selected, because the default run previews repairs. Stack module
   checks establish discoverability, not successful import or runtime compatibility.
   Catalogue-dependent readiness refers to the discovered library; explicit
   paths may supply a catalogue that is not discovered in the current directory.

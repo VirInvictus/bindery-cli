@@ -166,7 +166,10 @@ class TestDoctorJson(unittest.TestCase):
         report = self.run_json()
         self.assertTrue(report["tools"]["epubcheck_jar"]["available"])
         self.assertTrue(report["capabilities"]["fast_sweep"]["ready"])
-        self.assertTrue(report["capabilities"]["observe"]["ready"])
+        # Issue #379: the JAR runs the census, but the default preview needs
+        # the epubcheck command.
+        self.assertTrue(report["capabilities"]["observe_no_preview"]["ready"])
+        self.assertFalse(report["capabilities"]["observe"]["ready"])
         self.assertFalse(report["capabilities"]["repair"]["ready"])
         self.jar.assert_called_once()
 
@@ -207,6 +210,24 @@ class TestDoctorJson(unittest.TestCase):
         self.assertIsNone(report["tools"]["epubveri"]["version"])
         self.assertIn("0.55.0", report["problems"][0])
         self.assertFalse(report["capabilities"]["observe"]["ready"])
+
+    def test_review_verbs_need_only_python(self):
+        self.check.return_value = False
+        self.which.side_effect = lambda name: None
+        self.spec.side_effect = lambda name: None
+        capabilities = self.run_json()["capabilities"]
+        for name in cli._REVIEW_VERBS:
+            self.assertEqual(capabilities[name], {"ready": True, "reasons": []}, name)
+        verbs = {
+            action.dest
+            for group in cli.build_parser()._subparsers._group_actions
+            for action in group._choices_actions
+        }
+        # doctor and config always run; the other names predate this contract.
+        renamed = {"library": "directory_library_sweep", "run": "run_phase1"}
+        for verb in verbs - {"doctor", "config"}:
+            key = renamed.get(verb, verb).replace("-", "_")
+            self.assertIn(key, capabilities, verb)
 
     def test_invalid_configuration(self):
         self.oracle.side_effect = ConfigError("invalid oracle configuration")

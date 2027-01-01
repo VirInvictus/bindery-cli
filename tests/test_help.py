@@ -197,6 +197,54 @@ class TestHelpTruth(unittest.TestCase):
 
 
 class TestHelpJson(unittest.TestCase):
+    def test_every_argument_of_every_command_is_listed(self):
+        # Issue #379: `plan draft` and `plan check` showed only their names.
+        def walk(parser, entry, path):
+            nested = None
+            want = set()
+            for action in parser._actions:
+                if isinstance(action, argparse._SubParsersAction):
+                    nested = action
+                if action.dest != "help":
+                    want.add(tuple(action.option_strings) or (action.dest,))
+            with self.subTest(command=" ".join(path)):
+                self.assertEqual({tuple(f["flags"]) for f in entry["flags"]}, want)
+                self.assertTrue(entry["help"])
+                self.assertEqual("subcommands" in entry, nested is not None)
+            if nested is not None:
+                children = {c["name"]: c for c in entry["subcommands"]}
+                self.assertEqual(set(children), set(nested.choices))
+                for name, child in nested.choices.items():
+                    walk(child, children[name], (*path, name))
+
+        data = json.loads(self._dump())
+        entries = {s["name"]: s for s in data["subcommands"]}
+        top = next(
+            a
+            for a in cli.build_parser()._actions
+            if isinstance(a, argparse._SubParsersAction)
+        )
+        for name, parser in top.choices.items():
+            walk(parser, entries[name], (name,))
+        draft = entries["plan"]["subcommands"][0]
+        self.assertEqual(draft["name"], "draft")
+        self.assertIn(["--levels"], [f["flags"] for f in draft["flags"]])
+
+    def test_every_command_states_its_exit_contract(self):
+        data = json.loads(self._dump())
+        contract = data["exit_contract"]["per_verb"]
+        commands = set()
+        for entry in data["subcommands"]:
+            names = {
+                f"{entry['name']} {c['name']}" for c in entry.get("subcommands", [])
+            }
+            if names and not names <= set(contract):
+                names = {entry["name"]}
+            commands |= names or {entry["name"]}
+        self.assertEqual(commands - set(contract), set())
+        # A contract for a command that no longer exists is as wrong.
+        self.assertEqual(set(contract) - commands, {"audit quality"})
+
     def test_valid_complete_deterministic(self):
         payload_text = self._dump()
         data = json.loads(payload_text)
@@ -225,6 +273,7 @@ class TestHelpJson(unittest.TestCase):
         )
         run = next(s for s in data["subcommands"] if s["name"] == "run")
         self.assertEqual([s["name"] for s in run["slices"]], ["phase1", "phase3"])
+        self.assertEqual(run["slices"], run["subcommands"])
         self.assertEqual(
             [g["group"] for g in data["repair_reference"]],
             list(cli._REPAIR_FLAG_TABLE),

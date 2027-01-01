@@ -52,6 +52,11 @@ The search reads the visible text of documents in the reading order. No match
 still exits 0, so read the coverage lines: they name documents that could not
 be read and count those skipped because the hit limit was reached.
 
+`--regex` accepts any Python regular expression. Some patterns, such as `(a+)+b`,
+can take hours on ordinary text, so a regex search stops after 5 seconds. It
+keeps what it found and lists the documents it did not search. Search those again
+with a simpler pattern.
+
 ## Prove an edit kept the content
 
 ```sh

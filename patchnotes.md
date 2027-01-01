@@ -1,5 +1,32 @@
 # bindery-cli Patch Notes
 
+## v1.48.0 (2027-01-01): Complete the machine-readable help and limit regex searches
+
+Scripts can now discover every command and its exit codes from
+`bindery --help-json`, and a slow pattern can no longer hang `bindery search`.
+
+- **Regex searches stop after 5 seconds (#380).** A pattern such as `(a+)+b` could
+  run for hours on one paragraph, although the documentation said the search was
+  bounded. Regex matching now runs in a helper process. When time runs out, the
+  hits found so far are kept and the documents that were not searched are listed,
+  on screen and in the JSON `coverage` block. Every Python pattern is still
+  accepted, and plain text searches are unchanged.
+- **`--help-json` covers every command (#379).** `plan draft` and `plan check` list
+  all their arguments under `subcommands`. `run` has the same key and keeps
+  `slices`. `plan`, `split`, `deltas`, `repair-plan` and `audit quality` now state
+  their exit codes.
+- **`doctor --json` covers the review commands (#379)**, which need only a supported
+  Python.
+- **`doctor --json` is stricter about `observe` (#379).** The default run previews
+  repairs, so with EPUBCheck selected it now reports ready only when the
+  `epubcheck` command is found. The new `observe_no_preview` entry has the old
+  meaning.
+- **cquarry 3.15.0 or newer is required on Python 3.14 (#364).** It carries fixes
+  for recovering an interrupted catalog write. Python 3.12 and 3.13 installs do not
+  use cquarry.
+
+Suite: 1960 tests.
+
 ## v1.47.12 (2027-01-01): Report unreadable files cleanly and stop promptly on Ctrl-C
 
 The single-book review commands no longer print a Python traceback when a file
