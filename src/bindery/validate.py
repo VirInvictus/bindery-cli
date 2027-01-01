@@ -471,10 +471,13 @@ class _EpubcheckDaemon:
             )
             atexit.register(self.stop)
             return True
-        except Exception:
-            # Leave nothing behind: a failed start must not leak the
-            # tempdir, and the failure is final for this instance.
+        except BaseException as exc:
+            # Leave nothing behind: a failed or interrupted start must not
+            # leak the tempdir or the JVM, and a failure is final for this
+            # instance. atexit does not know about either yet.
             self.stop()
+            if not isinstance(exc, Exception):
+                raise
             return False
 
     def alive(self) -> bool:

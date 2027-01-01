@@ -5235,6 +5235,122 @@ class TestWorkbenchReportDestinations(unittest.TestCase):
         self.assertEqual(self.plan.read_text(), "{}")
 
 
+class TestUnreadableWorkbenchInputs(unittest.TestCase):
+    """Issue #377: a file a verb cannot read is one stderr line and that
+    verb's exit code, never a traceback."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.book = self.root / "book.epub"
+        build(self.book)
+        self.junk = self.root / "junk.epub"
+        self.junk.write_bytes(b"PK\x03\x04 not really a zip")
+        self.plan = self.root / "plan.json"
+        self.plan.write_text('{"plan_version": 1, "splits": []}')
+
+    def _one_line(self, argv, code):
+        out, err = io.StringIO(), io.StringIO()
+        with redirect_stdout(out), redirect_stderr(err):
+            rc = main([str(arg) for arg in argv])
+        self.assertEqual(rc, code, err.getvalue())
+        self.assertEqual(len(err.getvalue().strip().splitlines()), 1, err.getvalue())
+        return err.getvalue()
+
+    def _book_verbs(self, book):
+        report = self.root / "r.json"
+        return (
+            ["inspect", book],
+            ["capabilities", book],
+            ["search", "x", book],
+            ["audit", "quality", book],
+            ["plan", "draft", book, "--doc", "c.xhtml", "--reviewer", "R"]
+            + ["--json", report],
+            ["plan", "check", self.plan, book],
+            ["split", "--plan", self.plan, book, "--output", self.root / "o.epub"],
+        )
+
+    def test_corrupt_books(self):
+        for argv in self._book_verbs(self.junk):
+            with self.subTest(verb=argv[:2]):
+                self.assertIn("BadZipFile", self._one_line(argv, 1))
+
+    def test_books_without_read_permission(self):
+        denied = PermissionError(13, "Permission denied")
+        for argv in self._book_verbs(self.book):
+            with (
+                self.subTest(verb=argv[:2]),
+                mock.patch.object(cli, "_file_digest", side_effect=denied),
+            ):
+                self.assertIn("Permission denied", self._one_line(argv, 1))
+
+    def test_one_unreadable_book_does_not_end_a_directory_grade(self):
+        out, err = io.StringIO(), io.StringIO()
+        with redirect_stdout(out), redirect_stderr(err):
+            rc = main(["audit", "quality", str(self.root)])
+        self.assertEqual(rc, 1)
+        self.assertIn("book.epub: grade", out.getvalue())
+        self.assertIn("cannot grade junk.epub", err.getvalue())
+
+    def test_unreadable_split_plans(self):
+        for content in (b"{", b"\xff\xfe\x00", b"[]", b"null", b"[" * 200_000):
+            self.plan.write_bytes(content)
+            for argv in self._book_verbs(self.book)[-2:]:
+                with self.subTest(content=content[:8], verb=argv[:2]):
+                    self._one_line(argv, 1)
+        with mock.patch.object(
+            Path, "read_text", side_effect=PermissionError(13, "no")
+        ):
+            self._one_line(self._book_verbs(self.book)[-1], 1)
+
+    def test_malformed_validator_records(self):
+        good = self.root / "good.json"
+        good.write_text('{"messages": []}')
+        bad = self.root / "bad.json"
+        for content in (
+            b"{",
+            b"\xff\xfe\x00",
+            b"[]",
+            b"null",
+            b"[" * 200_000,
+            b'{"messages": ["RSC-005"]}',
+            b'{"messages": [{"ID": "RSC-005", "locations": 3}]}',
+        ):
+            bad.write_bytes(content)
+            for label, pair in (("before", (bad, good)), ("after", (good, bad))):
+                with self.subTest(content=content[:30], label=label):
+                    err = self._one_line(["deltas", *pair], 2)
+                    self.assertIn(f"{label} record is unreadable", err)
+
+    def test_repair_plan_rejects_unknown_empty_and_unreadable(self):
+        base = ["repair-plan", self.book, "--oracle-version", "5.4.0"]
+        base += ["--json", self.plan]
+        before = self.plan.read_text()
+        for flags, consent, extra, needle in (
+            ("", "fix_ids=R", [], "names no repair"),
+            (" , ", "fix_ids=R", [], "names no repair"),
+            ("bogus", "bogus=R", [], "unknown repair(s) bogus"),
+            ("fix-ids", "fix-ids=R", [], "unknown repair(s) fix-ids"),
+            ("fix_ids", "fix_ids=R", ["--expected", "typo=RSC-005"], "typo"),
+        ):
+            with self.subTest(flags=flags):
+                argv = [*base, "--flags", flags, "--consent", consent, *extra]
+                self.assertIn(needle, self._one_line(argv, 2))
+        argv = [*base, "--flags", "fix_ids", "--consent", "fix_ids=R"]
+        with mock.patch.object(
+            Path, "read_bytes", side_effect=PermissionError(13, "no")
+        ):
+            self.assertIn("cannot read book.epub", self._one_line(argv, 1))
+        self.assertEqual(self.plan.read_text(), before)
+
+    def test_verify_rejects_a_negative_row_limit(self):
+        argv = ["verify", self.book, self.book, "--max-rows"]
+        self.assertIn("negative", self._one_line([*argv, "-1"], 2))
+        with redirect_stdout(io.StringIO()):
+            self.assertEqual(main([str(a) for a in [*argv, "0"]]), 0)
+
+
 class TestLibraryRecoveryMode(unittest.TestCase):
     """The catalog-write recovery surface's CLI guards (#350/#352): usage
     problems are clean stderr lines, the mode dispatches before the walk,
@@ -5290,6 +5406,29 @@ class TestLibraryRecoveryMode(unittest.TestCase):
             )
         self.assertEqual(rc, 2)
         self.assertIn("--json cannot be combined", buf.getvalue())
+
+    def test_repair_options_are_refused_in_recovery_mode(self):
+        # Issue #377: each of these was silently ignored, scope included.
+        for extra in (
+            ["--id", "12"],
+            ["--id", ""],
+            ["--sweep"],
+            ["--audit", "a.csv"],
+            ["--only", "ncx"],
+            ["--limit", "0"],
+            ["--iterative"],
+            ["--backup", "b"],
+            ["--backup-inplace"],
+            ["--backup-keep", "2"],
+            ["--manual-list", "m"],
+            ["--install-to-calibre"],
+        ):
+            for mode in (["--recover"], ["--acknowledge-held", "t", "--apply"]):
+                err = io.StringIO()
+                with self.subTest(extra=extra, mode=mode), redirect_stderr(err):
+                    _args, rc = self._run("/tmp/no-such-library", *mode, *extra)
+                    self.assertEqual(rc, 2)
+                    self.assertIn(f"{extra[0]} cannot be combined", err.getvalue())
 
     def test_recovery_needs_metadata_db(self):
         with tempfile.TemporaryDirectory() as td:
