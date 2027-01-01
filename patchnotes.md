@@ -1,5 +1,29 @@
 # bindery-cli Patch Notes
 
+## v1.47.10 (2026-12-31): Apply quality profiles and verify validator evidence
+
+`bindery audit quality` now selects the layout profile before scoring
+(#373). Fixed-layout image pages and short captions no longer lose text
+volume or image-carrier points; real placeholder signatures, repeated
+stubs, corruption, OCR damage, and contamination still count. A
+prose-monolith advisory alone no longer recommends structural repair.
+
+Conformance accepts EPUBCheck and epubveri reports, explicit counts,
+and Bindery repair measurements (prefer after, fall back to before when
+unmeasured). It rejects ambiguous, malformed, conflicting, or suppressed
+findings instead of grading them as clean. Empty finding arrays need
+supporting counts; a single validator report is refused on directories.
+Quality sweeps include uppercase EPUB extensions and omit `.caltrash`;
+`--id` is refused. Grading remains read-only.
+
+Existing reports may score differently on the same bytes; compare reports
+made using the same Bindery version. No grading weights or letter cutoffs
+changed.
+
+Thanks to @4onv for the original fix and regression coverage (#400).
+
+Suite: 1921 tests.
+
 ## v1.47.9 (2026-12-31): Grade heading structure from spine outlines
 
 `bindery audit quality` no longer deducts five structure points when every
