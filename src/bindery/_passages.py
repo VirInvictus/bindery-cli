@@ -24,15 +24,22 @@ this slice for the whole issue). Nothing writes; nothing executes.
 The default match mode is literal (case-insensitive unless
 `case_sensitive`), matched against the original text: folding the text
 first would shift every offset after a character whose folded form is
-longer. `regex=True` compiles a bounded pattern (length
-capped, matched per document against the visible text with a match
-cap); a pathological pattern wastes at most one document's scan, and
-compile errors are strict ValueErrors, not silent empty results.
+longer. `regex=True` accepts any Python pattern up to the length cap.
+Python's matcher backtracks and cannot be interrupted, so a pattern like
+`(a+)+b` could run for hours on one paragraph: regex matching therefore
+happens in a helper process that is stopped after REGEX_SECONDS. What it
+found before that is kept, and the coverage block lists every document it
+did not finish. Compile errors are strict ValueErrors, not silent empty
+results.
 """
 
 from __future__ import annotations
 
+import json
+import pickle
 import re
+import subprocess
+import sys
 from itertools import islice
 from typing import TYPE_CHECKING, Any
 
@@ -46,6 +53,7 @@ MAX_HITS = 500
 DEFAULT_HITS = 100
 MAX_CONTEXT_CHARS = 400
 DEFAULT_CONTEXT_CHARS = 120
+REGEX_SECONDS = 5
 
 __all__ = [
     "CONTRACT_VERSION",
@@ -54,8 +62,29 @@ __all__ = [
     "DEFAULT_HITS",
     "MAX_CONTEXT_CHARS",
     "DEFAULT_CONTEXT_CHARS",
+    "REGEX_SECONDS",
+    "SearchHelperError",
     "search_passages",
 ]
+
+# Reads (pattern, flags, hit cap, texts) and prints one JSON line of [start, end]
+# spans per text, in order, until the cap is passed.
+_REGEX_HELPER = """
+import json, pickle, re, sys
+from itertools import islice
+pattern, flags, cap, texts = pickle.load(sys.stdin.buffer)
+matcher, total = re.compile(pattern, flags), 0
+for text in texts:
+    spans = [m.span() for m in islice(matcher.finditer(text), cap - total + 1)]
+    print(json.dumps(spans), flush=True)
+    total += len(spans)
+    if total >= cap:
+        break
+"""
+
+
+class SearchHelperError(RuntimeError):
+    """The regex helper process did not run; nothing was searched."""
 
 
 def _compile(pattern: str, regex: bool, case_sensitive: bool) -> re.Pattern[str]:
@@ -77,12 +106,45 @@ def _compile(pattern: str, regex: bool, case_sensitive: bool) -> re.Pattern[str]
 
 def _find_in_doc(
     matcher: re.Pattern[str], text: str, cap: int
-) -> list[tuple[int, int, str]]:
-    """Non-overlapping (start, end, matched-text) rows in one document,
-    at most `cap` of them."""
-    return [
-        (m.start(), m.end(), m.group(0)) for m in islice(matcher.finditer(text), cap)
-    ]
+) -> list[tuple[int, int]]:
+    """Non-overlapping (start, end) spans in one document, at most `cap`."""
+    return [m.span() for m in islice(matcher.finditer(text), cap)]
+
+
+def _regex_spans(
+    matcher: re.Pattern[str], texts: list[str], cap: int
+) -> tuple[list[list[tuple[int, int]]], bool]:
+    """Spans per text from the helper process, and whether time ran out.
+
+    The list is shorter than `texts` when the hit cap or the clock stopped it."""
+    payload = pickle.dumps((matcher.pattern, matcher.flags, cap, texts))
+    timed_out = False
+    try:
+        with subprocess.Popen(
+            [sys.executable, "-I", "-c", _REGEX_HELPER],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+        ) as helper:
+            try:
+                out, err = helper.communicate(payload, timeout=REGEX_SECONDS)
+            except subprocess.TimeoutExpired:
+                timed_out = True
+                helper.kill()
+                out, err = helper.communicate()
+            except BaseException:
+                helper.kill()
+                raise
+    except OSError as e:
+        raise SearchHelperError(f"cannot start the regex helper: {e}") from e
+    if helper.returncode and not timed_out:
+        detail = err.decode("utf-8", "replace").strip().splitlines()
+        raise SearchHelperError(
+            f"the regex helper failed: {detail[-1] if detail else 'no output'}"
+        )
+    # A kill can cut the last line short; only finished lines count.
+    lines = out.split(b"\n")[:-1]
+    return [[(a, b) for a, b in json.loads(line)] for line in lines], timed_out
 
 
 def _nearest_heading(heading_texts: list[str], text: str, at: int) -> str | None:
@@ -131,26 +193,49 @@ def search_passages(
         for doc in book.spine
         if doc in undecodable
     ]
-    truncated_hit_cap = False
+    truncated_hit_cap = timed_out = False
     visible = book.visible_texts() if book.spine else []
+    spans_by_index: dict[int, list[tuple[int, int]]] = {}
+    unfinished: set[int] = set()
+    if regex:
+        wanted = [
+            (index, visible[index])
+            for index, doc in enumerate(book.spine)
+            if doc not in undecodable and index < len(visible) and visible[index]
+        ]
+        if wanted:
+            found_spans, timed_out = _regex_spans(
+                matcher, [text for _, text in wanted], max_hits
+            )
+            indexes = [index for index, _ in wanted]
+            spans_by_index = dict(zip(indexes, found_spans, strict=False))
+            if timed_out:
+                unfinished = set(indexes[len(found_spans) :])
     for index, doc in enumerate(book.spine):
         if len(hits) >= max_hits:
             truncated_hit_cap = True
             break
         if doc in undecodable:
             continue
+        if index in unfinished:
+            continue
         text = visible[index] if index < len(visible) else ""
         scanned.append(doc)
         if not text:
             continue
-        found = _find_in_doc(matcher, text, max_hits - len(hits) + 1)
+        room = max_hits - len(hits) + 1
+        found = (
+            spans_by_index.get(index, [])
+            if regex
+            else _find_in_doc(matcher, text, room)
+        )
         if len(hits) + len(found) > max_hits:
             found = found[: max_hits - len(hits)]
             truncated_hit_cap = True
         if not found:
             continue
         headings = _headings_for(book, doc)
-        for start, end, matched in found:
+        for start, end in found:
             lo = max(0, start - context_chars)
             hi = min(len(text), end + context_chars)
             hits.append(
@@ -159,13 +244,17 @@ def search_passages(
                     "spine_index": index,
                     "offset": start,
                     "end": end,
-                    "match": matched,
+                    "match": text[start:end],
                     "context": text[lo:hi],
                     "context_offset": lo,
                     "heading": _nearest_heading(headings, text, start),
                 }
             )
     matches_total = len(hits)
+    # Documents after the hit cap were not searched for that reason, even when
+    # the clock also ran out on them.
+    late = [] if truncated_hit_cap else [book.spine[i] for i in sorted(unfinished)]
+    timed_out = bool(late)
     return {
         "query": {
             "pattern": pattern,
@@ -183,9 +272,15 @@ def search_passages(
             "docs_scanned": len(scanned),
             "docs_skipped_undecodable": len(skipped),
             "skipped": skipped,
-            "docs_not_scanned_hit_cap": len(book.spine) - len(scanned) - len(skipped),
+            "docs_not_scanned_hit_cap": len(book.spine)
+            - len(scanned)
+            - len(skipped)
+            - len(late),
             "hit_cap_reached": truncated_hit_cap,
-            "no_match": matches_total == 0 and not truncated_hit_cap,
+            "docs_not_scanned_time_limit": len(late),
+            "not_scanned_time_limit": late,
+            "time_limit_reached": timed_out,
+            "no_match": matches_total == 0 and not truncated_hit_cap and not timed_out,
             "locators": "member + spine_index + visible-text offsets; "
             "heading advisory; element-id and DOM-node locators are later slices",
         },

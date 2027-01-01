@@ -730,8 +730,24 @@ class _HelpJsonAction(argparse.Action):
                     "capabilities": "0 emitted the contract; 1 could not "
                     "open the book; 2 usage (path is not a file)",
                     "search": "0 searched (no-match is a valid answer, "
-                    "coverage says so); 1 could not open the book; 2 "
+                    "coverage says so, and lists what a slow --regex left "
+                    "unsearched); 1 could not open the book or write --json; 2 "
                     "usage (path is not a file, pattern does not compile)",
+                    "plan": "draft: 0 written, 1 the book could not be read or "
+                    "the plan written; check: 0 valid, 1 invalid or unreadable; "
+                    "2 usage",
+                    "split": "0 the new EPUB was written; 1 refused, or a file "
+                    "could not be read or written; 2 usage (including an "
+                    "--output that exists)",
+                    "deltas": "0 compared; 1 the --json report could not be "
+                    "written; 2 usage (including a missing record or one that "
+                    "is not EPUBCheck JSON)",
+                    "repair-plan": "0 written; 1 the book could not be read or "
+                    "the plan written; 2 usage (including an unknown repair "
+                    "name or a repair without consent)",
+                    "audit quality": "0 graded, whatever the grade; 1 a book "
+                    "could not be opened or the report written; 2 usage "
+                    "(unlike the other audits, 1 never means findings)",
                 },
             },
             "calibre_gates": [
@@ -768,29 +784,29 @@ class _HelpJsonAction(argparse.Action):
             if subparsers
             else {}
         )
+
+        def sub_flags(subparser):
+            out = []
+            for group in subparser._action_groups:
+                for action in group._group_actions:
+                    if action.dest in ("help",):
+                        continue
+                    entry = {
+                        "flags": list(action.option_strings) or [action.dest],
+                        "dest": action.dest,
+                        "help": " ".join((action.help or "").split()),
+                    }
+                    if action.metavar:
+                        met = action.metavar
+                        entry["metavar"] = (
+                            " ".join(met) if isinstance(met, tuple) else met
+                        )
+                    if action.choices:
+                        entry["choices"] = [str(c) for c in action.choices]
+                    out.append(entry)
+            return out
+
         for name, sub in subparsers.choices.items() if subparsers else []:
-
-            def sub_flags(subparser):
-                out = []
-                for group in subparser._action_groups:
-                    for action in group._group_actions:
-                        if action.dest in ("help",):
-                            continue
-                        entry = {
-                            "flags": list(action.option_strings) or [action.dest],
-                            "dest": action.dest,
-                            "help": " ".join((action.help or "").split()),
-                        }
-                        if action.metavar:
-                            met = action.metavar
-                            entry["metavar"] = (
-                                " ".join(met) if isinstance(met, tuple) else met
-                            )
-                        if action.choices:
-                            entry["choices"] = [str(c) for c in action.choices]
-                        out.append(entry)
-                return out
-
             payload["subcommands"].append(
                 {
                     "name": name,
@@ -811,44 +827,25 @@ class _HelpJsonAction(argparse.Action):
                     ],
                 }
             )
-        # the run slices are one level deeper
-        run_choice = subparsers.choices.get("run") if subparsers else None
-        if run_choice is not None:
-            run_subs = next(
-                (
-                    a
-                    for a in run_choice._actions
-                    if isinstance(a, argparse._SubParsersAction)
-                ),
+            nested = next(
+                (a for a in sub._actions if isinstance(a, argparse._SubParsersAction)),
                 None,
             )
-            run_entry = next(
-                (s for s in payload["subcommands"] if s["name"] == "run"),
-                None,
-            )
-            if (
-                run_choice is not None
-                and run_subs is not None
-                and run_entry is not None
-            ):
-                slice_helps = {pa.dest: pa.help for pa in run_subs._choices_actions}
-                run_entry["slices"] = [
-                    {
-                        "name": name,
-                        "help": " ".join((slice_helps.get(name) or "").split()),
-                        "flags": [
-                            {
-                                "flags": list(a.option_strings) or [a.dest],
-                                "dest": a.dest,
-                                "help": " ".join((a.help or "").split()),
-                            }
-                            for group in sub._action_groups
-                            for a in group._group_actions
-                            if a.dest != "help"
-                        ],
-                    }
-                    for name, sub in run_subs.choices.items()
-                ]
+            if nested is None:
+                continue
+            nested_helps = {pa.dest: pa.help for pa in nested._choices_actions}
+            entry = payload["subcommands"][-1]
+            entry["subcommands"] = [
+                {
+                    "name": child_name,
+                    "help": " ".join((nested_helps.get(child_name) or "").split()),
+                    "flags": sub_flags(child),
+                }
+                for child_name, child in nested.choices.items()
+            ]
+            if name == "run":
+                # The name this list had before `plan` also had subcommands.
+                entry["slices"] = entry["subcommands"]
         print(json.dumps(payload, indent=1, sort_keys=True))
         raise SystemExit(0)
 
@@ -2083,6 +2080,20 @@ def run_config(args) -> int:
     return 0
 
 
+# Verbs that need neither the Calibre stack nor a validator.
+_REVIEW_VERBS = (
+    "audit_quality",
+    "capabilities",
+    "deltas",
+    "inspect",
+    "plan",
+    "repair_plan",
+    "search",
+    "split",
+    "verify",
+)
+
+
 def _doctor_capabilities(diagnosis: dict) -> dict:
     """Report prerequisites, not a promise that a particular book/run will work."""
     tools = diagnosis["tools"]
@@ -2110,7 +2121,9 @@ def _doctor_capabilities(diagnosis: dict) -> dict:
         reasons = [reason for group in requirements for reason in group]
         return {"ready": not reasons, "reasons": reasons}
 
-    observe = batch if selected["name"] == "epubcheck" else oracle
+    census = batch if selected["name"] == "epubcheck" else oracle
+    # The default run also previews repairs, which needs the validator command.
+    preview = oracle if selected["name"] == "epubcheck" else []
     return {
         "repair": capability(core, oracle),
         "directory_library_sweep": capability(core, oracle),
@@ -2120,13 +2133,15 @@ def _doctor_capabilities(diagnosis: dict) -> dict:
             [] if tools["html5lib"]["available"] else ["html5lib unavailable"],
         ),
         "fast_sweep": capability(core, batch),
-        "observe": capability(core, observe),
+        "observe": capability(core, census, preview),
+        "observe_no_preview": capability(core, census),
         "warm_epubcheck": capability(core, batch),
         "audit": capability(core, full),
         "calibre_library_id": capability(core, full, catalogue, oracle),
         "calibre_install": capability(core, full, catalogue, oracle),
         "run_phase1": capability(core, full, oracle),
         "run_phase3": capability(core, full, catalogue, oracle),
+        **{name: capability(core) for name in _REVIEW_VERBS},
     }
 
 
@@ -3014,7 +3029,13 @@ def run_search(args: argparse.Namespace) -> int:
     """The bounded passage search (#313): hit rows with reproducible
     locators plus a coverage block that separates no-match from
     did-not-look. Read-only and floor-clean like inspect."""
-    from bindery._passages import DEFAULT_CONTEXT_CHARS, DEFAULT_HITS, search_passages
+    from bindery._passages import (
+        DEFAULT_CONTEXT_CHARS,
+        DEFAULT_HITS,
+        REGEX_SECONDS,
+        SearchHelperError,
+        search_passages,
+    )
 
     path = Path(args.path).expanduser()
     if not path.is_file():
@@ -3042,6 +3063,9 @@ def run_search(args: argparse.Namespace) -> int:
     except ValueError as e:
         print(f"error: {e}", file=sys.stderr)
         return 2
+    except SearchHelperError as e:
+        print(f"error: {e}", file=sys.stderr)
+        return 1
     envelope = {
         "tool": "bindery",
         "version": __version__,
@@ -3073,6 +3097,16 @@ def run_search(args: argparse.Namespace) -> int:
             "  hit cap reached: "
             f"{coverage['docs_not_scanned_hit_cap']} document(s) after the cap were NOT scanned"
         )
+    if coverage["time_limit_reached"]:
+        late = coverage["not_scanned_time_limit"]
+        print(
+            f"  the pattern ran past its {REGEX_SECONDS}-second limit: "
+            f"{len(late)} document(s) were NOT searched"
+        )
+        for member in late[:10]:
+            print(f"    {member}")
+        if len(late) > 10:
+            print(f"    ... {len(late) - 10} more (--json FILE carries all)")
     if coverage["docs_skipped_undecodable"]:
         print(
             f"  skipped undecodable: {coverage['docs_skipped_undecodable']} document(s)"
