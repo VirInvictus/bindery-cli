@@ -1,5 +1,33 @@
 # bindery-cli Patch Notes
 
+## v1.47.12 (2027-01-01): Report unreadable files cleanly and stop promptly on Ctrl-C
+
+The single-book review commands no longer print a Python traceback when a file
+cannot be read, and option combinations that were quietly ignored are now
+refused (#377).
+
+- **Unreadable files give one line.** `inspect`, `capabilities`, `search`,
+  `audit quality`, `plan draft`, `plan check` and `split` name the file and the
+  reason, then exit 1. `audit quality` on a folder still grades the other books.
+  `deltas` refuses JSON that is not a validator record with exit 2. `plan draft`
+  exits 1 rather than 2 for some damaged books, to match the others.
+- **Reviewed plans stay reviewed.** `repair --plan` refuses `--iterative` and
+  `--bisect-on-reject`, which try sets of repairs nobody approved. An empty
+  `--plan` value, such as an unset shell variable, is refused; it used to run the
+  repair with no plan at all. `repair-plan` refuses an empty `--flags` and names
+  that are not repairs.
+- **`library --recover` and `--acknowledge-held` refuse repair options.** `--id`,
+  `--limit`, `--backup` and the other options that choose, back up, install or
+  list books had no effect there, so a run could look narrower than it was.
+- **`verify --max-rows` refuses negative numbers**, which hid the last rows.
+- **Ctrl-C stops the validator at once.** Interrupting `observe` could wait up to
+  a minute for Java to finish. Interrupting while the validator was starting
+  could leave a Java process and a temporary folder behind.
+
+`repair --plan` still accepts `--no-validate`, as documented.
+
+Suite: 1953 tests.
+
 ## v1.47.11 (2027-01-01): Classify protected books correctly and keep each repair to its own flag
 
 `bindery capabilities` now rates a book by what `repair` and `split` would

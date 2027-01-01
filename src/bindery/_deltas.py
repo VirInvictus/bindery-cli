@@ -91,12 +91,18 @@ def findings_from_record(record: dict[str, Any]) -> dict[str, Finding]:
     """Code-keyed findings from a validator record: the epubcheck JSON
     messages shape, or the sweep-summary shape ({fatal, errors,
     warnings} counts -- which carry no codes and delta only at the
-    severity level)."""
+    severity level). Any other shape is a ValueError."""
+    if not isinstance(record, dict):
+        raise ValueError("a validator record must be a JSON object")
     messages = record.get("messages")
     if not isinstance(messages, list):
         return {}
     out: dict[str, Finding] = {}
     for entry in messages:
+        if not isinstance(entry, dict) or not isinstance(
+            entry.get("locations") or [], list
+        ):
+            raise ValueError("a validator message is not in EPUBCheck's JSON format")
         code = str(entry.get("ID") or entry.get("code") or "")
         severity = str(entry.get("severity") or "").lower()
         if not code:

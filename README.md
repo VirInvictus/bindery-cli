@@ -698,13 +698,14 @@ refusals are in [docs/repairs.md](https://github.com/VirInvictus/bindery-cli/blo
 | `library --recover`, `--acknowledge-held` | no interrupted write remains | no `metadata.db`, or Calibre is running | interrupted writes remain, or the record was refused | |
 | `audit` | clean | findings | usage or environment error | findings, and the `--json` or `--tag` write failed |
 | `audit quality` | graded, whatever the grade | a book could not be opened, or the report could not be written | usage error | |
-| `inspect` | reported, damaged books included | the file could not be opened | usage error | |
-| `search` | searched, with or without a match | the file could not be opened, or the report could not be written | usage error | |
+| `inspect` | reported, damaged books included | the file could not be read | usage error | |
+| `search` | searched, with or without a match | the file could not be read, or the report could not be written | usage error | |
 | `verify` | compared | content lost under `--strict`, or a file could not be compared | usage error | |
-| `plan` | drafted, or the plan is valid | the plan is not valid, or could not be written | usage error | |
-| `split` | new EPUB written | refused | usage error | |
-| `deltas`, `repair-plan` | written | the report could not be written | usage error | |
-| `capabilities` | reported | the book could not be opened | usage error | |
+| `plan` | drafted, or the plan is valid | the plan is not valid, the book could not be read, or the plan could not be written | usage error | |
+| `split` | new EPUB written | refused, or a file could not be read | usage error | |
+| `deltas` | written | the report could not be written | usage error, or a record that is not EPUBCheck JSON | |
+| `repair-plan` | written | the book could not be read, or the plan could not be written | usage error, or an unknown repair name | |
+| `capabilities` | reported | the book could not be read | usage error | |
 | `observe` | artifact written | usage problem | the census failed mid-run | |
 | `run phase1` | clean | usage problem | any book flagged, rejected, partial, errored, or unreadable, an accepted repair with remaining errors, or a no-change or equal book with measured errors or fatals | |
 | `run phase3` | clean | usage problem | as `library`, or the sweep was unscoped | |

@@ -744,6 +744,36 @@ class TestDaemonCleanupAndIsolation(unittest.TestCase):
         self.assertEqual(names.count("True.epub"), 1)
         self.assertEqual(names.count("False.epub"), 2)
 
+    def test_interrupted_start_leaves_no_process_or_directory(self):
+        # Issue #377: atexit does not know about the daemon yet at this point.
+        real_popen = subprocess.Popen
+        started = []
+
+        def sleeper(_cmd, **kwargs):
+            started.append(real_popen(["sleep", "50"], **kwargs))
+            return started[-1]
+
+        for stage in ("subprocess.Popen", "atexit.register"):
+            started.clear()
+            with (
+                self.subTest(stage=stage),
+                tempfile.TemporaryDirectory() as td,
+                mock.patch.object(tempfile, "tempdir", td),
+                mock.patch(
+                    "bindery.validate.find_epubcheck_jar", return_value=Path("x.jar")
+                ),
+                mock.patch("bindery.validate.subprocess.Popen", side_effect=sleeper),
+                mock.patch(f"bindery.validate.{stage}", side_effect=KeyboardInterrupt),
+            ):
+                daemon = _EpubcheckDaemon()
+                with self.assertRaises(KeyboardInterrupt):
+                    daemon._start()
+                self.assertEqual(os.listdir(td), [])
+                self.assertFalse(daemon.alive())
+                self.assertEqual(len(started), int(stage == "atexit.register"))
+                for proc in started:
+                    self.assertIsNotNone(proc.poll())
+
     def test_stop_closes_pipes_reaps_the_process_and_unregisters_the_callback(self):
         daemon = _EpubcheckDaemon()
         proc = daemon._proc = mock.Mock()

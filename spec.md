@@ -1364,7 +1364,9 @@ carry per-site occurrence sums beside the aggregated ones (issue #188), so a
 report reconciles with epubcheck's text summary by inspection; the gate never
 reads them. Every daemon
 roundtrip is bounded by the caller's timeout, and any daemon failure tears it down
-and falls back to the subprocess for good.
+and falls back to the subprocess for good. An interrupt while the daemon starts
+removes its process and temporary directory, and an interrupted `observe` census
+kills its JVM rather than waiting for it.
 
 The budget for one book is size- and shape-scaled (`oracle_timeout_for`): 300
 seconds, plus 60 seconds per started 10 MB above 10 MB (decimal MB), plus 60
@@ -1635,7 +1637,11 @@ empty or blank id is a usage error (exit 2) and never falls through to the
 repair walk. Exit 0
 only when no unresolved journal remains, 2 when some do (or a guard
 refused), 1 when the environment blocks the door (missing `metadata.db`,
-Calibre running over an apply). `--json` is refused in recovery mode. The
+Calibre running over an apply). `--json` and every option that selects, backs
+up, installs, or lists repaired books (`--id`, `--sweep`, `--audit`, `--only`,
+`--limit`, `--iterative`, `--backup`, `--backup-inplace`, `--backup-keep`,
+`--manual-list`, `--install-to-calibre`, `--receipts`) is refused in recovery
+mode with exit 2. The
 install path surfaces the same state from the other side: a refused write
 carries cquarry's diagnosis and names this surface instead of a traceback.
 
@@ -1939,7 +1945,7 @@ passage search) build on the graph; this module is the one parser they share.
 ## Verify subcommand (read-only)
 
 `bindery verify SOURCE CANDIDATE [--strict] [--approve-candidate SHA256] [--json FILE] [--max-rows N]`
-(`_verify.py` over the audit loader) is the source/candidate preservation
+(N is 0 or more; `_verify.py` over the audit loader) is the source/candidate preservation
 proof (issue #314): what a derived copy did to
 the reading content, because validator counts and resolved-spine counts
 never proved anything. Each surface below is compared independently and
@@ -2097,13 +2103,16 @@ NEW finding whose family (the code's prefix, such as `RSC` or `NCX`)
 carried a FATAL before and carries none after is NEW-UNMASKED: the
 fatal hid it, and its reappearance is not a new defect. While a fatal of
 the family persists the finding stays NEW. Every message in both records
-is counted. Rows are bounded with truthful truncation.
+is counted. Rows are bounded with truthful truncation. A record that is not a
+JSON object, or whose messages are not in EPUBCheck's shape, is refused with exit 2.
 
 `bindery repair-plan PATH --flags F1,F2 --consent F1=NAME --expected
 F1=CODE --oracle O --oracle-version V --json FILE` exports a reviewed
 repair plan: source sha256, oracle identity and version, the exact
 flag selection, per-flag expected codes, and per-flag NAMED consent
-(the module never consents on anyone's behalf). `bindery repair --plan
+(the module never consents on anyone's behalf). An empty `--flags`, or a name in
+`--flags`, `--expected`, or `--consent` that is no repair, is refused with exit 2.
+`bindery repair --plan
 PLAN [--oracle-version V]` gates the repair on that plan before any
 transform: stale bytes, a changed oracle or version, a flag
 selection that differs from the plan in either direction, or a missing or blank
@@ -2113,8 +2122,9 @@ flag. Plan flags set to false are not part of the selection. A validating
 run is held to the installed validator's own version, compared by release
 number, and an `--oracle-version` that disagrees with it is refused. With
 `--no-validate` nothing is probed and `--oracle-version` must match the
-plan. A missing, unreadable, or malformed plan file is one stderr line and
-exit 1. The plan gate
+plan. `--iterative` and `--bisect-on-reject` are refused with `--plan`, because
+both run flag sets nobody reviewed. A missing, unreadable, or malformed plan file,
+or an empty `--plan` value, is one stderr line and exit 1. The plan gate
 changes no default gates: the same epubcheck bars, the structural
 veto, and the verify verb all apply exactly as before; the plan only
 narrows what is allowed to run.
@@ -2131,6 +2141,10 @@ keeps the previous file and exits 1. Every one of these verbs except `verify`
 creates a missing report directory. `split --output` refuses an existing name,
 including a dangling symlink, and a missing parent directory. `audit quality
 --json` reports one EPUB; a directory is refused with exit 2.
+
+An EPUB that `audit quality`, `inspect`, `capabilities`, `search`, `plan`, or
+`split` cannot read or parse as a ZIP is one stderr line naming the file and the
+reason, and exit 1. `audit quality` on a directory grades the other books first.
 
 ## The restoration workbench contract (#318)
 

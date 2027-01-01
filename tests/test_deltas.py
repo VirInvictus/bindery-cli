@@ -525,9 +525,43 @@ class TestRepairPlanCommand(unittest.TestCase):
         self.assertIn("not in the plan", err)
         self.assertFalse(self.output.exists())
 
+    def test_retry_modes_cannot_leave_the_reviewed_selection(self):
+        # Issue #377: both retries run flag sets nobody reviewed.
+        self._write_plan()
+        for mode in ("--iterative", "--bisect-on-reject"):
+            with self.subTest(mode=mode):
+                rc, err, ran = self._repair(mode)
+                self.assertEqual((rc, ran), (1, False))
+                self.assertIn(mode, err)
+                self.assertEqual(len(err.strip().splitlines()), 1, err)
+
+    def test_an_empty_plan_value_never_runs_unreviewed(self):
+        from bindery import cli
+
+        for value in ("", str(self.root / "gone.json")):
+            with (
+                self.subTest(value=value),
+                mock.patch.object(cli, "process_book") as work,
+                redirect_stderr(io.StringIO()) as err,
+            ):
+                rc = cli.main(
+                    ["repair", str(self.source), "--fix-ids", "--no-validate"]
+                    + ["--plan", value]
+                )
+                self.assertEqual(rc, 1)
+                self.assertIn("plan unreadable", err.getvalue())
+                work.assert_not_called()
+
     def test_unreadable_plans_are_one_clean_line(self):
         missing = "missing"
-        for content in (missing, b"{not json", b"\xff\xfe\x00", b"[]", b"null"):
+        for content in (
+            missing,
+            b"{not json",
+            b"\xff\xfe\x00",
+            b"[]",
+            b"null",
+            b"[" * 200_000,
+        ):
             self.plan.unlink(missing_ok=True)
             if content is not missing:
                 self.plan.write_bytes(content)

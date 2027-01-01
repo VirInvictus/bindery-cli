@@ -239,10 +239,11 @@ def _refuse_navigation(doc: str, book: Book) -> None:
 def load_plan(path: str | Path) -> dict[str, Any]:
     """Read a plan file. JSON syntax and the top-level shape are
     checked here; byte-binding and fingerprints are `validate_plan`."""
-    text = Path(path).read_text(encoding="utf-8")
     try:
-        data = json.loads(text)
-    except json.JSONDecodeError as e:
+        data = json.loads(Path(path).read_text(encoding="utf-8"))
+    except OSError as e:
+        raise PlanError(f"cannot read plan {path}: {e.strerror or e}") from None
+    except (ValueError, RecursionError) as e:
         raise PlanError(f"plan {path} is not JSON: {e}") from None
     if not isinstance(data, dict):
         raise PlanError(f"plan {path} must be a JSON object")

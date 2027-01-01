@@ -62,8 +62,7 @@ epubcheck latency ruling defines; the shipped default is ungated).
     contracts), and #317 (the review console) have not started.
   - #385: `_verify.py` and `_splitengine.py` still parse some structure themselves.
     Move them onto `_graph.py` before anything else builds on them.
-- **Workbench defects**: #377, #380. Machine help: #379. These come before new
-  surgery.
+- **Workbench defects**: #380. Machine help: #379. These come before new surgery.
 - **Proposals and upkeep**: #364, #383, #384, #386, #387.
 - **#278 (plugin discovery index)** stays the external adoption lane: the
   in-repo artifacts are ready (docs/plugin.md), and the MobileRead listing

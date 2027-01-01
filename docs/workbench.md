@@ -139,13 +139,15 @@ bindery repair book.epub fixed.epub --plan repair-plan.json --fix-ids --add-img-
 ```
 
 Flags in the plan are written with underscores and without the leading dashes.
-Every flag needs a named person in `--consent`.
+Every flag needs a named person in `--consent`, and a name Bindery does not know is
+refused.
 
 `repair --plan` needs the same flags on its own command line. It refuses to
 start when the file has changed, the validator or its version differs, or the
 flags are not exactly the ones in the plan. `--all` counts as every flag. The
 usual validator gate still decides whether the result is kept: a plan only
-narrows what may run.
+narrows what may run. `--iterative` and `--bisect-on-reject` cannot be combined
+with `--plan`, because both try other sets of repairs.
 
 ## Compare two validator reports
 

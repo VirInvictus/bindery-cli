@@ -266,6 +266,11 @@ def run_census(paths: list[str], timeout_s: int = 3600) -> list[CensusRecord]:
                         records.append(rec)
             except BrokenPipeError:
                 pipe_closed = True
+            except BaseException:
+                # Ctrl-C, or a failure here: nothing will read the rest, so
+                # do not wait for the JVM to finish the library.
+                proc.kill()
+                raise
             finally:
                 watchdog.cancel()
                 proc.stdout.close()

@@ -26,6 +26,7 @@ from pathlib import Path
 
 from . import __version__, fastsweep
 from ._archive import norm_path
+from ._audit_book import Book
 from ._config import ORACLES, ConfigError, config_path, configured_oracle, save_oracle
 from ._graph import build_graph
 from ._iterative import MAX_ATTEMPTS, MAX_SECONDS, repair_iteratively
@@ -865,6 +866,24 @@ def _repair_prerequisites(args, root: Path) -> tuple[Path | None, str | None]:
     return backup_dir, epubveri_binary
 
 
+# `library` options that choose, back up, install, or report on repaired books.
+# Recovery mode does none of that, so each would be silently ignored.
+_SWEEP_ONLY_DESTS = (
+    "id",
+    "sweep",
+    "audit",
+    "only",
+    "limit",
+    "iterative",
+    "backup",
+    "backup_inplace",
+    "backup_keep",
+    "manual_list",
+    "install_to_calibre",
+    "receipts",
+)
+
+
 def _run_recovery_mode(args, root: Path) -> int:
     """Catalog-write recovery (issues #350 and #352): the repair walk's
     escape hatch when cquarry refuses writes over an unresolved journal.
@@ -901,6 +920,20 @@ def _run_recovery_mode(args, root: Path) -> int:
     if getattr(args, "json", None):
         print(
             "error: --json cannot be combined with --recover/--acknowledge-held",
+            file=sys.stderr,
+        )
+        return 2
+    if ignored := [
+        "--" + dest.replace("_", "-")
+        for dest in _SWEEP_ONLY_DESTS
+        if (value := getattr(args, dest, None)) is not None
+        and value is not False
+        and (dest, value) != ("only", "all")
+    ]:
+        print(
+            f"error: {', '.join(ignored)} cannot be combined with "
+            "--recover/--acknowledge-held, which act on the whole library's "
+            "interrupted writes and repair no book",
             file=sys.stderr,
         )
         return 2
@@ -1800,6 +1833,15 @@ def run_repair(args) -> int:
     if args.no_validate and getattr(args, "iterative", False):
         print("error: --iterative requires validation", file=sys.stderr)
         return 1
+    if getattr(args, "plan", None) is not None:
+        for dest in ("iterative", "bisect_on_reject"):
+            if getattr(args, dest, False):
+                print(
+                    f"error: --plan runs exactly the reviewed repairs; drop "
+                    f"--{dest.replace('_', '-')}, which would run a different set",
+                    file=sys.stderr,
+                )
+                return 1
     if args.no_validate and getattr(args, "evidence", False):
         print("error: --evidence requires validation", file=sys.stderr)
         return 1
@@ -1821,7 +1863,7 @@ def run_repair(args) -> int:
     # The #315 plan gate: a --plan pins the bytes, the oracle, and the
     # exact reviewed flag selection; anything stale or unconsented
     # refuses before a single transform runs.
-    if getattr(args, "plan", None):
+    if getattr(args, "plan", None) is not None:
         from bindery._deltas import PlanError, replay_plan
 
         # What will run, not what was typed: --all enables flags whose own
@@ -1842,7 +1884,7 @@ def run_repair(args) -> int:
         except PlanError as e:
             print(f"error: repair plan refused: {e}", file=sys.stderr)
             return 1
-        except (OSError, ValueError) as e:
+        except (OSError, ValueError, RecursionError) as e:
             print(f"error: plan unreadable: {e}", file=sys.stderr)
             return 1
 
@@ -2646,12 +2688,38 @@ def _require_closed_calibre(door: str) -> int:
     return 0
 
 
+def _file_digest(path: Path) -> tuple[str, int]:
+    digest = hashlib.sha256()
+    size = 0
+    with path.open("rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            digest.update(chunk)
+            size += len(chunk)
+    return digest.hexdigest(), size
+
+
+def _open_book(path: Path, action: str) -> tuple[Book, str, int] | None:
+    """The loaded book with its sha256 and size, or None after one stderr line.
+
+    Hashing and loading fail together here: a file the user cannot read fails
+    at the first open, before the loader's own handling starts."""
+    try:
+        sha, size = _file_digest(path)
+        return load_book(path), sha, size
+    except Exception as e:
+        reason = " ".join(str(e).split())
+        print(
+            f"error: cannot {action} {path.name}: {type(e).__name__}: {reason}",
+            file=sys.stderr,
+        )
+        return None
+
+
 def _run_quality(args: argparse.Namespace) -> int:
     """The #288 profile-aware quality grade: one EPUB or a directory of
     them, read-only, reusing the audit battery's single-pass evidence.
     Exit codes: 0 graded, 1 the book could not be opened, 2 usage
     (bad profile, bad validator record, path missing). Never prompts."""
-    from bindery._audit_book import load_book
     from bindery._quality import grade_quality, load_validator_record
 
     if args.id is not None:
@@ -2706,21 +2774,11 @@ def _run_quality(args: argparse.Namespace) -> int:
             return 2
     rc = 0
     for path in books:
-        digest = hashlib.sha256()
-        size = 0
-        with path.open("rb") as f:
-            for chunk in iter(lambda: f.read(1 << 20), b""):
-                digest.update(chunk)
-                size += len(chunk)
-        try:
-            book = load_book(path)
-        except Exception as e:
-            print(
-                f"error: cannot grade {path.name}: {type(e).__name__}: {e}",
-                file=sys.stderr,
-            )
+        opened = _open_book(path, "grade")
+        if opened is None:
             rc = 1
             continue
+        book, sha, size = opened
         try:
             result = grade_quality(
                 book,
@@ -2736,7 +2794,7 @@ def _run_quality(args: argparse.Namespace) -> int:
         envelope = {
             "tool": "bindery",
             "version": __version__,
-            "source": {"path": str(path), "sha256": digest.hexdigest(), "bytes": size},
+            "source": {"path": str(path), "sha256": sha, "bytes": size},
             "grade": result,
         }
         if args.json and not _write_workbench_json(args.json, envelope):
@@ -2859,20 +2917,10 @@ def run_inspect(args: argparse.Namespace) -> int:
     if not path.is_file():
         print(f"error: {path} is not a file.", file=sys.stderr)
         return 2
-    digest = hashlib.sha256()
-    size = 0
-    with path.open("rb") as f:
-        for chunk in iter(lambda: f.read(1 << 20), b""):
-            digest.update(chunk)
-            size += len(chunk)
-    try:
-        book = load_book(path)
-    except Exception as e:
-        print(
-            f"error: cannot inspect {path.name}: {type(e).__name__}: {e}",
-            file=sys.stderr,
-        )
+    opened = _open_book(path, "inspect")
+    if opened is None:
         return 1
+    book, sha, size = opened
     graph = build_graph(book)
     if args.doc is not None:
         rows = [row for row in graph["documents"] if row["path"] == args.doc]
@@ -2885,7 +2933,7 @@ def run_inspect(args: argparse.Namespace) -> int:
     envelope = {
         "tool": "bindery",
         "version": __version__,
-        "source": {"path": str(path), "sha256": digest.hexdigest(), "bytes": size},
+        "source": {"path": str(path), "sha256": sha, "bytes": size},
         "graph": graph,
     }
     if args.json:
@@ -2910,21 +2958,11 @@ def run_capabilities(args: argparse.Namespace) -> int:
         if not path.is_file():
             print(f"error: {path} is not a file.", file=sys.stderr)
             return 2
-        digest = hashlib.sha256()
-        size = 0
-        with path.open("rb") as f:
-            for chunk in iter(lambda: f.read(1 << 20), b""):
-                digest.update(chunk)
-                size += len(chunk)
-        try:
-            book = load_book(path)
-        except Exception as e:
-            print(
-                f"error: cannot classify {path.name}: {type(e).__name__}: {e}",
-                file=sys.stderr,
-            )
+        opened = _open_book(path, "classify")
+        if opened is None:
             return 1
-        source = {"path": str(path), "sha256": digest.hexdigest(), "bytes": size}
+        book, sha, size = opened
+        source = {"path": str(path), "sha256": sha, "bytes": size}
     doc = capabilities_document(book)
     if source is not None:
         doc["source"] = source
@@ -2986,20 +3024,10 @@ def run_search(args: argparse.Namespace) -> int:
         "--json", args.json, [("the searched EPUB", path)], create_parent=True
     ):
         return 2
-    digest = hashlib.sha256()
-    size = 0
-    with path.open("rb") as f:
-        for chunk in iter(lambda: f.read(1 << 20), b""):
-            digest.update(chunk)
-            size += len(chunk)
-    try:
-        book = load_book(path)
-    except Exception as e:
-        print(
-            f"error: cannot search {path.name}: {type(e).__name__}: {e}",
-            file=sys.stderr,
-        )
+    opened = _open_book(path, "search")
+    if opened is None:
         return 1
+    book, sha, size = opened
     try:
         result = search_passages(
             book,
@@ -3017,7 +3045,7 @@ def run_search(args: argparse.Namespace) -> int:
     envelope = {
         "tool": "bindery",
         "version": __version__,
-        "source": {"path": str(path), "sha256": digest.hexdigest(), "bytes": size},
+        "source": {"path": str(path), "sha256": sha, "bytes": size},
         "result": result,
     }
     if args.json and not _write_workbench_json(args.json, envelope):
@@ -3057,7 +3085,7 @@ def run_search(args: argparse.Namespace) -> int:
 def run_deltas(args: argparse.Namespace) -> int:
     """The per-code finding delta (#315 slice 1): two records in, one
     bounded classification out."""
-    from bindery._deltas import finding_delta
+    from bindery._deltas import finding_delta, findings_from_record
 
     if args.json and _refuse_destination(
         "--json",
@@ -3076,10 +3104,12 @@ def run_deltas(args: argparse.Namespace) -> int:
             print(f"error: {label} {path} is not a file.", file=sys.stderr)
             return 2
         try:
-            rows.append(json.loads(path.read_text(encoding="utf-8")))
-        except (OSError, json.JSONDecodeError) as e:
+            record = json.loads(path.read_text(encoding="utf-8"))
+            findings_from_record(record)
+        except (OSError, ValueError, RecursionError) as e:
             print(f"error: {label} record is unreadable: {e}", file=sys.stderr)
             return 2
+        rows.append(record)
     delta = finding_delta(rows[0], rows[1])
     if args.json and not _write_workbench_json(args.json, delta):
         return 1
@@ -3112,6 +3142,11 @@ def run_repair_plan(args: argparse.Namespace) -> int:
     ):
         return 2
     flags = [f.strip() for f in args.flags.split(",") if f.strip()]
+    if not flags:
+        print(
+            "error: --flags names no repair; a plan needs at least one", file=sys.stderr
+        )
+        return 2
     expected = {}
     for pair in args.expected.split(","):
         if not pair:
@@ -3136,6 +3171,14 @@ def run_repair_plan(args: argparse.Namespace) -> int:
             )
             return 2
         consent[flag.strip()] = name.strip()
+    known = {spec.dest for spec in _REPAIRS}
+    if unknown := sorted({*flags, *expected, *consent} - known):
+        print(
+            f"error: unknown repair(s) {', '.join(unknown)}; write names like "
+            "fix_ids, as `bindery capabilities --json` lists them",
+            file=sys.stderr,
+        )
+        return 2
     unconsented = [f for f in flags if f not in consent]
     if unconsented:
         print(
@@ -3144,14 +3187,18 @@ def run_repair_plan(args: argparse.Namespace) -> int:
             file=sys.stderr,
         )
         return 2
-    plan = export_plan(
-        source_path=source,
-        oracle=args.oracle,
-        oracle_version=args.oracle_version,
-        flags={f: True for f in flags},
-        expected_codes=expected,
-        consent=consent,
-    )
+    try:
+        plan = export_plan(
+            source_path=source,
+            oracle=args.oracle,
+            oracle_version=args.oracle_version,
+            flags={f: True for f in flags},
+            expected_codes=expected,
+            consent=consent,
+        )
+    except OSError as e:
+        print(f"error: cannot read {source.name}: {e}", file=sys.stderr)
+        return 1
     if not _write_workbench_json(args.json, plan):
         return 1
     print(
@@ -3163,23 +3210,10 @@ def run_repair_plan(args: argparse.Namespace) -> int:
     return 0
 
 
-def _file_digest(path: Path) -> tuple[str, int]:
-    import hashlib
-
-    digest = hashlib.sha256()
-    size = 0
-    with path.open("rb") as f:
-        for chunk in iter(lambda: f.read(1 << 20), b""):
-            digest.update(chunk)
-            size += len(chunk)
-    return digest.hexdigest(), size
-
-
 def run_plan_draft(args: argparse.Namespace) -> int:
     """Authoring half of #290: a DRAFT plan from the document's heading
     anchors. Read-only; approvals stay false because a draft is not a
     decision."""
-    from bindery._audit_book import load_book
     from bindery._splitplan import PlanError, draft_plan
 
     path = Path(args.path).expanduser()
@@ -3190,8 +3224,11 @@ def run_plan_draft(args: argparse.Namespace) -> int:
         "--json", args.json, [("the source EPUB", path)], create_parent=True
     ):
         return 2
+    opened = _open_book(path, "plan")
+    if opened is None:
+        return 1
+    book, sha, _size = opened
     try:
-        book = load_book(path)
         plan = draft_plan(
             book,
             doc=args.doc,
@@ -3201,7 +3238,6 @@ def run_plan_draft(args: argparse.Namespace) -> int:
     except (PlanError, ValueError) as e:
         print(f"error: {e}", file=sys.stderr)
         return 2
-    sha, size = _file_digest(path)
     plan["source_sha256"] = sha
     if not _write_workbench_json(args.json, plan):
         return 1
@@ -3221,7 +3257,6 @@ def run_plan_draft(args: argparse.Namespace) -> int:
 
 def run_plan_check(args: argparse.Namespace) -> int:
     """Validation half of #290: the plan against the actual bytes."""
-    from bindery._audit_book import load_book
     from bindery._splitplan import PlanError, load_plan, validate_plan
 
     plan_path = Path(args.plan)
@@ -3234,9 +3269,11 @@ def run_plan_check(args: argparse.Namespace) -> int:
     except PlanError as e:
         print(f"error: {e}", file=sys.stderr)
         return 1
-    sha, _size = _file_digest(source)
+    opened = _open_book(source, "check the plan against")
+    if opened is None:
+        return 1
+    book, sha, _size = opened
     try:
-        book = load_book(source)
         docs = validate_plan(plan, source_sha256=sha, book=book)
     except (PlanError, ValueError) as e:
         print(f"INVALID: {e}", file=sys.stderr)
@@ -3257,7 +3294,6 @@ def run_split(args: argparse.Namespace) -> int:
     """Execution half of #291: the validated plan becomes a candidate
     EPUB. This writes ONE new file; it never installs, never tags, and
     refuses plans the validator rejects."""
-    from bindery._audit_book import load_book
     from bindery._protection import ProtectedBook
     from bindery._splitengine import split_book
     from bindery._splitplan import PlanError, load_plan, plan_digest, validate_plan
@@ -3289,9 +3325,11 @@ def run_split(args: argparse.Namespace) -> int:
     except PlanError as e:
         print(f"error: {e}", file=sys.stderr)
         return 1
-    sha, _size = _file_digest(source)
+    opened = _open_book(source, "split")
+    if opened is None:
+        return 1
+    book, sha, _size = opened
     try:
-        book = load_book(source)
         docs = validate_plan(plan, source_sha256=sha, book=book)
     except (PlanError, ValueError) as e:
         print(f"REFUSED: {e}", file=sys.stderr)
@@ -3343,6 +3381,9 @@ def run_verify(args: argparse.Namespace) -> int:
         if not path.is_file():
             print(f"error: {label} {path} is not a file.", file=sys.stderr)
             return 2
+    if args.max_rows < 0:
+        print("error: --max-rows cannot be negative", file=sys.stderr)
+        return 2
     if args.json_path and _refuse_destination(
         "--json",
         args.json_path,
@@ -4080,8 +4121,8 @@ def build_parser() -> argparse.ArgumentParser:
         "source file's sha256, and every offset carries a context "
         "fingerprint re-verified at run time. Subcommands: draft PATH "
         "--doc DOC [--reviewer NAME] [--levels 1,2,3]; check PLAN PATH. "
-        "Read-only. Exit codes: 0 done (check passes), 1 invalid, 2 "
-        "usage. Never prompts.",
+        "Read-only. Exit codes: 0 done (check passes), 1 invalid or "
+        "unreadable, 2 usage. Never prompts.",
     )
     plan_subs = plan.add_subparsers(dest="plan_cmd", required=True)
     plan_draft = plan_subs.add_parser(
@@ -4125,7 +4166,7 @@ def build_parser() -> argparse.ArgumentParser:
         "Refuses unapproved or stale plans; writes only the candidate "
         "path you name; install is a separate conversation behind the "
         "library gates. Exit codes: 0 the candidate was written, 1 the "
-        "engine refused, 2 usage. Never prompts.",
+        "engine refused or a file could not be read, 2 usage. Never prompts.",
     )
     split.add_argument("--plan", required=True, help="the plan JSON file")
     split.add_argument("path", help="the source EPUB (must match the plan's sha256)")
@@ -4152,7 +4193,7 @@ def build_parser() -> argparse.ArgumentParser:
         "fatal hid it, and its reappearance is not a new defect. Read-only "
         "over two files; never prompts. Exit codes: 0 emitted the delta, "
         "1 the --json report could not be written, 2 usage (missing or "
-        "unparseable records).",
+        "unparseable records, or JSON that is not a validator record).",
     )
     deltas.add_argument("before", help="the validator record BEFORE the repair")
     deltas.add_argument("after", help="the validator record AFTER the repair")
@@ -4172,7 +4213,8 @@ def build_parser() -> argparse.ArgumentParser:
         "expected codes, and per-flag NAMED human consent. `bindery "
         "repair --plan` with the same flags replays only this selection on "
         "the same input and refuses anything stale or unconsented. Exit "
-        "codes: 0 exported, 1 the plan file could not be written, 2 usage. "
+        "codes: 0 exported, 1 the EPUB could not be read or the plan file could "
+        "not be written, 2 usage (an unknown repair name included). "
         "Never prompts.",
     )
     repairplan.add_argument("path", help="the source EPUB the plan binds to")

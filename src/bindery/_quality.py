@@ -168,7 +168,7 @@ def load_validator_record(path: str | None) -> dict[str, Any] | None:
     text = Path(path).read_text(encoding="utf-8")
     try:
         data = json.loads(text)
-    except json.JSONDecodeError as e:
+    except (json.JSONDecodeError, RecursionError) as e:
         raise ValueError(f"validator record {path} is not JSON: {e}") from None
     if not isinstance(data, dict):
         raise ValueError(f"validator record {path} must be a JSON object")

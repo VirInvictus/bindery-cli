@@ -6,7 +6,10 @@ scanned tree."""
 import io
 import json
 import os
+import signal
+import subprocess
 import tempfile
+import time
 import unittest
 import zipfile
 from argparse import Namespace
@@ -650,6 +653,30 @@ class TestCensusHarnessFailure(unittest.TestCase):
             run_census(["/tmp/book.epub"])
         wait.assert_called_once()
         self.assertTrue(proc.stdout.closed)
+
+    def test_interrupt_kills_the_harness_instead_of_waiting(self):
+        # Issue #377: Ctrl-C used to wait up to 60 seconds for the JVM.
+        started = []
+        real_popen = subprocess.Popen
+
+        def sleeper(_cmd, **kwargs):
+            started.append(real_popen(["sh", "-c", "echo x; exec sleep 50"], **kwargs))
+            return started[-1]
+
+        with (
+            mock.patch(
+                "bindery.observe._find_epubcheck_jar", return_value=Path("x.jar")
+            ),
+            mock.patch("bindery.observe.subprocess.Popen", side_effect=sleeper),
+            mock.patch(
+                "bindery.observe.parse_census_line", side_effect=KeyboardInterrupt
+            ),
+            self.assertRaises(KeyboardInterrupt),
+        ):
+            t0 = time.monotonic()
+            run_census(["/lib/a.epub"])
+        self.assertLess(time.monotonic() - t0, 20)
+        self.assertEqual(started[0].returncode, -signal.SIGKILL)
 
     def test_timeout_budget_raises_like_any_harness_failure(self):
         # a watchdog kill surfaces as a nonzero exit, not a valid census
