@@ -16,6 +16,8 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from ._archive import file_sha256
+
 if TYPE_CHECKING:
     from cquarry.preservation import PreservationStore
     from cquarry.write import RecoveryReport
@@ -27,11 +29,6 @@ class FormatInstallError(OSError):
 
 class DigestMismatch(FormatInstallError):
     """A file no longer holds the bytes the run reviewed (issue #319)."""
-
-
-def file_sha256(path: Path) -> str:
-    with path.open("rb") as stream:
-        return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
 def require_digest(path: Path, expected: str | None, role: str) -> None:

@@ -28,7 +28,6 @@ and flags partial.
 
 from __future__ import annotations
 
-import hashlib
 import json
 import re
 from dataclasses import dataclass
@@ -370,9 +369,3 @@ def _validate_split(split: dict[str, Any], book: Book, *, where: str) -> None:
         title = boundary.get("title")
         if not isinstance(title, str) or not title.strip():
             raise PlanError(f"{where_b}.title names the output chapter title")
-
-
-def plan_digest(plan: dict[str, Any]) -> str:
-    """A deterministic digest of the plan content, for receipts."""
-    payload = json.dumps(plan, sort_keys=True, ensure_ascii=False)
-    return hashlib.sha256(payload.encode("utf-8")).hexdigest()

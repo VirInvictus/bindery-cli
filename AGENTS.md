@@ -217,11 +217,11 @@ implement.
 | `src/bindery/_text_uri_repairs.py` | Missing local scripts, CSS/XHTML charset encoding, unterminated named entities, EPUB 2 Unicode NFC, and extended URI / external link repairs (vendored) |
 | `src/bindery/__main__.py` | `python -m bindery` |
 | `src/bindery/_config.py` | The saved per-user repair oracle |
-| `src/bindery/_archive.py` | Archive access, bounded source text caching, and `resolve_href` |
+| `src/bindery/_archive.py` | Archive access, bounded source text caching, `resolve_href`, file digests, and `safe_xml_parse` |
 | `src/bindery/_protection.py` | The signature and encryption preflight shared by repair and audit |
 | `src/bindery/_checks.py` | Validator counts and the shared acceptance comparison |
 | `src/bindery/_oracle_launcher.py` | Discover validators and share the Java census runner and report parsing |
-| `src/bindery/_reports.py` | Repair outcomes and structured records |
+| `src/bindery/_reports.py` | Repair outcomes, structured records, and the review verbs' JSON envelope and plan digest |
 | `src/bindery/_iterative.py` | The one-flag-at-a-time retry behind `--iterative` |
 | `src/bindery/_ui.py` | Terminal palette, theme selection, and progress import |
 | `src/bindery/library.py` | The Calibre walk, `atomic_replace`, `make_backup`, `CalibreIdResolver`, `install_format` |
@@ -229,7 +229,7 @@ implement.
 | `src/bindery/_audit_book.py` | `Book`, `load_book`, and the bounded XML and image-header reads |
 | `src/bindery/_audit_language.py`, `src/bindery/_audit_prose.py`, `src/bindery/_audit_shape.py` | The content analyzer; page numbers and OCR; empty, monolithic, completeness, shell, and image-page checks |
 | `src/bindery/_audit_navigation.py`, `src/bindery/_audit_contamination.py`, `src/bindery/_audit_analyzers.py` | Cover and ToC drift; fan-bundle contamination; accessibility, archive, and spine checks |
-| `src/bindery/_graph.py` | The authoritative inspection graph (#312): manifest, spine, nav/NCX trees, outlines, references, orphans, duplicates; pure evidence over one loaded `Book`, stack-free |
+| `src/bindery/_graph.py` | The authoritative inspection graph (#312): manifest, spine, nav/NCX trees, the tolerant contents reader, cover paths, outlines, references, orphans, duplicates; pure evidence over one loaded `Book`, stack-free |
 | `src/bindery/_audit_chapters.py` | The chapter-structure census (#289) built on the graph: the deduped nav/NCX anchor census, the document mappings, and the unlisted chapter-grammar boundary candidates; advisory |
 | `src/bindery/_capabilities.py` | The workbench contract (#318): profile detection, the operation matrix derived from the repair registry, the reviewed-surgery rows, the fixture plan |
 | `src/bindery/_verify.py` | `verify` (#314): the source and candidate preservation proof |

@@ -99,7 +99,6 @@ from ._audit_book import CONTENT_EXTS as CONTENT_EXTS
 from ._audit_book import OPF_NS as OPF_NS
 from ._audit_book import Book as Book
 from ._audit_book import _image_dimensions as _image_dimensions
-from ._audit_book import _safe_xml_parse as _safe_xml_parse
 from ._audit_book import load_book as load_book
 from ._audit_chapters import analyze_chapters as analyze_chapters
 from ._audit_contamination import CONTAM_MARKER_PREFIX as CONTAM_MARKER_PREFIX

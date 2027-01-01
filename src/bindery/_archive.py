@@ -1,7 +1,9 @@
-"""A source EPUB ZIP reader with bounded caching for repeated text passes."""
+"""The lowest-level file reads: a caching EPUB ZIP reader, path spelling, file
+digests, and the parser for untrusted XML."""
 
 from __future__ import annotations
 
+import hashlib
 import posixpath
 import sys
 import zipfile
@@ -10,6 +12,7 @@ from functools import cached_property
 from pathlib import Path
 from typing import Literal
 from urllib.parse import unquote
+from xml.etree import ElementTree as ET
 
 TEXT_CACHE_BYTES = 24 * 1024 * 1024
 _TEXT_SUFFIXES = (
@@ -38,6 +41,43 @@ def resolve_href(href: str, base: str = "") -> str:
     segments. Raw markup callers unescape entities first; an XML parser already has."""
     path = unquote(href.split("#", 1)[0]).replace("\\", "/")
     return posixpath.normpath(f"{base}/{path}" if base else path)
+
+
+def file_sha256_and_size(path: Path) -> tuple[str, int]:
+    """The digest of a file and how many bytes it covers, without holding the
+    file in memory."""
+    with path.open("rb") as stream:
+        digest = hashlib.file_digest(stream, "sha256").hexdigest()
+        return digest, stream.tell()
+
+
+def file_sha256(path: Path) -> str:
+    return file_sha256_and_size(path)[0]
+
+
+def _has_dtd(blob: bytes) -> bool:
+    """A DOCTYPE or ENTITY declaration in any spelling xml.etree accepts.
+    The v0.43.0 scan read only the first 4 KiB as ASCII, so a declaration
+    behind a long leading comment or encoded as UTF-16 slipped through into
+    the parser (issue #52)."""
+    views = [blob.upper()]
+    for encoding in ("utf-16-le", "utf-16-be"):
+        views.append(blob.decode(encoding, "ignore").upper().encode("ascii", "ignore"))
+    return any(b"<!DOCTYPE" in v or b"<!ENTITY" in v for v in views)
+
+
+def safe_xml_parse(blob: bytes | None) -> ET.Element | None:
+    """xml.etree parse for UNTRUSTED metadata files, stdlib-hardened: a
+    DOCTYPE or ENTITY declaration anywhere in the blob is refused before
+    parsing, which is defusedxml's entity protection without the
+    dependency. Returns None for a refused or unparseable blob; callers
+    treat that exactly like a missing file."""
+    if blob is None or _has_dtd(blob):
+        return None
+    try:
+        return ET.fromstring(blob)
+    except Exception:
+        return None
 
 
 class EpubArchive(zipfile.ZipFile):

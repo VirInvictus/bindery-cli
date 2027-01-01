@@ -1592,10 +1592,6 @@ def fix_cover_meta(
     return out, dict(counts)
 
 
-def _manifest_ids(opf_text: str) -> frozenset[str]:
-    return frozenset(m.group(3) for m in _ITEM_ID_RE.finditer(opf_text))
-
-
 _SPINE_TAG_RE = re.compile(
     r"""<(?:[\w.-]+:)?spine(?=[\s/>])(?:"[^"]*"|'[^']*'|[^>])*+>""", re.IGNORECASE
 )
@@ -1610,6 +1606,14 @@ _PACKAGE_TAG_RE = re.compile(
 )
 _EMPTY_IDENTIFIER_CLOSE_RE = re.compile(r"\s*</dc:identifier\s*>", re.IGNORECASE)
 _CONTENT_SUFFIX_RE = re.compile(r"""\.(xhtml|html|htm)$""", re.IGNORECASE)
+
+
+def _add_spine_toc(opf_text: str, spine: re.Match[str], value: str) -> tuple[str, int]:
+    """Give the matched spine tag a ``toc`` attribute holding an escaped value."""
+    tag = opf_text[spine.start() : spine.end()]
+    end = "/>" if tag.endswith("/>") else ">"
+    new_tag = tag[: -len(end)].rstrip() + f' toc="{value}"' + end
+    return opf_text[: spine.start()] + new_tag + opf_text[spine.end() :], 1
 
 
 def fix_spine_toc_stale(opf_text: str) -> tuple[str, int]:
@@ -1653,10 +1657,7 @@ def fix_spine_toc_stale(opf_text: str) -> tuple[str, int]:
         None,
     )
     if toc_attr is None:
-        end_tok = "/>" if tag.endswith("/>") else ">"
-        escaped = _attr_escape(target_id, '"')
-        new_tag = tag[: -len(end_tok)].rstrip() + f' toc="{escaped}"' + end_tok
-        return opf_text[: spine.start()] + new_tag + opf_text[spine.end() :], 1
+        return _add_spine_toc(opf_text, spine, _attr_escape(target_id, '"'))
     quote, value, val_start, val_end = toc_attr
     if not quote:
         return opf_text, 0
@@ -2828,11 +2829,8 @@ def fix_spine_toc_ref(opf_text: str) -> tuple[str, int]:
     if len(ncx_ids) != 1:
         return opf_text, 0
 
-    tag = opf_text[spine.start() : spine.end()]
-    end = "/>" if tag.endswith("/>") else ">"
-    item_id = ncx_ids[0].replace('"', "&quot;")
-    new_tag = tag[: -len(end)].rstrip() + f' toc="{item_id}"' + end
-    return opf_text[: spine.start()] + new_tag + opf_text[spine.end() :], 1
+    # A raw attribute value: its entities are already escaped.
+    return _add_spine_toc(opf_text, spine, ncx_ids[0].replace('"', "&quot;"))
 
 
 def _package_attrs(markup: str) -> dict[str, str]:
@@ -5902,12 +5900,6 @@ def spine_resolution(src: Path) -> SpineResolution | None:
         # cover corrupted or truncated DEFLATE streams: a damaged book is not
         # a crash.
         return None
-
-
-def spine_dangles(src: Path) -> int | None:
-    """The issue #10 read of the probe: the dangle count alone."""
-    resolution = spine_resolution(src)
-    return None if resolution is None else resolution.dangles
 
 
 def ncx_uid_mismatch(src: Path) -> bool:

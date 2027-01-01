@@ -11,6 +11,7 @@ from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest import mock
 
+from bindery._archive import file_sha256_and_size
 from bindery._deltas import (
     PlanError,
     export_plan,
@@ -195,6 +196,31 @@ class TestRepairPlans(unittest.TestCase):
                 plan["source_sha256"], hashlib.sha256(path.read_bytes()).hexdigest()
             )
 
+    def test_plans_hash_the_book_without_holding_it_in_memory(self):
+        with tempfile.TemporaryDirectory() as td:
+            path = _epub(Path(td) / "a.epub")
+            size = path.stat().st_size
+            flags = {"fix_ids": True}
+            with mock.patch.object(Path, "read_bytes", side_effect=AssertionError):
+                plan = export_plan(
+                    source_path=path,
+                    oracle="epubcheck",
+                    oracle_version="5.4.0",
+                    flags=flags,
+                    expected_codes={},
+                    consent={"fix_ids": "tester"},
+                )
+                report = replay_plan(
+                    plan,
+                    source_path=path,
+                    oracle="epubcheck",
+                    oracle_version="5.4.0",
+                    enabled_flags=flags,
+                )
+                digest = file_sha256_and_size(path)
+            self.assertEqual(digest, (plan["source_sha256"], size))
+            self.assertEqual(report["source_sha256"], plan["source_sha256"])
+
     def test_replay_refuses_stale_bytes(self):
         with tempfile.TemporaryDirectory() as td:
             path = _epub(Path(td) / "a.epub")
@@ -289,7 +315,7 @@ class TestRepairPlans(unittest.TestCase):
 class TestPlanFileRoundtrip(unittest.TestCase):
     def test_plan_json_roundtrip_preserves_digest(self):
 
-        from bindery._deltas import plan_digest
+        from bindery._reports import plan_digest
 
         with tempfile.TemporaryDirectory() as td:
             path = _epub(Path(td) / "a.epub")

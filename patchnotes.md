@@ -1,5 +1,25 @@
 # bindery-cli Patch Notes
 
+## v1.48.1 (2027-01-01): Read book structure through one parser
+
+The review commands now share one reader for a book's manifest, links and table of
+contents, so `inspect`, `verify` and `split` cannot drift apart. Their output and exit
+codes are unchanged: old and new code gave the same results on 151 test books.
+
+- **One reader (#385).** `verify` and `split` had their own copies of the manifest,
+  cover, link and navigation parsing. They now use the one behind `inspect`. It still
+  reads the table of contents of a damaged book, so a repair that loses an entry is
+  reported.
+- **Less memory for repair plans (#385).** `repair-plan` and `repair --plan` loaded the
+  whole book to compute its checksum. They now read it in pieces, like the other
+  commands.
+- **Less duplicate code (#385, #387).** File checksums, plan checksums, the parser for
+  untrusted XML and the JSON wrapper of the review commands each have one definition.
+  `--fix-ncx-ref` and `--fix-ncx-structure` share the code that links the table of
+  contents. Helpers that nothing used are gone.
+
+Suite: 1962 tests.
+
 ## v1.48.0 (2027-01-01): Complete the machine-readable help and limit regex searches
 
 Scripts can now discover every command and its exit codes from

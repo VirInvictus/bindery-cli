@@ -20,7 +20,9 @@ import os
 import re
 from collections import Counter
 from html.parser import HTMLParser
+from typing import NamedTuple
 from urllib.parse import unquote
+from xml.etree import ElementTree as ET
 
 from ._archive import resolve_href
 from ._audit_book import OPF_NS, Book
@@ -61,6 +63,8 @@ class DocScan(HTMLParser):
         self.ids: Counter[str] = Counter()
         self.headings: list[dict] = []
         self.refs: list[dict] = []
+        # plain `href` anchors only, the links `verify` compares
+        self.links: list[str] = []
         self.outline_truncated = False
         self.partial = False
         self._open_heading: dict | None = None
@@ -87,6 +91,8 @@ class DocScan(HTMLParser):
             href = attr.get("href") or attr.get("xlink:href")
             if href is not None:
                 self.refs.append({"kind": "a", "target": href})
+            if attr.get("href"):
+                self.links.append(attr["href"])
         elif low == "img":
             src = attr.get("src")
             if src is not None:
@@ -124,7 +130,8 @@ class DocScan(HTMLParser):
             self.headings.append({"level": h["level"], "text": text, "id": h["id"]})
 
 
-def _scan_doc(text: str) -> DocScan:
+def scan_content(text: str) -> DocScan:
+    """The ids, heading outline, and references of one content document."""
     scan = DocScan()
     try:
         scan.feed(text)
@@ -132,6 +139,168 @@ def _scan_doc(text: str) -> DocScan:
     except Exception:
         scan.partial = True
     return scan
+
+
+class ManifestItem(NamedTuple):
+    """One manifest declaration that names a file."""
+
+    id: str
+    href: str
+    path: str  # the archive member the href names
+    media_type: str
+    properties: str
+
+
+def manifest_items(opf: ET.Element | None, opf_path: str) -> list[ManifestItem]:
+    """Every manifest item with an href, in declaration order."""
+    if opf is None:
+        return []
+    base = os.path.dirname(opf_path)
+    return [
+        ManifestItem(
+            item.get("id") or "",
+            href,
+            resolve_href(href, base),
+            item.get("media-type") or "",
+            item.get("properties") or "",
+        )
+        for item in opf.iter(OPF_NS + "item")
+        if (href := item.get("href"))
+    ]
+
+
+def cover_paths(book: Book) -> set[str]:
+    """Archive paths the package marks as the cover: the EPUB 2
+    ``meta[name=cover]`` pointer and any EPUB 3 ``cover-image`` property,
+    both resolved to archive members. Nothing here guesses from
+    filenames."""
+    if book.opf is None:
+        return set()
+    ids = {
+        meta.get("content") or ""
+        for meta in book.opf.iter(OPF_NS + "meta")
+        if (meta.get("name") or "").lower() == "cover"
+    }
+    return {
+        item.path
+        for item in manifest_items(book.opf, book.opf_path)
+        if item.id in ids or "cover-image" in item.properties.split()
+    }
+
+
+def toc_entries(book: Book) -> tuple[str, str, list[tuple[str, str]]]:
+    """The book's table of contents as (collapsed label, raw target) pairs:
+    the EPUB 3 nav document's toc list, falling back to the EPUB 2 toc.ncx
+    navMap. Returns ("nav"|"ncx"|"none", archive path, entries).
+
+    A damaged document still yields the entries it has, where the trees in
+    `build_graph` report it unparsed: a repair's source is often damaged, and
+    comparing it with the repaired copy needs one reading of both."""
+    for kind, text, member, scan in (
+        ("nav", book.nav_html, book.nav, _NavScan()),
+        ("ncx", book.ncx, book.ncx_path, _NcxScan()),
+    ):
+        if not text or not member:
+            continue
+        try:
+            scan.feed(text)
+            scan.close()
+        except Exception:
+            continue
+        return kind, member, scan.entries
+    return "none", "", []
+
+
+class _NavScan(HTMLParser):
+    """The EPUB 3 nav harvest: anchors inside ``<nav epub:type="toc">``
+    (or any <nav> when none declares a type -- single-nav books are the
+    norm). One (label, href) per anchor, depth-first."""
+
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=True)
+        self.entries: list[tuple[str, str]] = []
+        self._nav_depth = 0
+        self._any_nav_open = False
+        self._anchor_href: str | None = None
+        self._anchor_label: list[str] = []
+
+    def handle_starttag(self, tag, attrs):
+        low = tag.lower()
+        if low == "nav":
+            self._nav_depth += 1
+            self._any_nav_open = True
+            for name, value in attrs:
+                if (name or "").lower() == "epub:type" and value:
+                    tokens = value.lower().split()
+                    if not any(t.endswith("toc") for t in tokens):
+                        self._any_nav_open = False
+                    break
+        elif low == "a" and self._any_nav_open and self._anchor_href is None:
+            for name, value in attrs:
+                if (name or "").lower() == "href":
+                    self._anchor_href = value or ""
+                    self._anchor_label = []
+                    break
+
+    def handle_endtag(self, tag):
+        low = tag.lower()
+        if low == "nav":
+            self._nav_depth = max(0, self._nav_depth - 1)
+            if self._nav_depth == 0:
+                self._any_nav_open = False
+        elif low == "a" and self._anchor_href is not None:
+            label = " ".join("".join(self._anchor_label).split())
+            if label:
+                self.entries.append((label, self._anchor_href))
+            self._anchor_href = None
+            self._anchor_label = []
+
+    def handle_data(self, data):
+        if self._anchor_href is not None:
+            self._anchor_label.append(data)
+
+
+class _NcxScan(HTMLParser):
+    """The EPUB 2 toc.ncx harvest: each navPoint's own label and content
+    src, in document order, whichever of the two comes first. Element
+    names match with or without a namespace prefix."""
+
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=True)
+        # [label, src] per navPoint, and the ones still open
+        self._points: list[list[str | None]] = []
+        self._open: list[list[str | None]] = []
+        self._label: list[str] | None = None
+
+    @property
+    def entries(self) -> list[tuple[str, str]]:
+        return [(label, src) for label, src in self._points if label and src]
+
+    def handle_starttag(self, tag, attrs):
+        low = tag.rpartition(":")[2]
+        if low == "navpoint":
+            point: list[str | None] = [None, None]
+            self._points.append(point)
+            self._open.append(point)
+        elif not self._open:
+            return  # a pageList or navList target, not the table of contents
+        elif low == "navlabel":
+            self._label = []
+        elif low == "content" and self._open[-1][1] is None:
+            self._open[-1][1] = (dict(attrs).get("src") or "").strip()
+
+    def handle_endtag(self, tag):
+        low = tag.rpartition(":")[2]
+        if low == "navpoint" and self._open:
+            self._open.pop()
+        elif low == "navlabel" and self._label is not None:
+            if self._open and self._open[-1][0] is None:
+                self._open[-1][0] = " ".join("".join(self._label).split())
+            self._label = None
+
+    def handle_data(self, data):
+        if self._label is not None:
+            self._label.append(data)
 
 
 class _MaxNodes:
@@ -326,21 +495,13 @@ def build_graph(book: Book) -> dict:
     declared: dict[str, dict] = {}
     manifest_paths: set[str] = set()
     manifest = graph["manifest"]
-    for it in book.opf.iter(OPF_NS + "item"):
-        item_id, href = it.get("id"), it.get("href")
-        if not item_id or not href:
+    for item in manifest_items(book.opf, book.opf_path):
+        item_id = item.id
+        if not item_id:
             continue
-        resolved = resolve_href(href, base)
-        manifest_paths.add(resolved)
+        manifest_paths.add(item.path)
         manifest["count"] += 1
-        row = {
-            "id": item_id,
-            "href": href,
-            "path": resolved,
-            "media_type": it.get("media-type") or "",
-            "properties": it.get("properties") or "",
-            "in_archive": resolved in nameset,
-        }
+        row = {**item._asdict(), "in_archive": item.path in nameset}
         if item_id in declared:
             manifest_ids = graph["duplicates"]["manifest_ids"]
             manifest_ids["count"] += 1
@@ -377,7 +538,7 @@ def build_graph(book: Book) -> dict:
     scans: dict[str, DocScan] = {}
     for index, doc in enumerate(book.spine):
         text = book.docs.get(doc) or ""
-        scan = _scan_doc(text) if text else None
+        scan = scan_content(text) if text else None
         scans[doc] = scan
         graph["documents"].append(
             {
@@ -392,7 +553,7 @@ def build_graph(book: Book) -> dict:
             }
         )
     for doc, text in book.extra_docs.items():
-        scan = _scan_doc(text)
+        scan = scan_content(text)
         scans[doc] = scan
         graph["documents"].append(
             {
@@ -408,7 +569,7 @@ def build_graph(book: Book) -> dict:
         )
     if book.nav and book.nav not in set(book.spine) and book.nav not in scans:
         text = book.nav_html or ""
-        scan = _scan_doc(text) if text else None
+        scan = scan_content(text) if text else None
         if scan is not None:
             scans[book.nav] = scan
             graph["documents"].append(

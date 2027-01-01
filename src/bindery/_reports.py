@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import stat
@@ -9,10 +10,29 @@ import tempfile
 from collections.abc import Iterable
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import TYPE_CHECKING, Literal, NotRequired, TypedDict
+from typing import TYPE_CHECKING, Any, Literal, NotRequired, TypedDict
+
+from . import __version__
 
 if TYPE_CHECKING:
     from .validate import CheckResult
+
+
+def plan_digest(plan: dict[str, Any]) -> str:
+    """A deterministic digest of a split or repair plan, for receipts."""
+    payload = json.dumps(plan, sort_keys=True, ensure_ascii=False)
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()
+
+
+def review_record(**body: Any) -> dict[str, Any]:
+    """The envelope every single-book review verb puts around its JSON."""
+    return {"tool": "bindery", "version": __version__, **body}
+
+
+def file_record(path: Path, sha256: str, size: int | None = None) -> dict[str, Any]:
+    """Which file, and exactly which bytes, a record describes."""
+    record: dict[str, Any] = {"path": str(path), "sha256": sha256}
+    return record if size is None else {**record, "bytes": size}
 
 
 @dataclass

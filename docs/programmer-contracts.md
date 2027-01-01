@@ -199,18 +199,26 @@ The rules that bite. Each states the rule and the one reason behind it.
   `tests/test_contamination.py` pins the key set.
 - Advisory analyzers (`completeness`, `cover`, `tocdrift`, `contamination`, `chapters`,
   `shell`, `a11y`) never flag a book and never move the exit code.
+- **One digest, one envelope.** Whole files are hashed by `file_sha256` or
+  `file_sha256_and_size` in `_archive.py`, which never hold the file in memory.
+  `_reports.py` owns `plan_digest`, `file_record`, and `review_record`, the JSON
+  envelope of the single-book review verbs.
 - **One structural parser.** `_graph.py` (#312) is the only reader of
   container/manifest/spine/nav/NCX/XHTML-outline structure beyond the audit
   loader itself; the `inspect` verb and the chapters census (#289) consume it,
   and every new inspection, evidence, or split-plan surface builds on it too.
-  `_verify.py` and `_splitengine.py` still parse some structure themselves; #385
-  tracks moving them over, so do not copy that pattern. The graph reports evidence
-  only (unresolved, unparseable, and truncated states are named with truthful
-  counts, never guessed around), and judgment layers live above it, never inside. This is
-  the same discipline as the fast-sweep/observe fold: a second nav/spine
-  parser is the drift that ruling exists to prevent.
-- Untrusted metadata XML goes through `_safe_xml_parse`: DOCTYPE and ENTITY
-  declarations are refused before `xml.etree` sees them (the scan covers the whole
+  `verify` and `split` read the manifest through `manifest_items`, and `verify` reads
+  links through `scan_content`. `toc_entries` is the tolerant navigation reader beside
+  the strict trees: `verify` compares a damaged source with its repaired copy, and a
+  tree that reports the source as unparsed would hide every entry the repair lost.
+  `_splitengine.py` finds tags and ids with its own tag matcher because it edits
+  those tags in place, so what it counts has to be what it rewrites. The graph
+  reports evidence only (unresolved, unparseable, and truncated states are named with
+  truthful counts, never guessed around), and judgment layers live above it, never
+  inside. This is the same discipline as the fast-sweep/observe fold: a second
+  nav/spine parser is the drift that ruling exists to prevent.
+- Untrusted metadata XML goes through `safe_xml_parse` in `_archive.py`: DOCTYPE and
+  ENTITY declarations are refused before `xml.etree` sees them (the scan covers the whole
   blob in ASCII and both UTF-16 spellings, not a prefix), and a refused metadata file
   yields the shell book. A single entry above `_MAX_ENTRY_BYTES` (32 MiB) is refused
   before decompression and lands in `book.corrupt`: the refusal must surface in the
@@ -430,7 +438,7 @@ patchnotes entry that shipped it.
   (flag, and re-source). `bindery split` cuts only where a person approved each
   boundary. No repair of corrupt archive entries (re-source). No PDF or
   DJVU work. `--add-img-alt` stays opt-in, because `alt=""` asserts "decorative".
-  `defusedxml` stays declined: `_safe_xml_parse` delivers the entity protection,
+  `defusedxml` stays declined: `safe_xml_parse` delivers the entity protection,
   and the vendored-plugin cost was the objection. The plugin never gates on
   epubcheck. bindery has no manifest format ownership (CalibreQuarry owns
   `acquisition-manifest` and the orchestration).
