@@ -5157,6 +5157,10 @@ class TestWorkbenchReportDestinations(unittest.TestCase):
                 + ["--oracle-version", "5.4.0"],
                 [self.book],
             ),
+            "repair-plan draft": (
+                ["repair-plan", book, "--from-validator", str(self.before)],
+                [self.book, self.before],
+            ),
             "plan draft": (["plan", "draft", book, "--doc", "c1.xhtml"], [self.book]),
             "split": (
                 ["split", "--plan", str(self.plan), book]

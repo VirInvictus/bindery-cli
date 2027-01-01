@@ -7,10 +7,12 @@ import shutil
 import sys
 import tempfile
 import unittest
+from collections import Counter
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest import mock
 
+from bindery import cli
 from bindery._archive import file_sha256_and_size
 from bindery._deltas import (
     PlanError,
@@ -410,8 +412,6 @@ class TestRepairPlanGate(unittest.TestCase):
         )
 
     def test_gate_admits_the_reviewed_selection(self):
-        from bindery import cli
-
         with tempfile.TemporaryDirectory() as td:
             source = _epub(Path(td) / "a.epub")
             plan = self._plan(source, {"fix_ids": True}, {"fix_ids": "tester"})
@@ -441,8 +441,6 @@ class TestRepairPlanGate(unittest.TestCase):
         self.assertEqual(rc, 0)
 
     def test_gate_refuses_an_unplanned_flag(self):
-        from bindery import cli
-
         with tempfile.TemporaryDirectory() as td:
             source = _epub(Path(td) / "a.epub")
             plan = self._plan(source, {"fix_ids": True}, {"fix_ids": "tester"})
@@ -472,8 +470,6 @@ class TestRepairPlanGate(unittest.TestCase):
         self.assertFalse(output.exists())
 
     def test_gate_refuses_stale_bytes(self):
-        from bindery import cli
-
         with tempfile.TemporaryDirectory() as td:
             source = _epub(Path(td) / "a.epub")
             plan = self._plan(source, {"fix_ids": True}, {"fix_ids": "tester"})
@@ -526,8 +522,6 @@ class TestRepairPlanCommand(unittest.TestCase):
         self.plan.write_text(json.dumps(plan), encoding="utf-8")
 
     def _repair(self, *extra):
-        from bindery import cli
-
         err = io.StringIO()
         argv = ["repair", str(self.source), str(self.output), "--fix-ids"]
         with (
@@ -562,8 +556,6 @@ class TestRepairPlanCommand(unittest.TestCase):
                 self.assertEqual(len(err.strip().splitlines()), 1, err)
 
     def test_an_empty_plan_value_never_runs_unreviewed(self):
-        from bindery import cli
-
         for value in ("", str(self.root / "gone.json")):
             with (
                 self.subTest(value=value),
@@ -597,8 +589,6 @@ class TestRepairPlanCommand(unittest.TestCase):
                 self.assertEqual(len(err.strip().splitlines()), 1, err)
 
     def test_a_validating_run_is_held_to_the_installed_oracle(self):
-        from bindery import cli
-
         for planned, installed, stated, admitted in (
             ("5.4.0", "EPUBCheck v5.4.0", None, True),
             ("5.4.0", "EPUBCheck v5.4.0", "5.4.0", True),
@@ -624,8 +614,6 @@ class TestRepairPlanCommand(unittest.TestCase):
 
     @unittest.skipUnless(shutil.which("epubcheck"), "epubcheck not on PATH")
     def test_real_epubcheck_version_admits_a_matching_plan(self):
-        from bindery import cli
-
         installed = cli._probe_version(["epubcheck", "--version"], timeout=60)
         self._write_plan(installed)
         _rc, err, ran = self._repair()
@@ -633,8 +621,6 @@ class TestRepairPlanCommand(unittest.TestCase):
         self.assertNotIn("refused", err)
 
     def test_export_refuses_blank_consent(self):
-        from bindery import cli
-
         with redirect_stderr(io.StringIO()) as err:
             rc = cli.main(
                 ["repair-plan", str(self.source), "--flags", "fix_ids"]
@@ -644,3 +630,199 @@ class TestRepairPlanCommand(unittest.TestCase):
         self.assertEqual(rc, 2)
         self.assertIn("--consent", err.getvalue())
         self.assertFalse(self.plan.exists())
+
+
+class TestDraftFromReport(unittest.TestCase):
+    """`repair-plan --from-validator` (#383): a report in, an unapproved plan out."""
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.root = Path(folder.name)
+        self.plan = self.root / "plan.json"
+        self.book = self._book()
+
+    def _book(self, name="b.epub", item="", extra=None):
+        opf = (
+            '<package xmlns="http://www.idpf.org/2007/opf" version="3.0"><manifest>'
+            f'<item id="c" href="c.xhtml" media-type="application/xhtml+xml"{item}/>'
+            '</manifest><spine><itemref idref="c"/></spine></package>'
+        )
+        page = "<html><body><p>Some prose.</p></body></html>"
+        return build_epub(self.root / name, opf, {"c.xhtml": page, **(extra or {})})
+
+    def _epubcheck(self, *codes, file="b.epub", version="5.4.0"):
+        return {
+            "checker": {"checkerVersion": version, "filename": file},
+            "messages": [
+                {"ID": code, "severity": "ERROR", "message": f"about {code}"}
+                for code in codes
+            ],
+        }
+
+    def _epubveri(self, *codes, **changes):
+        items = [
+            {"type": "finding", "code": code, "severity": "error"}
+            | {"location": "c.xhtml", "message": f"about {code}"}
+            for code in codes
+        ]
+        entry = {"path": "/books/b.epub", "status": "problems", "items": items}
+        return {
+            "tool": "epubveri",
+            "tool_version": "0.63.0",
+            "inputs": [entry],
+        } | changes
+
+    def _draft(self, report, *extra, book=None):
+        path = self.root / "report.json"
+        path.write_text(report if isinstance(report, str) else json.dumps(report))
+        out, err = io.StringIO(), io.StringIO()
+        with redirect_stdout(out), redirect_stderr(err):
+            rc = cli.main(
+                ["repair-plan", str(book or self.book), "--from-validator", str(path)]
+                + ["--json", str(self.plan), *extra]
+            )
+        plan = json.loads(self.plan.read_text()) if self.plan.exists() else None
+        return rc, out.getvalue(), err.getvalue(), plan
+
+    def test_only_a_code_one_repair_clears_selects_it(self):
+        # OPF-002 belongs to fix_container alone; RSC-005 and OPF-030 are shared.
+        for make, oracle in (
+            (self._epubcheck, ("epubcheck", "5.4.0")),
+            (self._epubveri, ("epubveri", "0.63.0")),
+        ):
+            with self.subTest(oracle=oracle[0]):
+                codes = ("OPF-002", "RSC-005", "OPF-030", "ZZZ-999")
+                rc, out, err, plan = self._draft(make(*codes))
+                self.assertEqual((rc, err), (0, ""))
+                self.assertEqual((plan["oracle"], plan["oracle_version"]), oracle)
+                self.assertEqual(plan["flags"], {"fix_container": True})
+                self.assertEqual(plan["expected"], {"fix_container": "OPF-002"})
+                self.assertEqual(plan["consent"], {})
+                candidates = {
+                    r["flag"]: r["codes"] for r in plan["draft"]["candidates"]
+                }
+                self.assertEqual(candidates["fix_ids"], ["RSC-005"])
+                self.assertEqual(candidates["rewire_package_uid"], ["OPF-030"])
+                self.assertNotIn("fix_container", candidates)
+                repairs = {r["code"]: r["repairs"] for r in plan["draft"]["findings"]}
+                self.assertEqual((repairs["OPF-002"], repairs["ZZZ-999"]), (1, 0))
+                self.assertIn(
+                    "ZZZ-999 (error, 1) [no opt-in repair clears this]: about ZZZ-999",
+                    out,
+                )
+                self.assertIn("Nothing is approved yet", out)
+
+    def test_every_repair_follows_the_selection_rule(self):
+        from bindery._repair_options import _REPAIRS
+
+        shared = Counter(code for spec in _REPAIRS for code in spec.codes)
+        _rc, _out, _err, plan = self._draft(self._epubcheck(*shared))
+        draft = plan["draft"]
+        self.assertEqual(draft["held"], [])
+        self.assertEqual(
+            {row["flag"] for row in draft["selected"]},
+            {
+                spec.dest
+                for spec in _REPAIRS
+                if not spec.lossy and any(shared[code] == 1 for code in spec.codes)
+            },
+        )
+        self.assertEqual(
+            {row["flag"] for row in draft["selected"] + draft["candidates"]},
+            {spec.dest for spec in _REPAIRS if spec.codes},
+        )
+        for flag, codes in plan["expected"].items():
+            self.assertTrue(codes, flag)
+            self.assertTrue(all(shared[code] == 1 for code in codes.split()), flag)
+
+    def test_a_held_repair_is_listed_but_never_selected(self):
+        scripted = self._book("s.epub", item=' properties="scripted"')
+        report = self._epubcheck("HTM-004", "OPF-002", file="s.epub")
+        _rc, out, _err, plan = self._draft(report, book=scripted)
+        self.assertEqual(plan["flags"], {"fix_container": True})
+        self.assertEqual([r["flag"] for r in plan["draft"]["held"]], ["fix_doctype"])
+        self.assertTrue(plan["draft"]["profile_holds"])
+        self.assertIn("held back by this book's profile", out)
+        _rc, _out, _err, plan = self._draft(self._epubcheck("HTM-004", "OPF-002"))
+        self.assertEqual(plan["flags"], {"fix_doctype": True, "fix_container": True})
+
+    def test_a_draft_is_refused_at_replay_until_someone_approves(self):
+        _rc, _out, _err, plan = self._draft(self._epubcheck("OPF-002"))
+
+        def replay():
+            return replay_plan(
+                plan,
+                source_path=self.book,
+                oracle="epubcheck",
+                oracle_version="5.4.0",
+                enabled_flags={"fix_container": True},
+            )
+
+        with self.assertRaisesRegex(PlanError, "no recorded consent"):
+            replay()
+        plan["consent"]["fix_container"] = "Reviewer"
+        self.assertEqual(replay()["flags_replayed"], ["fix_container"])
+
+    def test_a_report_for_another_file_is_drafted_with_a_warning(self):
+        rc, _out, err, plan = self._draft(self._epubcheck("OPF-002", file="other.epub"))
+        self.assertEqual(rc, 0)
+        self.assertIn("the report measured other.epub, not b.epub", err)
+        self.assertEqual(plan["draft"]["report_file"], "other.epub")
+
+    def test_a_clean_report_drafts_an_empty_plan(self):
+        rc, out, _err, plan = self._draft(self._epubcheck())
+        self.assertEqual((rc, plan["flags"], plan["draft"]["candidates"]), (0, {}, []))
+        self.assertNotIn("next:", out)
+
+    def test_an_unusable_report_is_one_line_and_writes_nothing(self):
+        two = self._epubveri("OPF-002")["inputs"] * 2
+        for report in (
+            "not json",
+            "[]",
+            {},
+            {"fatal": 1, "errors": 2, "warnings": 0},
+            {"messages": []},
+            {"checker": {"checkerVersion": "5.4.0"}, "messages": ["x"]},
+            self._epubcheck("OPF-002", version=None),
+            self._epubveri("OPF-002", inputs=[]),
+            self._epubveri("OPF-002", inputs=two),
+            self._epubveri("OPF-002", inputs=["x"]),
+            self._epubveri("OPF-002", inputs=[{"path": "b.epub"}]),
+            self._epubveri("OPF-002", inputs=[{"path": "b.epub", "items": ["x"]}]),
+            self._epubveri("OPF-002", tool_version=""),
+        ):
+            with self.subTest(report=str(report)[:60]):
+                rc, _out, err, plan = self._draft(report)
+                self.assertEqual((rc, plan), (2, None), err)
+                self.assertIn("cannot use the validator report", err)
+                self.assertEqual(len(err.strip().splitlines()), 1, err)
+
+    def test_the_report_replaces_the_hand_written_arguments(self):
+        for extra in (
+            ["--flags", "fix_ids"],
+            ["--expected", "fix_ids=RSC-005"],
+            ["--consent", "fix_ids=R"],
+            ["--oracle", "epubcheck"],
+            ["--oracle-version", "5.4.0"],
+        ):
+            with self.subTest(extra=extra):
+                rc, _out, err, plan = self._draft(self._epubcheck("OPF-002"), *extra)
+                self.assertEqual((rc, plan), (2, None))
+                self.assertIn(f"drop {extra[0]}", err)
+
+    def test_without_a_report_the_reviewed_arguments_are_still_required(self):
+        with redirect_stderr(io.StringIO()) as err:
+            rc = cli.main(
+                ["repair-plan", str(self.book), "--flags", "fix_ids"]
+                + ["--json", str(self.plan)]
+            )
+        self.assertEqual((rc, self.plan.exists()), (2, False))
+        self.assertIn("needs --consent, --oracle-version, or", err.getvalue())
+
+    def test_an_unreadable_book_is_exit_one(self):
+        broken = self.root / "b.epub"
+        broken.write_bytes(b"not a zip")
+        rc, _out, err, plan = self._draft(self._epubcheck("OPF-002"))
+        self.assertEqual((rc, plan), (1, None))
+        self.assertIn("cannot draft a plan for b.epub", err)

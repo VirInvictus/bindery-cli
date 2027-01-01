@@ -56,8 +56,8 @@ from typing import Any
 from urllib.parse import quote, unquote
 from xml.etree import ElementTree as ET
 
-from ._archive import file_sha256, resolve_href, safe_xml_parse
-from ._audit_book import _MAX_ENTRY_BYTES, rootfile_paths
+from ._archive import EpubArchive, file_sha256, resolve_href, safe_xml_parse
+from ._audit_book import rootfile_paths
 from ._graph import manifest_items
 from ._protection import require_repairable
 from ._splitplan import scan_document
@@ -149,11 +149,11 @@ def split_book(
     if os.path.lexists(output):
         raise ValueError(f"refusing to overwrite {output}; pick a new candidate path")
     result = SplitResult()
-    with zipfile.ZipFile(source) as zin:
+    with EpubArchive(source, cache_bytes=0) as zin:
         opf_name = _find_opf(zin)
         if opf_name is None:
             raise ValueError("no OPF package found; the archive is not an EPUB")
-        opf_data = _read(zin, opf_name)
+        opf_data = zin.read(opf_name)
         package = safe_xml_parse(opf_data)
         if package is None:
             raise ValueError(f"the package document {opf_name!r} does not parse")
@@ -175,7 +175,7 @@ def split_book(
                 raise ValueError(f"planned doc {doc!r} is not in the archive")
             boundaries = sorted(split["boundaries"], key=lambda b: b["offset"])
             head, segments, tail, first_title = _cut(
-                _read(zin, doc).decode("utf-8"), [b["offset"] for b in boundaries]
+                zin.read(doc).decode("utf-8"), [b["offset"] for b in boundaries]
             )
             suffix = posixpath.splitext(doc)[1] or ".xhtml"
             new_names = [
@@ -237,7 +237,7 @@ def split_book(
                 or media_types.get(name) in _REFERRER_TYPES
             ):
                 before = result.references_rewritten
-                text = _read(zin, name).decode("utf-8", "surrogateescape")
+                text = zin.read(name).decode("utf-8", "surrogateescape")
                 text = rewrite(text, name)
                 if result.references_rewritten != before:
                     replaced[name] = text.encode("utf-8", "surrogateescape")
@@ -288,15 +288,6 @@ def _write_candidate(
         temporary.unlink(missing_ok=True)
 
 
-def _read(zin: zipfile.ZipFile, name: str) -> bytes:
-    """One text member, within the entry size the loader accepts."""
-    with zin.open(name) as f:
-        data = f.read(_MAX_ENTRY_BYTES + 1)
-    if len(data) > _MAX_ENTRY_BYTES:
-        raise ValueError(f"{name!r} is too large to be a content document")
-    return data
-
-
 def _cut(raw: str, cuts: list[int]) -> tuple[str, list[str], str, str]:
     """(everything through the body tag, the body's slices, everything from
     the body's end, the first heading's text) for one document."""
@@ -315,7 +306,7 @@ def _cut(raw: str, cuts: list[int]) -> tuple[str, list[str], str, str]:
 def _find_opf(zin: zipfile.ZipFile) -> str | None:
     if "META-INF/container.xml" not in zin.namelist():
         return None
-    root = safe_xml_parse(_read(zin, "META-INF/container.xml"))
+    root = safe_xml_parse(zin.read("META-INF/container.xml"))
     return next(iter(rootfile_paths(root)), None) if root is not None else None
 
 

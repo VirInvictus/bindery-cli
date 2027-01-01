@@ -1168,6 +1168,22 @@ the destination's offsets; sharing the source's info repoints the open source
 archive's own name lookups into the output file mid-loop, and one drifted probe
 reads whole books as unreadable.
 
+### Unpacked size limits
+
+One book may unpack to at most 1 GiB in total, 128 MiB for one image, font, audio or
+video file, and 32 MiB for any other file. The kind is read from the file name, so a
+name without a known suffix gets the lower limit. The sizes checked are the ones the
+archive declares, before anything is unpacked, and every read stops at the declared
+size, so an entry that understates it fails its checksum instead of filling memory.
+
+`repair`, `library`, `split`, and the plugin refuse a book over any limit and write no
+candidate. `repair` and `split` exit 1 with one stderr line that names the limit, a
+sweep counts the book as `unreadable (too_large)` and goes on, and the plugin logs the
+refusal and hands back the original. Audits, `inspect`, `search`, and `verify` refuse a
+book over the total. For one file over its limit they still read the rest of the book:
+the archive verdict names the file, and `verify` refuses when it is an image it would
+have to compare.
+
 ### Signed and encrypted books
 
 `repair_epub` reads the book's own descriptors before it creates a candidate and
@@ -1662,7 +1678,7 @@ layers (sliding-window density heuristics), empty or thin books, systemic OCR da
 single oversized content documents (one spine doc at or above 300k characters: readers refuse
 to render them even though the book totals normally), page-scan and fixed-layout books (the `imagescan` analyzer: the fraction of spine documents that are full-page image carriers, declared fixed-layout packaging (`rendition:layout` pre-paginated, or pixel-dimensioned viewport metas on a majority of the carriers when the carriers dominate the spine; a responsive `width=device-width` meta declares no layout, and one pixel-viewport plate in a reflowable book is neither fixed layout nor page scan), and the median page-image width parsed from image headers, where JPEG markers may carry any number of legal 0xFF fill bytes before them (ITU-T T.81 B.1.1.2) and a truncated PNG header answers unknown; a spine that is at least 60% image carriers over at least 8 documents is flagged IMAGE-PAGE BOOK, a declared fixed layout stays advisory with the width as the quality line, and a width under 800px flags), damaged archives (every archive entry
 is fully read for CRC + decompression, reporting CORRUPT rather than EMPTY; an entry above
-32 MiB is refused before decompression and reported by the same archive verdict), and spine integrity
+its [size limit](#unpacked-size-limits) is refused before decompression and reported by the same archive verdict), and spine integrity
 issues. Manifest/NCX references to absent files are classified as either `convention` (ToC is bloated but
 present documents form a consecutive chapter span) or `fragment` (the span itself is broken).
 
@@ -1996,7 +2012,7 @@ mapped target) multisets; a lost entry gates, added entries are
 reported, fragment-only differences are not compared. **Image
 multiplicity**: manifest reference counts per distinct image
 digest, read from the package the container declares, reported, never
-gated. An image that is corrupt, encrypted, or over the 32 MiB entry limit
+gated. An image that is corrupt, encrypted, or over its size limit
 refuses the compare in one line. `--strict` turns a loss verdict (dropped
 text units, missing noncover images, markup losses, lost link targets,
 lost nav entries) into exit 1, and `--approve-candidate` binds the
@@ -2119,6 +2135,22 @@ repair plan: source sha256, oracle identity and version, the exact
 flag selection, per-flag expected codes, and per-flag NAMED consent
 (the module never consents on anyone's behalf). An empty `--flags`, or a name in
 `--flags`, `--expected`, or `--consent` that is no repair, is refused with exit 2.
+
+`bindery repair-plan PATH --from-validator REPORT --json FILE` drafts a plan from one
+validator report instead (#383). REPORT is EPUBCheck's `--json` file or epubveri's
+JSON for one book; the oracle and its version come from it, so `--flags`,
+`--expected`, `--consent`, `--oracle`, and `--oracle-version` are refused beside it.
+No validator runs. A repair is selected only when the report holds a code that no
+other repair clears, and `expected` records those codes. A repair matched only by
+codes that several repairs share, and any lossy one, is listed under
+`draft.candidates` and left out of `flags`. A repair the book's profile downgrades to
+`inspect-only` is listed under `draft.held` with the holds. `draft.findings` carries
+every code in the report with its severity, count, first message, and how many repairs
+can clear it. `consent` is always empty, so `repair --plan` refuses the draft until a
+person approves each selected flag. A report that names another file is a warning on
+stderr. A report that is unreadable, in another shape, for several books, or without
+the validator's version is refused with exit 2.
+
 `bindery repair --plan
 PLAN [--oracle-version V]` gates the repair on that plan before any
 transform: stale bytes, a changed oracle or version, a flag

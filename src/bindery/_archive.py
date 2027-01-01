@@ -1,9 +1,10 @@
-"""The lowest-level file reads: a caching EPUB ZIP reader, path spelling, file
-digests, and the parser for untrusted XML."""
+"""The lowest-level file reads: a caching EPUB ZIP reader, the unpacked size limits,
+path spelling, file digests, and the parser for untrusted XML."""
 
 from __future__ import annotations
 
 import hashlib
+import math
 import posixpath
 import sys
 import zipfile
@@ -27,6 +28,53 @@ _TEXT_SUFFIXES = (
     ".svg",
     ".smil",
 )
+
+# What one book may unpack to. The limits stop an archive that is tiny on disk from
+# filling memory or the temp disk; real books stay far below them.
+MAX_TEXT_BYTES = 32 * 1024 * 1024
+MAX_BINARY_BYTES = 128 * 1024 * 1024
+MAX_ARCHIVE_BYTES = 1024 * 1024 * 1024
+_BINARY_SUFFIXES = (
+    ".jpg", ".jpeg", ".png", ".gif", ".webp", ".bmp", ".tif", ".tiff", ".avif", ".jxl",
+    ".otf", ".ttf", ".ttc", ".woff", ".woff2", ".eot", ".dfont", ".pfb",
+    ".mp3", ".m4a", ".m4b", ".aac", ".ogg", ".oga", ".opus", ".wav", ".flac",
+    ".mp4", ".m4v", ".mov", ".webm", ".ogv", ".avi",
+)  # fmt: skip
+
+
+class ArchiveTooLarge(zipfile.BadZipFile):
+    """The book unpacks to more than Bindery will read."""
+
+
+def entry_limit(name: str) -> int:
+    """The unpacked size allowed for one entry: an image, font, or media file gets
+    the larger limit, and anything else is held to the one for text."""
+    binary = name.lower().endswith(_BINARY_SUFFIXES)
+    return MAX_BINARY_BYTES if binary else MAX_TEXT_BYTES
+
+
+def size_text(size: int) -> str:
+    return f"{math.ceil(size / (1024 * 1024)):,} MiB"
+
+
+def refuse_oversized_archive(archive: zipfile.ZipFile) -> None:
+    """Refuse on the sizes the archive declares, before anything is unpacked. An
+    entry cannot deliver more than it declares: zipfile cuts the output there."""
+    total = sum(entry.file_size for entry in archive.infolist())
+    if total > MAX_ARCHIVE_BYTES:
+        raise ArchiveTooLarge(
+            f"the book unpacks to {size_text(total)}, over the "
+            f"{size_text(MAX_ARCHIVE_BYTES)} limit"
+        )
+
+
+def refuse_oversized_entry(entry: zipfile.ZipInfo) -> None:
+    limit = entry_limit(entry.filename)
+    if entry.file_size > limit:
+        raise ArchiveTooLarge(
+            f"{entry.filename!r} unpacks to {size_text(entry.file_size)}, over the "
+            f"{size_text(limit)} limit for one file of its kind"
+        )
 
 
 def norm_path(path: str) -> str:
@@ -81,7 +129,8 @@ def safe_xml_parse(blob: bytes | None) -> ET.Element | None:
 
 
 class EpubArchive(zipfile.ZipFile):
-    """Cache small source text entries without retaining media payloads.
+    """Cache small source text entries without retaining media payloads, and refuse a
+    book over the unpacked size limits when it is opened.
 
     Raw and decoded values share one LRU byte budget. Member objects, rather
     than names, distinguish duplicate entries. Name reads retain ZipFile's
@@ -95,6 +144,13 @@ class EpubArchive(zipfile.ZipFile):
             OrderedDict()
         )
         super().__init__(path, "r")
+        try:
+            refuse_oversized_archive(self)
+            for entry in self.infolist():
+                refuse_oversized_entry(entry)
+        except ArchiveTooLarge:
+            self.close()
+            raise
 
     @cached_property
     def raw_names(self) -> dict[str, str]:
@@ -117,16 +173,22 @@ class EpubArchive(zipfile.ZipFile):
         self._cache[key] = value
         self._cache_bytes += size
 
+    def _read_entry(self, entry: zipfile.ZipInfo, pwd: bytes | None = None) -> bytes:
+        # An unbounded read inflates the whole stream before it is cut at the declared
+        # size, so an entry that understates its size would still fill memory.
+        with self.open(entry, "r", pwd) as stream:
+            return stream.read(entry.file_size + 1)
+
     def read(self, name: str | zipfile.ZipInfo, pwd: bytes | None = None) -> bytes:
-        if not self._cache_limit or pwd is not None:
-            return super().read(name, pwd)
         entry = self._entry(name)
+        if not self._cache_limit or pwd is not None:
+            return self._read_entry(entry, pwd)
         key = (entry, "bytes")
         cached = self._cache.get(key)
         if isinstance(cached, bytes):
             self._cache.move_to_end(key)
             return cached
-        data = super().read(entry)
+        data = self._read_entry(entry)
         if entry.filename.lower().endswith(_TEXT_SUFFIXES):
             self._remember(key, data)
         return data

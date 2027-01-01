@@ -39,8 +39,13 @@ from html.parser import HTMLParser
 from pathlib import Path
 from xml.etree import ElementTree as ET
 
-from ._archive import file_sha256, resolve_href
-from ._audit_book import _MAX_ENTRY_BYTES, Book, load_book
+from ._archive import (
+    ArchiveTooLarge,
+    file_sha256,
+    refuse_oversized_entry,
+    resolve_href,
+)
+from ._audit_book import Book, load_book
 from ._graph import cover_paths, manifest_items, scan_content, toc_entries
 from ._reports import file_record
 
@@ -532,22 +537,15 @@ def _image_hashes(path: Path) -> dict[str, str]:
 
 
 def _entry_sha256(z: zipfile.ZipFile, name: str, path: Path) -> str:
-    too_big = f"cannot compare image {name!r} in {path}: it is over the " + (
-        f"{_MAX_ENTRY_BYTES // (1024 * 1024)} MiB entry limit"
-    )
-    if z.getinfo(name).file_size > _MAX_ENTRY_BYTES:
-        raise VerifyRefused(too_big)
+    try:
+        refuse_oversized_entry(z.getinfo(name))
+    except ArchiveTooLarge as e:
+        raise VerifyRefused(f"cannot compare an image in {path}: {e}") from e
     digest = hashlib.sha256()
-    read = 0
     try:
         with z.open(name) as f:
             while chunk := f.read(1 << 20):
-                read += len(chunk)
-                if read > _MAX_ENTRY_BYTES:
-                    raise VerifyRefused(too_big)
                 digest.update(chunk)
-    except VerifyRefused:
-        raise
     except Exception as e:
         raise VerifyRefused(
             f"cannot read image {name!r} in {path}: {type(e).__name__}: {e}"
@@ -977,10 +975,12 @@ def compare_books(
     when either file cannot be read as a package; every other state is
     evidence."""
     try:
-        source = load_book(source_path)
-        candidate = load_book(candidate_path)
+        path = source_path
+        source = load_book(path)
+        path = candidate_path
+        candidate = load_book(path)
     except Exception as e:
-        raise VerifyRefused(f"cannot read the books: {type(e).__name__}: {e}") from e
+        raise VerifyRefused(f"cannot read {path}: {type(e).__name__}: {e}") from e
 
     a_units, a_truncated = _book_units(source)
     b_units, b_truncated = _book_units(candidate)

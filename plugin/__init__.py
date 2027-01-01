@@ -51,6 +51,7 @@ __PLUGIN_VERSION__ = (0, 0, 0)  # substituted by scripts/build_plugin.py
 from calibre.customize import FileTypePlugin
 
 from . import epub as _bindery_epub
+from ._archive import ArchiveTooLarge
 from ._checks import CheckResult, counts_from_json, no_worse
 from ._protection import ProtectedBook
 
@@ -128,6 +129,9 @@ class BinderyRepair(FileTypePlugin):
                     report = _bindery_epub.repair_epub(src, dst)
                 except ProtectedBook as e:
                     self._log(f"refused: {src.name}: protected: {e}", log_path)
+                    return path_to_ebook
+                except ArchiveTooLarge as e:
+                    self._log(f"refused: {src.name}: too large: {e}", log_path)
                     return path_to_ebook
                 except Exception as e:
                     self._log(

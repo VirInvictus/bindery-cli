@@ -1,5 +1,26 @@
 # bindery-cli Patch Notes
 
+## v1.49.0 (2027-01-01): Draft repair plans from validator reports and cap unpacked size
+
+`repair-plan` can now start from what a validator found, and a file built to fill memory
+or disk when unpacked is refused before anything is read.
+
+- **Draft a plan from a report (#383).** `bindery repair-plan BOOK --from-validator
+  REPORT --json FILE` reads an EPUBCheck or epubveri JSON report. It selects a repair
+  only when no other repair clears that code. Codes that many repairs share, such as
+  `RSC-005`, list their repairs as candidates instead. The draft also names the repairs
+  this book's profile rules out and the codes no opt-in repair clears. Nothing in a
+  draft is approved, so `repair --plan` refuses it until a person adds consent.
+- **Limits on unpacked size (#384).** A book may unpack to 1 GiB in total, 128 MiB for
+  one image, font, audio or video file, and 32 MiB for any other file. `repair`,
+  `library`, `split` and the Calibre plugin refuse a book over a limit. A sweep reports it
+  as `unreadable (too_large)` and continues. Audits still describe a book with one
+  oversized file.
+- **Large images are no longer reported as damage.** Audits and `verify` used to hold
+  images and fonts to 32 MiB as well.
+
+Suite: 1977 tests.
+
 ## v1.48.2 (2027-01-01): Split the command line and repair core into smaller modules
 
 The two largest source files are smaller, which makes changes easier to review (#386).
