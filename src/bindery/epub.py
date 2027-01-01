@@ -901,7 +901,8 @@ _CONTENT_MEDIA_TYPES = frozenset(
     }
 )
 _GUIDE_REF_ELEMENT_RE = re.compile(
-    r"""<reference\b[^>]*?/>|<reference\b[^>]*>.*?</reference>""",
+    r"<reference(?=[\s/>])(?:\"[^\"]*\"|'[^']*'|[^>\"'])*+>"
+    r"(?:(?<=/>)|(?:(?!<reference[\s/>]).)*?</reference>)",
     re.IGNORECASE | re.DOTALL,
 )
 
@@ -1231,8 +1232,14 @@ def prune_stale_scripted(
     directory: str,
     zin: EpubArchive,
     overrides: dict[str, str] | None = None,
+    *,
+    overrides_only: bool = False,
 ) -> tuple[str, int]:
-    """Remove only a stale scripted token backed by a readable, inert document."""
+    """Remove only a stale scripted token backed by a readable, inert document.
+
+    `overrides` holds documents this run has already changed. With
+    `overrides_only`, no other document's token is considered.
+    """
     root = _structural_package(text)
     if root is None or any(_XML_BASE in node.attrib for node in root.iter()):
         return text, 0
@@ -1254,6 +1261,8 @@ def prune_stale_scripted(
         target = _resolve_href(directory, item.get("href", "").replace("&", "&amp;"))
         if overrides is not None and target in overrides:
             resource = overrides[target]
+        elif overrides_only:
+            continue
         else:
             member = zin.raw_names.get(target or "")
             if member is None or paths[target] != 1:
@@ -5963,6 +5972,13 @@ class _ContentFixCtx:
     reflowable_overrides: frozenset[str] = frozenset()
 
 
+_PREPAGINATED_META_RE = re.compile(
+    r"(?P<tag><(?:[\w.-]+:)?meta(?=\s)(?:\"[^\"]*\"|'[^']*'|[^>\"'])*+>)"
+    r"\s*pre-paginated\s*</(?:[\w.-]+:)?meta\s*>",
+    re.IGNORECASE,
+)
+
+
 def _fxl_layout_flags(
     opf_text: str | None, opf_dir: str
 ) -> tuple[bool, frozenset[str], frozenset[str]]:
@@ -5970,12 +5986,10 @@ def _fxl_layout_flags(
     if not opf_text:
         return False, frozenset(), frozenset()
     masked = _mask_protected(opf_text)
-    pkg_fxl = bool(
-        re.search(
-            r"""<(?:[\w.-]+:)?meta\b[^>]*\bproperty\s*=\s*["']rendition:layout["'][^>]*>\s*pre-paginated\s*</(?:[\w.-]+:)?meta\s*>""",
-            masked,
-            re.IGNORECASE | re.DOTALL,
-        )
+    pkg_fxl = any(
+        _quoted_attrs(m["tag"]).get("property", "").strip().lower()
+        == "rendition:layout"
+        for m in _PREPAGINATED_META_RE.finditer(masked)
     )
     id_to_path: dict[str, str] = {}
     for m in _ITEM_TAG_RE.finditer(masked):
@@ -6398,6 +6412,7 @@ def _content_fix_pipeline(
             text,
             pkg_major=ctx.pkg_major or 2,
             hazards=lambda: ctx.style_hazards | style_hazards(*la_styles),
+            css_sheets=ctx.css_sheets,
         )
         if la_counts:
             for k, v in la_counts.items():
@@ -7101,7 +7116,12 @@ class _PreparedContent:
         self._entries[item] = _PreparedEntry(offset, len(data), counts, refused)
 
     def take(self, item: zipfile.ZipInfo) -> tuple[str, dict[str, int], int]:
-        offset, length, counts, refused = self._entries.pop(item)
+        result = self.peek(item)
+        del self._entries[item]
+        return result
+
+    def peek(self, item: zipfile.ZipInfo) -> tuple[str, dict[str, int], int]:
+        offset, length, counts, refused = self._entries[item]
         self._stream.seek(offset)
         return self._stream.read(length).decode("utf-8"), counts, refused
 
@@ -7158,6 +7178,46 @@ def _prepare_anchor_documents(
                         if value := node.get(key):
                             candidates[value] = out_name
     return ids, {value: path for value, path in candidates.items() if total[value] == 1}
+
+
+def _script_removal_documents(
+    zin: EpubArchive,
+    content_entries: set[zipfile.ZipInfo],
+    doc_index_by_name: dict[str, int],
+    flags: RepairFlags,
+    fix_ctx: _ContentFixCtx,
+    prepared: _PreparedContent | None,
+) -> dict[str, str]:
+    """Finished text of each document that loses a dead script, by archive path.
+
+    The OPF is often written before the documents it lists, and the source text
+    may not parse until the other content repairs have run.
+    """
+    found: dict[str, str] = {}
+    for item in zin.infolist():
+        if item not in content_entries:
+            continue
+        name = item.filename
+        try:
+            source = zin.read_text(item)
+        except _ARCHIVE_TEXT_ERRORS:
+            continue
+        if "<script" not in source.lower():
+            continue
+        if prepared is not None and item in prepared:
+            text, counts, _ = prepared.peek(item)
+        else:
+            text, counts, _ = _content_fix_pipeline(
+                source,
+                flags,
+                fix_ctx,
+                doc_index_by_name[name],
+                name,
+                posixpath.dirname(fix_ctx.space_renames.get(name, name)),
+            )
+        if counts.get("missing_scripts_removed"):
+            found[_norm_path(name)] = text
+    return found
 
 
 def _rewrite_ncx(
@@ -7509,7 +7569,11 @@ def _rewrite_opf(
             opf_changed = True
     if (census.flags.prune_stale_scripted or script_overrides) and profile.major == 3:
         text, n = prune_stale_scripted(
-            text, profile.directory, zin, overrides=script_overrides
+            text,
+            profile.directory,
+            zin,
+            overrides=script_overrides,
+            overrides_only=not census.flags.prune_stale_scripted,
         )
         if n:
             report.add({"stale_scripted_pruned": n})
@@ -8018,7 +8082,9 @@ def repair_epub(
             or flags.fix_lang_dir
             or flags.fix_legacy_attrs
         )
-        reads_raw_css = flags.fix_svg_casing or flags.fix_nested_lists
+        reads_raw_css = (
+            flags.fix_svg_casing or flags.fix_nested_lists or flags.fix_legacy_attrs
+        )
         if (
             flags.illegal_tags
             or flags.downgrade_epub3
@@ -8137,22 +8203,6 @@ def repair_epub(
             fxl_overrides=fxl_overrides,
             reflowable_overrides=reflow_overrides,
         )
-        script_overrides: dict[str, str] = {}
-        if flags.fix_missing_scripts and profile.major == 3:
-            for ce in content_entries:
-                try:
-                    ce_text = zin.read_text(ce)
-                except _ARCHIVE_TEXT_ERRORS:
-                    continue
-                fixed_ce, sc_counts = fix_missing_scripts(
-                    ce_text,
-                    posixpath.dirname(ce.filename),
-                    layout.source,
-                    unique_scripts,
-                    _resolve_href,
-                )
-                if sc_counts.get("missing_scripts_removed"):
-                    script_overrides[_norm_path(ce.filename)] = fixed_ce
         prepared = None
         ids_by_doc: dict[str, frozenset[str]] = {}
         moved_destinations: dict[str, str] = {}
@@ -8173,6 +8223,13 @@ def repair_epub(
                 prepared,
                 stub_renamed,
             )
+        script_overrides = (
+            _script_removal_documents(
+                zin, content_entries, doc_index_by_name, flags, fix_ctx, prepared
+            )
+            if flags.fix_missing_scripts and profile.major == 3
+            else {}
+        )
 
         # The mimetype content is an OCF constant, so adding a missing entry and
         # normalizing wrong or whitespace-padded content is deterministic and

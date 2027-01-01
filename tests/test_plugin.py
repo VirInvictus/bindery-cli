@@ -23,18 +23,6 @@ REPO = pathlib.Path(__file__).resolve().parents[1]
 PLUGIN_DIR = REPO / "plugin"
 _Counts = namedtuple("_Counts", "fatals errors warnings")
 
-VENDOR_MODULES = (
-    "transforms.py",
-    "_epub2_markup.py",
-    "epub.py",
-    "pagination.py",
-    "watermark.py",
-    "reserialize.py",
-    "_checks.py",
-    "_archive.py",
-    "_protection.py",
-)
-
 
 def _repo_version() -> tuple[int, int, int]:
     text = (REPO / "src" / "bindery" / "__init__.py").read_text(encoding="utf-8")
@@ -133,7 +121,7 @@ class TestPluginBuild(unittest.TestCase):
             return z.read(name)
 
     def test_vendor_modules_are_byte_identical(self):
-        for name in VENDOR_MODULES:
+        for name in build_plugin.VENDOR_MODULES:
             self.assertEqual(
                 self._entry(name),
                 (REPO / "src" / "bindery" / name).read_bytes(),
@@ -161,7 +149,7 @@ class TestPluginBuild(unittest.TestCase):
         with zipfile.ZipFile(self.zip_path) as z:
             names = set(z.namelist())
         self.assertIn("__init__.py", names)
-        self.assertTrue(set(VENDOR_MODULES) <= names)
+        self.assertTrue(set(build_plugin.VENDOR_MODULES) <= names)
 
     def test_default_output_name_carries_the_version(self):
         version = ".".join(str(part) for part in _repo_version())

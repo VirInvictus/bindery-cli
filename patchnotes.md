@@ -1,5 +1,41 @@
 # bindery-cli Patch Notes
 
+## v1.47.11 (2027-01-01): Classify protected books correctly and keep each repair to its own flag
+
+`bindery capabilities` now rates a book by what `repair` and `split` would
+really do with it, and `--fix-missing-scripts` no longer edits documents it
+was not asked about.
+
+- **`capabilities` sees protected books (#374).** A signed book, a book with
+  encrypted content, and a book whose protection files are unreadable or
+  contradict each other now lower every rating, because `repair` and `split`
+  refuse them. Obfuscated fonts still do not.
+- **Versions and layouts are read properly (#374).** `3.0.1` and `2.0.1` count
+  as EPUB 3 and EPUB 2. A book that declares `rendition:layout` as `reflowable`
+  is no longer called fixed-layout. A missing, unreadable, or unsupported
+  version, or an EPUB 2 book with a nav document, now lowers the ratings of
+  package and navigation repairs.
+- **Each operation lists every part of the book it edits (#374).** Most markup
+  repairs did not say they touch markup, so a book with scripts left their
+  ratings alone. The `edges` lists in the JSON are longer as a result, and more
+  repairs are rated `inspect-only` on books with scripts or media overlays. These
+  ratings are advice: `repair` accepts exactly what it did before.
+- **`--fix-missing-scripts` stays in its lane (#376).** On EPUB 3 it used to
+  remove stale `scripted` declarations across the whole book. It now considers
+  only documents it removed a script from. It also clears the declaration on a
+  document that needed a default repair first, which it used to miss.
+- **Two smaller fixes (#376).** `--fix-legacy-attrs` keeps a `<wbr/>` that an
+  external stylesheet selects, and `--fix-svg-casing` no longer mistakes
+  `data-property` for a fixed-layout declaration.
+- **Faster on odd stylesheets (#378).** Two patterns slowed down sharply on
+  very long text with no CSS rules in it. They now read it once.
+
+The tests now run every repair flag from the command line, cover all twelve
+modules shared with the Calibre plugin, and check six more test modules on
+Python 3.12 and 3.13 (#378).
+
+Suite: 1941 tests.
+
 ## v1.47.10 (2026-12-31): Apply quality profiles and verify validator evidence
 
 `bindery audit quality` now selects the layout profile before scoring

@@ -222,14 +222,15 @@ def _css_raw_selectors(sheets: tuple[str, ...]) -> list[tuple[str, str]]:
     return pairs
 
 
+_INLINE_STYLE_RE = re.compile(
+    r"<(?:[\w.-]+:)?style(?=[\s>])(?:\"[^\"]*\"|'[^']*'|[^>\"'])*+>"
+    r"(.*?)</(?:[\w.-]+:)?style\s*>",
+    re.IGNORECASE | re.DOTALL,
+)
+
+
 def _extract_inline_styles(text: str) -> list[str]:
-    if "<style" not in text.lower():
-        return []
-    return re.findall(
-        r"<(?:[\w.-]+:)?style\b[^>]*>(.*?)</(?:[\w.-]+:)?style\s*>",
-        text,
-        re.IGNORECASE | re.DOTALL,
-    )
+    return _INLINE_STYLE_RE.findall(text)
 
 
 def _list_css_has_structural_hazard(sheets: tuple[str, ...]) -> bool:
@@ -538,6 +539,7 @@ def fix_legacy_attrs(
     *,
     pkg_major: int,
     hazards: Callable[[], frozenset[str]] = frozenset,
+    css_sheets: tuple[str, ...] = (),
 ) -> tuple[str, dict[str, int]]:
     """Repair narrowly invalid legacy attributes and unsupported EPUB 2
     ``<wbr/>`` elements (issue #302).
@@ -553,7 +555,7 @@ def fix_legacy_attrs(
       ``content="..."`` (refusing conflicting ``content`` values).
     - Removes EPUB 2 unsupported ``<wbr/>`` only when adjacent to whitespace,
       punctuation, or element boundaries (preserving word-break-sensitive
-      tokens and attributed elements).
+      tokens, attributed elements, and any ``wbr`` a stylesheet selects).
     - Removes legacy ``<body link/vlink/alink>`` only when the document has no
       ``<a href>`` or ``<area href>`` links and CSS does not select them.
     """
@@ -571,7 +573,7 @@ def fix_legacy_attrs(
     )
     wbr_styled = any(
         re.search(r"(?<![\w-])wbr(?![\w-])", sel, re.IGNORECASE)
-        for sel, _ in _css_raw_selectors(tuple(_extract_inline_styles(text)))
+        for sel, _ in _css_raw_selectors((*css_sheets, *_extract_inline_styles(text)))
     )
 
     edits: list[tuple[int, int, bytes]] = []
@@ -796,7 +798,7 @@ _SVG_CAMEL_ATTRS: dict[str, str] = {
 }
 
 _VIEWPORT_DIMS_RE = re.compile(
-    r"(?=.*\bwidth\s*=\s*\d)(?=.*\bheight\s*=\s*\d)", re.IGNORECASE
+    r"^(?=.*\bwidth\s*=\s*\d)(?=.*\bheight\s*=\s*\d)", re.IGNORECASE | re.MULTILINE
 )
 
 

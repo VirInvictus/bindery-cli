@@ -854,14 +854,16 @@ EPUB 2 declaration).
   whitespace, punctuation, or element boundaries, and removes
   `<body link/vlink/alink>` only when the document contains no links. Scripted
   documents, foreign namespaces, code elements, word-break-sensitive tokens,
-  and CSS-selected attributes stay untouched.
+  and any attribute or `<wbr/>` a stylesheet selects (external or inline) stay
+  untouched.
 - **`--fix-missing-scripts`** recovers a local `<script src>` pointing to an
   absent archive member by repointing when a unique `.js`/`.mjs` member shares
   the basename elsewhere in the archive, or removes the element only when it is
   strictly empty, executable JS/module, carries no `id`/`xml:id`/`role`/
   `integrity`/`nonce`, no fallback content, no comments, and no remote or
   ambiguous URL. On EPUB 3, re-evaluates `properties="scripted"` through
-  `prune_stale_scripted`.
+  `prune_stale_scripted`, reading each document as the whole run leaves it and
+  considering only documents this flag removed a script from.
 - **`--fix-charset-encoding`** (`no_worse` bar) transcodes standalone `.css`
   files with verified UTF-16 BOMs or declared legacy single-byte `@charset`
   encodings (`iso-8859-1`, `windows-1252`, `latin1`, `us-ascii`) to UTF-8 with
@@ -2142,9 +2144,12 @@ stack-free like inspect. It classifies; it never executes an operation.
 **Profiles.** Detection reads the loader's own evidence, never a second
 parser: the parsed package's version attribute, the manifest's declared
 properties, nav/NCX presence, and the protection flags. The vocabulary is
-`epub2`, `epub3`, `mixed-legacy` (OEB, unknown, or contradictory
-declarations), and `undecidable`; variants record fixed layout, scripted
-content, media overlays, and multiple rootfiles. Declared version and
+`epub2`, `epub3`, `mixed-legacy` (a readable version outside EPUB 2 and 3),
+and `undecidable` (no version, or one that is not dotted numbers); a
+three-part version such as `3.0.1` is read by its first two parts. Variants
+record fixed layout (a package `rendition:layout` of `pre-paginated`, never
+the property's mere presence), scripted content, media overlays, and multiple
+rootfiles. Declared version and
 grammar are kept separate: a package declaring 2.0 that ships a nav
 document is a recorded contradiction, not an automatic re-declaration.
 EPUB 3.3 is the stable baseline; a declared 3.4 (the CRD) is an advisory
@@ -2156,7 +2161,10 @@ clean bill.
 the repair registry (the same `_REPAIRS` list `--help-repairs` renders), so
 a new RepairSpec appears in the matrix with no edit to the contract module;
 hand-maintained knowledge is limited to the code-family-to-edge map and the
-reviewed-surgery rows. Each row names: its flag, summary, classification
+reviewed-surgery rows. A row's edges are the families of the codes it clears
+plus the parts of the book its registry entry says it edits, because one code
+can be raised in any file; a test runs every flag and fails if it edits a part
+its row does not name. Each row names: its flag, summary, classification
 (`supported-proven`, `supported-after-review`, `inspect-only`,
 `unsupported-or-unsafe`), acceptance bar, feature edges (a controlled
 vocabulary: markup, stylesheet, package-opf, container, nav-toc, ncx,
@@ -2174,10 +2182,15 @@ a shipped verb.
 
 **Holds freeze surgery.** A profile hold freezes the feature edges it
 names: a scripted or overlay book freezes markup-level edits (the
-transforms rewrite the documents those features depend on); an encryption
-hold freezes protected payloads (protection refusals still outrank every
-flag, unchanged); a multiple-rootfile hold freezes package surgery until
-the rendition ambiguity resolves. `effective_classification(row, profile)`
+transforms rewrite the documents those features depend on); a signed book, a
+book with encrypted content, and a book whose protection descriptors are
+unreadable or contradictory freeze every operation, because `repair` and
+`split` refuse them (obfuscated fonts are not a hold); a multiple-rootfile hold
+freezes package surgery until the rendition ambiguity resolves; a missing,
+unparseable, or out-of-range version, and an EPUB 2 declaration with a nav
+document, freeze package, metadata, NCX, and navigation edits. An EPUB 3
+package with a guide and a version above the stable baseline are recorded as
+holds and freeze nothing. `effective_classification(row, profile)`
 downgrades affected rows per book and never upgrades anything. This
 REPORTS the contract's stance; the repair engine's own gates are
 unchanged, and no shipped behavior regresses (issue #318: "Unknown feature

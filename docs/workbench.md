@@ -178,10 +178,10 @@ Each operation is rated:
 - `inspect-only`: Bindery reports on it but does not do it yet.
 - `unsupported-or-unsafe`: Bindery refuses it.
 
-With a book, scripts, media overlays, entries that cannot be read because they are
-encrypted, or more than one package file lower the ratings they affect. Signatures
-are not considered here, although `repair` and `split` refuse a signed book. The
-ratings are advice and do not change what `repair` accepts.
+With a book, scripts, media overlays, more than one package file, or an unclear
+EPUB version lower the ratings they affect. A signed or encrypted book lowers every
+rating, because `repair` and `split` refuse it. The ratings are advice and do not
+change what `repair` accepts.
 
 ## Reports
 
