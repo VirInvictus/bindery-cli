@@ -205,6 +205,62 @@ class FixMissingScriptsTests(unittest.TestCase):
             self.assertIn("/* keep */", c1)
             self.assertIn('properties="scripted"', opf)
 
+    def _package_after(self, docs: dict[str, str], **flags: bool) -> tuple[str, dict]:
+        """The repaired OPF of a book whose every document declares `scripted`."""
+        items = "".join(
+            f'<item id="{name}" href="{name}.xhtml" '
+            'media-type="application/xhtml+xml" properties="scripted"/>'
+            for name in docs
+        )
+        opf = OPF3.replace(
+            '<item id="c1" href="c1.xhtml" media-type="application/xhtml+xml"/>', items
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            src = _write_epub(
+                Path(tmp) / "in.epub",
+                {
+                    "OEBPS/content.opf": opf,
+                    "OEBPS/nav.xhtml": NAV3,
+                    **{f"OEBPS/{name}.xhtml": doc for name, doc in docs.items()},
+                },
+            )
+            report = repair_epub(src, Path(tmp) / "out.epub", RepairFlags(**flags))
+            with zipfile.ZipFile(Path(tmp) / "out.epub") as z:
+                return z.read("OEBPS/content.opf").decode(), report.fixes
+
+    def test_script_removal_leaves_other_documents_properties_alone(self) -> None:
+        # Issue #376: c2 is inert too, but this flag never touched it.
+        docs = {
+            "c1": _doc3("<p>Hi</p>", head_extra='<script src="gone.js"></script>'),
+            "c2": _doc3("<p>No script here</p>"),
+        }
+        opf, fixes = self._package_after(docs, fix_missing_scripts=True)
+        self.assertEqual(fixes.get("stale_scripted_pruned"), 1)
+        self.assertNotIn('href="c1.xhtml" media-type="application/xhtml+xml" p', opf)
+        self.assertIn(
+            'href="c2.xhtml" media-type="application/xhtml+xml" properties="scripted"',
+            opf,
+        )
+        opf, fixes = self._package_after(
+            docs, fix_missing_scripts=True, prune_stale_scripted=True
+        )
+        self.assertEqual(fixes.get("stale_scripted_pruned"), 2)
+        self.assertNotIn("scripted", opf)
+
+    def test_script_removal_reads_the_repaired_document(self) -> None:
+        # The source text does not parse until the default pass has run.
+        docs = {
+            "c1": _doc3("<p>A & B<br></p>", head_extra='<script src="x.js"></script>')
+        }
+        for extra in ({}, {"strip_anchors": True}):
+            with self.subTest(extra=extra):
+                opf, fixes = self._package_after(
+                    docs, fix_missing_scripts=True, **extra
+                )
+                self.assertEqual(fixes.get("missing_scripts_removed"), 1)
+                self.assertEqual(fixes.get("stale_scripted_pruned"), 1)
+                self.assertNotIn("scripted", opf)
+
 
 class FixCharsetEncodingTests(unittest.TestCase):
     """Issue #305: verified CSS encoding transcoding & XHTML charset meta reconciliation."""

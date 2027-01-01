@@ -442,7 +442,8 @@ no links.
 
 Refuses scripted documents, conflicting ADEPT `content`/`value` pairs,
 word-break-sensitive `<wbr/>` inside unbroken tokens, code elements, foreign
-XML namespaces, and CSS-selected attributes. Accepted under the no-worse bar.
+XML namespaces, and any attribute or `<wbr/>` a stylesheet selects. Accepted
+under the no-worse bar.
 
 ### `--fix-unterminated-entities`
 
@@ -795,7 +796,8 @@ executable JS/module, carries no `id`/`xml:id`/`role`/`integrity`/`nonce`, no
 fallback content, no comments, and no remote or ambiguous URL. On EPUB 3,
 re-evaluates `properties="scripted"` via `prune_stale_scripted` so live
 scripts, forms, or event handlers keep the declaration while now-inert
-documents drop it.
+documents drop it. Only documents this flag removed a script from are
+considered; `--prune-stale-scripted` covers the whole book.
 
 ### `--fix-uri-refs`
 

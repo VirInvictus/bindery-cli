@@ -19,6 +19,7 @@ import zipfile
 from contextlib import redirect_stdout
 from pathlib import Path
 
+from bindery._capabilities import operation_matrix
 from bindery._repair_options import _REPAIR_FLAG_TABLE
 from bindery.cli import main
 
@@ -1076,6 +1077,31 @@ def _fixtures() -> dict:
     }
 
 
+def _changed_surfaces(before: Path, after: Path) -> set[str]:
+    """Which capability edges the edit from one archive to the other touched."""
+    suffixes = {
+        ".opf": "package-opf",
+        ".ncx": "ncx",
+        ".css": "stylesheet",
+        ".svg": "markup",
+        ".xhtml": "markup",
+        ".html": "markup",
+        ".htm": "markup",
+    }
+    with zipfile.ZipFile(before) as old, zipfile.ZipFile(after) as new:
+        names = set(old.namelist()) & set(new.namelist())
+        surfaces = {
+            "container"
+            if name.startswith("META-INF/")
+            else suffixes.get(Path(name).suffix.lower(), "zip-structure")
+            for name in names
+            if old.read(name) != new.read(name)
+        }
+        if set(old.namelist()) != set(new.namelist()):
+            surfaces.add("zip-structure")
+    return surfaces
+
+
 class FlagEndToEndTests(unittest.TestCase):
     def test_fixtures_cover_the_registered_repair_flags(self):
         self.assertEqual(
@@ -1095,6 +1121,20 @@ class FlagEndToEndTests(unittest.TestCase):
             flag = "--" + spec.dest.replace("_", "-")
             with self.subTest(flag=flag):
                 self.assertIn(fixtures[flag][1], spec.counters)
+
+    def test_every_fixture_fires_through_argv_inside_its_declared_surfaces(self):
+        """Issues #378 and #374: no registered flag is only described by its
+        fixture, and no repair edits a part of the book its row leaves out."""
+        rows = {row["operation"]: row for row in operation_matrix()}
+        for flag, (_, counter) in _fixtures().items():
+            if flag == "--reserialize" and not HAVE_HTML5LIB:
+                continue
+            with self.subTest(flag=flag):
+                self.assertGreaterEqual(self._fixes_for(flag).get(counter, 0), 1)
+                operation = flag.removeprefix("--").replace("-", "_")
+                self.assertLessEqual(
+                    self._changed_surfaces, set(rows[operation]["edges"])
+                )
 
     def test_rewire_package_uid(self):
         self.assertEqual(
@@ -1160,6 +1200,7 @@ class FlagEndToEndTests(unittest.TestCase):
                 )
             self.assertEqual(rc, 0, f"{flag}: main() returned {rc}: {buf.getvalue()}")
             self.assertTrue(dst.exists(), f"{flag}: nothing written")
+            self._changed_surfaces = _changed_surfaces(src, dst)
             record = json.loads(out.read_text())
         self.assertEqual(record["status"], "unvalidated", flag)
         return record["fixes"]

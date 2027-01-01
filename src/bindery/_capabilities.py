@@ -13,8 +13,9 @@ Three rules hold throughout:
 * **Derive, never restate.** The mechanical rows are derived from the
   repair registry (`_repair_options._REPAIRS`), the same list
   `--help-repairs` renders. A new RepairSpec appears in the matrix with
-  no edit here; hand-maintained knowledge is limited to the code-to-edge
-  map and the reviewed-surgery rows.
+  no edit here. Its `edits` field says which parts of the book it touches;
+  hand-maintained knowledge here is limited to the code-to-edge map and
+  the reviewed-surgery rows.
 * **Unknown is a hold, not a clean bill.** Profile detection reports
   what the package declares and what the grammar shows; every
   contradiction or legacy shape lands in `holds`, and a held feature
@@ -31,6 +32,7 @@ Three rules hold throughout:
 
 from __future__ import annotations
 
+import re
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
@@ -107,6 +109,16 @@ PROFILE_VARIANTS = (
 # and held (draft rules never force edits or strip legacy constructs).
 _ADVISORY_VERSION = (3, 4)
 
+_DOTTED_VERSION_RE = re.compile(r"[0-9]+(?:\.[0-9]+)*")
+
+
+def _parse_version(declared: str) -> tuple[int, int] | None:
+    """(major, minor) of a dotted version; `3.0.1` is a 3.0 book."""
+    if not _DOTTED_VERSION_RE.fullmatch(declared):
+        return None
+    major, minor, *_ = [*map(int, declared.split(".")), 0]
+    return major, minor
+
 
 def classify_profile(book: Book) -> dict[str, Any]:
     """Declared profile detection from the loader's own evidence: the
@@ -116,13 +128,7 @@ def classify_profile(book: Book) -> dict[str, Any]:
     damaged book classifies like any other; its damage is evidence."""
     opf = book.opf
     declared_raw = (opf.get("version") or "").strip() if opf is not None else ""
-    declared = None
-    if declared_raw:
-        try:
-            major, _, minor = declared_raw.partition(".")
-            declared = (int(major), int(minor or 0))
-        except ValueError:
-            declared = None
+    declared = _parse_version(declared_raw)
 
     properties: list[str] = []
     media_types: set[str] = set()
@@ -148,6 +154,8 @@ def classify_profile(book: Book) -> dict[str, Any]:
             holds.append(f"unparseable version attribute: {declared_raw!r}")
         else:
             holds.append("no version attribute")
+    elif declared[0] not in (2, 3):
+        holds.append(f"declared version {declared_raw} is outside EPUB 2 and 3")
     if len(book.rootfiles) > 1:
         holds.append(f"multiple rootfiles ({len(book.rootfiles)}): rendition ambiguity")
     if "scripted" in propset:
@@ -173,6 +181,12 @@ def classify_profile(book: Book) -> dict[str, Any]:
         )
     if book.encrypted:
         holds.append("encryption.xml present; protection classification governs")
+    # The same evidence `repair` and `split` refuse on (issue #320).
+    holds.extend(f"protected: {reason}" for reason in book.protected)
+    holds.extend(
+        f"protected: {name} is declared an obfuscated font but is not a font"
+        for name in book.conflicts
+    )
 
     if declared is None:
         name = "undecidable"
@@ -184,9 +198,10 @@ def classify_profile(book: Book) -> dict[str, Any]:
         name = "mixed-legacy"
 
     variants: list[str] = []
-    if "rendition:layout" in _meta_properties(book) or propset & {
-        "fixed-format-layout"
-    }:
+    if (
+        "pre-paginated" in _meta_values(book, "rendition:layout")
+        or "fixed-format-layout" in propset
+    ):
         variants.append("fixed-layout")
     if propset & {"scripted"}:
         variants.append("scripted")
@@ -223,6 +238,7 @@ def classify_profile(book: Book) -> dict[str, Any]:
             "rootfiles": len(book.rootfiles),
             "manifest_properties": sorted(propset),
             "encrypted_entries": len(book.encrypted),
+            "protection_problems": len(book.protected) + len(book.conflicts),
         },
     }
 
@@ -236,18 +252,15 @@ def opf_namespace(opf: Any) -> str:
     return ""
 
 
-def _meta_properties(book: Book) -> set[str]:
-    """The `meta[property=...]` values in package metadata (the EPUB 3
-    rendition properties, e.g. rendition:layout)."""
-    out: set[str] = set()
+def _meta_values(book: Book, prop: str) -> set[str]:
+    """The lowercased text of every package `meta` carrying `prop`."""
     if book.opf is None:
-        return out
-    ns = f"{opf_namespace(book.opf)}meta"
-    for meta in book.opf.iter(ns):
-        prop = meta.get("property")
-        if prop:
-            out.add(prop)
-    return out
+        return set()
+    return {
+        (meta.text or "").strip().lower()
+        for meta in book.opf.iter(f"{opf_namespace(book.opf)}meta")
+        if meta.get("property") == prop
+    }
 
 
 def _edges_for_codes(codes: tuple[str, ...]) -> tuple[list[str], list[str]]:
@@ -286,11 +299,7 @@ def _mechanical_row(spec: Any) -> dict[str, Any]:
         classification = "supported-proven"
         proof = "gate bar (measured improvement) + structural veto + verify verb"
     edges, unknown = _edges_for_codes(spec.codes)
-    if not edges:
-        # A repair with no clearable codes still edits text markup
-        # through the transforms; say so instead of shipping an edgeless
-        # row.
-        edges = ["text-content", "markup"]
+    edges += [edge for edge in spec.edits if edge not in edges]
     return {
         "operation": spec.dest,
         "flag": "--" + (spec.flag_field or spec.dest).replace("_", "-"),
@@ -373,17 +382,29 @@ def operation_matrix() -> list[dict[str, Any]]:
 # edge: an operation touching a frozen edge downgrades to inspect-only
 # until a reviewed path exists for it (#318: "Unknown feature presence
 # or unresolved dependency blocks affected surgery").
+_GRAMMAR_EDGES = ("package-opf", "metadata", "nav-toc", "ncx")
 _HOLD_EDGES: dict[str, tuple[str, ...]] = {
     # Substring keys matched against the hold text: a scripted or
     # overlay book freezes markup-level edits (the transforms rewrite
-    # the documents those features depend on), an encryption hold
-    # freezes protected payloads, and a multiple-rootfile hold freezes
-    # package surgery (which rootfile is the authority is unresolved).
-    "scripted": ("scripting", "markup", "text-content"),
-    "overlays": ("overlays", "markup", "text-content"),
-    "encryption": ("encryption", "fonts"),
+    # the documents those features depend on), and a multiple-rootfile
+    # hold freezes package surgery (which rootfile is the authority is
+    # unresolved). `repair` and `split` refuse a protected book outright,
+    # so those holds freeze every edge.
+    "scripted content": ("scripting", "markup", "text-content"),
+    "media overlays": ("overlays", "markup", "text-content"),
+    "encryption.xml present": FEATURE_EDGES,
+    "protected: ": FEATURE_EDGES,
     "multiple rootfiles": ("package-opf",),
+    # Without a settled version, which grammar the package, the NCX, and
+    # the navigation must follow is a guess.
+    "no version attribute": _GRAMMAR_EDGES,
+    "unparseable version": _GRAMMAR_EDGES,
+    "is outside EPUB 2 and 3": _GRAMMAR_EDGES,
+    "but a nav document is present": _GRAMMAR_EDGES,
 }
+# Recorded, but freezing nothing: a guide is legal in EPUB 3, and a book above
+# the stable baseline is still repaired by the stable rules.
+_RECORDED_HOLDS = ("legacy guide element", "advisory profile")
 
 
 def effective_classification(row: dict[str, Any], profile: dict[str, Any]) -> str:

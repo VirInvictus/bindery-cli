@@ -139,6 +139,28 @@ class TestSyntaxFloor(unittest.TestCase):
         self.assertIn(CODE_VERSION, heading)
 
 
+class TestCoreCompatJob(unittest.TestCase):
+    """Issue #378: six stack-free modules had never run on 3.12 or 3.13,
+    because nothing noticed they were missing from the CI job's list."""
+
+    NEEDS_STACK = {
+        "test_audit",
+        "test_chapters",
+        "test_cli",
+        "test_contamination",
+        "test_library",
+    }
+
+    def test_every_test_module_is_listed_or_needs_the_calibre_stack(self):
+        repo = Path(__file__).resolve().parent.parent
+        workflow = (repo / ".github/workflows/ci.yml").read_text(encoding="utf-8")
+        listed = set(re.findall(r"\btests\.(test_\w+)", workflow))
+        modules = {path.stem for path in (repo / "tests").glob("test_*.py")}
+        # the integration job names one helper module that is listed anyway
+        self.assertEqual(modules - listed, self.NEEDS_STACK)
+        self.assertEqual(listed - modules, set())
+
+
 class TestPatchnotesEntryShape(unittest.TestCase):
     """The newest patchnotes entry follows the house pattern. The tag message
     IS the entry (verbatim), so a malformed entry ships to every release page.

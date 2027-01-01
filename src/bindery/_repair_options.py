@@ -24,6 +24,10 @@ class RepairSpec:
     lossy: bool = False
     # EPUBCheck codes this repair can clear, for choosing a flag from a report.
     codes: tuple[str, ...] = ()
+    # Which parts of the book the repair can edit, in the capability contract's
+    # feature-edge vocabulary. A code names the finding, not the file: RSC-005
+    # covers content documents, the OPF, and the NCX alike.
+    edits: tuple[str, ...] = ()
 
 
 _REPAIR_SPECS: dict[str, list[RepairSpec]] = {
@@ -47,6 +51,7 @@ _REPAIR_SPECS: dict[str, list[RepairSpec]] = {
             "it is opt-in.",
             counters=("fix_manifest_ids", "fix_ncx_ids"),
             codes=("RSC-005",),
+            edits=("package-opf", "ncx"),
         ),
         RepairSpec(
             "add_img_alt",
@@ -58,6 +63,7 @@ _REPAIR_SPECS: dict[str, list[RepairSpec]] = {
             flag_field="img_alt",
             counters=("img_alt_added",),
             codes=("RSC-005",),
+            edits=("markup",),
         ),
         RepairSpec(
             "reserialize",
@@ -74,6 +80,7 @@ _REPAIR_SPECS: dict[str, list[RepairSpec]] = {
             "that depends on html5lib, the optional `reserialize` extra.",
             counters=("reserialized",),
             codes=("RSC-016",),
+            edits=("markup",),
         ),
         RepairSpec(
             "strip_bad_attrs",
@@ -85,6 +92,7 @@ _REPAIR_SPECS: dict[str, list[RepairSpec]] = {
             flag_field="strip_attrs",
             counters=("stripped_invalid_attrs",),
             codes=("RSC-016",),
+            edits=("markup",),
         ),
         RepairSpec(
             "escape_unknown_entities",
@@ -96,6 +104,7 @@ _REPAIR_SPECS: dict[str, list[RepairSpec]] = {
             flag_field="escape_entities",
             counters=("escape_unknown_entities",),
             codes=("RSC-016",),
+            edits=("markup",),
         ),
         RepairSpec(
             "fix_double_colon_tags",
@@ -118,6 +127,7 @@ _REPAIR_SPECS: dict[str, list[RepairSpec]] = {
             flag_field="double_colon_tags",
             counters=("double_colon_tags_escaped",),
             codes=("RSC-016",),
+            edits=("markup",),
         ),
     ],
     "structural repairs: markup and nesting": [
@@ -140,6 +150,7 @@ _REPAIR_SPECS: dict[str, list[RepairSpec]] = {
             flag_field="presentational_attrs",
             counters=("presentational_attrs_stripped",),
             codes=("RSC-005",),
+            edits=("markup",),
         ),
         RepairSpec(
             "fix_empty_body",
@@ -156,6 +167,7 @@ _REPAIR_SPECS: dict[str, list[RepairSpec]] = {
             flag_field="empty_body",
             counters=("fix_empty_body",),
             codes=("RSC-005",),
+            edits=("markup",),
         ),
         RepairSpec(
             "fix_missing_title",
@@ -171,6 +183,7 @@ _REPAIR_SPECS: dict[str, list[RepairSpec]] = {
             flag_field="missing_title",
             counters=("fix_missing_title",),
             codes=("RSC-005",),
+            edits=("markup",),
         ),
         RepairSpec(
             "fix_id_colons",
@@ -200,6 +213,7 @@ _REPAIR_SPECS: dict[str, list[RepairSpec]] = {
             flag_field="id_colons",
             counters=("fix_id_colons", "fix_ncx_src_fragments"),
             codes=("RSC-005",),
+            edits=("markup", "ncx"),
         ),
         RepairSpec(
             "unwrap_block_in_inline",
@@ -211,6 +225,7 @@ _REPAIR_SPECS: dict[str, list[RepairSpec]] = {
             flag_field="block_in_inline",
             counters=("unwrap_block_in_inline",),
             codes=("RSC-005",),
+            edits=("markup",),
         ),
         RepairSpec(
             "strip_invalid_value",
@@ -221,6 +236,7 @@ _REPAIR_SPECS: dict[str, list[RepairSpec]] = {
             flag_field="invalid_value",
             counters=("strip_invalid_value",),
             codes=("RSC-005",),
+            edits=("markup",),
         ),
         RepairSpec(
             "unwrap_illegal_tags",
@@ -236,6 +252,7 @@ _REPAIR_SPECS: dict[str, list[RepairSpec]] = {
             flag_field="illegal_tags",
             counters=("unwrap_illegal_tags",),
             codes=("RSC-005",),
+            edits=("markup",),
         ),
         RepairSpec(
             "strip_epub3_attrs",
@@ -253,6 +270,7 @@ _REPAIR_SPECS: dict[str, list[RepairSpec]] = {
             "EPUB 3.",
             counters=("epub3_attrs_stripped", "epub_prefixes_stripped"),
             codes=("RSC-005",),
+            edits=("markup", "package-opf"),
         ),
         RepairSpec(
             "wrap_blockquote_inline",
@@ -263,6 +281,7 @@ _REPAIR_SPECS: dict[str, list[RepairSpec]] = {
             "Requires well-formed XHTML.",
             counters=("blockquote_inline_runs_wrapped",),
             codes=("RSC-005",),
+            edits=("markup",),
         ),
         RepairSpec(
             "relocate_table_filepos",
@@ -274,6 +293,7 @@ _REPAIR_SPECS: dict[str, list[RepairSpec]] = {
             "cell in place. Requires well-formed XHTML.",
             counters=("table_filepos_anchors_relocated",),
             codes=("RSC-005",),
+            edits=("markup",),
         ),
         RepairSpec(
             "wrap_body_inline",
@@ -287,6 +307,7 @@ _REPAIR_SPECS: dict[str, list[RepairSpec]] = {
             "`body`, or selects elements by their position among siblings.",
             counters=("body_inline_runs_wrapped",),
             codes=("RSC-005",),
+            edits=("markup",),
         ),
         RepairSpec(
             "strip_empty_body_anchors",
@@ -301,6 +322,7 @@ _REPAIR_SPECS: dict[str, list[RepairSpec]] = {
             flag_field="strip_empty_anchors",
             counters=("empty_body_anchors_removed",),
             codes=("RSC-005",),
+            edits=("markup",),
         ),
         RepairSpec(
             "fix_nested_anchors",
@@ -316,6 +338,7 @@ _REPAIR_SPECS: dict[str, list[RepairSpec]] = {
             flag_field="nested_anchors",
             counters=("nested_anchors_rewritten",),
             codes=("RSC-005",),
+            edits=("markup",),
         ),
         RepairSpec(
             "dedupe_landmarks",
@@ -327,6 +350,7 @@ _REPAIR_SPECS: dict[str, list[RepairSpec]] = {
             flag_field="landmark_dupes",
             counters=("duplicate_landmarks_removed",),
             codes=("RSC-005",),
+            edits=("markup",),
         ),
         RepairSpec(
             "prune_empty_nav",
@@ -342,6 +366,7 @@ _REPAIR_SPECS: dict[str, list[RepairSpec]] = {
             "live entries stays intact.",
             counters=("empty_guides_pruned", "empty_navs_pruned"),
             codes=("RSC-005",),
+            edits=("markup", "package-opf"),
         ),
         RepairSpec(
             "fix_body_role",
@@ -355,6 +380,7 @@ _REPAIR_SPECS: dict[str, list[RepairSpec]] = {
             flag_field="body_role",
             counters=("body_roles_moved",),
             codes=("RSC-005",),
+            edits=("markup",),
         ),
         RepairSpec(
             "fix_css_syntax",
@@ -370,6 +396,7 @@ _REPAIR_SPECS: dict[str, list[RepairSpec]] = {
             "truncated trailing declarations are left untouched.",
             counters=("css_unterminated_blocks_closed", "css_charset_normalized"),
             codes=("CSS-008",),
+            edits=("markup", "stylesheet"),
         ),
         RepairSpec(
             "fix_legacy_css",
@@ -388,6 +415,7 @@ _REPAIR_SPECS: dict[str, list[RepairSpec]] = {
             counters=("legacy_css_normalized",),
             acceptance="no_worse",
             codes=("CSS-001", "CSS-008"),
+            edits=("markup", "stylesheet"),
         ),
         RepairSpec(
             "fix_svg_casing",
@@ -408,6 +436,7 @@ _REPAIR_SPECS: dict[str, list[RepairSpec]] = {
             counters=("svg_names_restored", "viewport_meta_cased"),
             acceptance="no_worse",
             codes=("HTM-046", "RSC-005"),
+            edits=("markup",),
         ),
         RepairSpec(
             "fix_lang_dir",
@@ -431,6 +460,7 @@ _REPAIR_SPECS: dict[str, list[RepairSpec]] = {
             ),
             acceptance="no_worse",
             codes=("RSC-005",),
+            edits=("markup",),
         ),
         RepairSpec(
             "fix_nested_lists",
@@ -446,6 +476,7 @@ _REPAIR_SPECS: dict[str, list[RepairSpec]] = {
             "list selectors or CSS list counters are refused.",
             counters=("nested_lists_attached",),
             codes=("RSC-005",),
+            edits=("markup",),
         ),
         RepairSpec(
             "fix_legacy_attrs",
@@ -463,8 +494,8 @@ _REPAIR_SPECS: dict[str, list[RepairSpec]] = {
             "\n\n"
             "Refuses scripted documents, conflicting ADEPT `content`/`value` "
             "pairs, word-break-sensitive `<wbr/>` inside unbroken tokens, code "
-            "elements, foreign XML namespaces, and CSS-selected attributes. "
-            "Accepted under the no-worse bar.",
+            "elements, foreign XML namespaces, and any attribute or `<wbr/>` a "
+            "stylesheet selects. Accepted under the no-worse bar.",
             counters=(
                 "legacy_target_attrs_removed",
                 "invalid_is_attrs_removed",
@@ -475,6 +506,7 @@ _REPAIR_SPECS: dict[str, list[RepairSpec]] = {
             ),
             acceptance="no_worse",
             codes=("RSC-005",),
+            edits=("markup",),
         ),
         RepairSpec(
             "fix_unterminated_entities",
@@ -490,6 +522,7 @@ _REPAIR_SPECS: dict[str, list[RepairSpec]] = {
             "URL query parameters, and unknown or ambiguous entity names.",
             counters=("unterminated_entities_recovered",),
             codes=("RSC-016",),
+            edits=("markup",),
         ),
         RepairSpec(
             "normalize_epub2_nfc",
@@ -506,6 +539,7 @@ _REPAIR_SPECS: dict[str, list[RepairSpec]] = {
             "untouched. Accepted under the no-worse bar.",
             counters=("epub2_text_nfc_normalized", "epub2_meta_nfc_normalized"),
             acceptance="no_worse",
+            edits=("markup", "text-content", "package-opf"),
         ),
         RepairSpec(
             "convert_legacy_markup",
@@ -531,6 +565,7 @@ _REPAIR_SPECS: dict[str, list[RepairSpec]] = {
                 "anchor_names_replaced",
             ),
             codes=("RSC-005",),
+            edits=("markup",),
         ),
         RepairSpec(
             "downgrade_epub3_tags",
@@ -553,6 +588,7 @@ _REPAIR_SPECS: dict[str, list[RepairSpec]] = {
             flag_field="downgrade_epub3",
             counters=("epub3_tags_downgraded",),
             codes=("RSC-005",),
+            edits=("markup",),
         ),
         RepairSpec(
             "fix_misnested_inline",
@@ -571,6 +607,7 @@ _REPAIR_SPECS: dict[str, list[RepairSpec]] = {
             flag_field="misnested_inline",
             counters=("fix_misnested_inline",),
             codes=("RSC-016",),
+            edits=("markup",),
         ),
         RepairSpec(
             "fix_stray_close",
@@ -584,6 +621,7 @@ _REPAIR_SPECS: dict[str, list[RepairSpec]] = {
             flag_field="stray_close",
             counters=("fix_stray_close",),
             codes=("RSC-016",),
+            edits=("markup",),
         ),
         RepairSpec(
             "fix_unterminated_attr",
@@ -599,6 +637,7 @@ _REPAIR_SPECS: dict[str, list[RepairSpec]] = {
             flag_field="unterminated_attr",
             counters=("fix_unterminated_attr",),
             codes=("RSC-016",),
+            edits=("markup",),
         ),
         RepairSpec(
             "fix_unclosed_inline",
@@ -614,6 +653,7 @@ _REPAIR_SPECS: dict[str, list[RepairSpec]] = {
             flag_field="unclosed_inline",
             counters=("fix_unclosed_inline",),
             codes=("RSC-016",),
+            edits=("markup",),
         ),
         RepairSpec(
             "wrap_bare_xhtml",
@@ -628,6 +668,7 @@ _REPAIR_SPECS: dict[str, list[RepairSpec]] = {
             flag_field="bare_xhtml",
             counters=("bare_xhtml_wrapped",),
             codes=("RSC-005", "RSC-016"),
+            edits=("markup",),
         ),
         RepairSpec(
             "fix_cdata_terminator",
@@ -643,6 +684,7 @@ _REPAIR_SPECS: dict[str, list[RepairSpec]] = {
             flag_field="cdata_terminator",
             counters=("fix_cdata_terminator",),
             codes=("CSS-008",),
+            edits=("markup",),
         ),
     ],
     "structural repairs: references and resources": [
@@ -657,6 +699,7 @@ _REPAIR_SPECS: dict[str, list[RepairSpec]] = {
             "candidate. Ambiguous matches and already-working links stay in place.",
             counters=("missing_paths_repointed",),
             codes=("RSC-007",),
+            edits=("markup", "ncx"),
         ),
         RepairSpec(
             "repoint_moved_fragments",
@@ -667,6 +710,7 @@ _REPAIR_SPECS: dict[str, list[RepairSpec]] = {
             "The recovery runs before broken anchors are stripped.",
             counters=("moved_fragments_repointed",),
             codes=("RSC-012",),
+            edits=("markup",),
         ),
         RepairSpec(
             "prune_missing_css_imports",
@@ -678,6 +722,7 @@ _REPAIR_SPECS: dict[str, list[RepairSpec]] = {
             "Imports that may establish cascade layers are left alone.",
             counters=("missing_css_imports_pruned",),
             codes=("RSC-007",),
+            edits=("stylesheet",),
         ),
         RepairSpec(
             "rename_case_collisions",
@@ -688,6 +733,14 @@ _REPAIR_SPECS: dict[str, list[RepairSpec]] = {
             "and unsupported reference carriers.",
             counters=("case_collisions_renamed",),
             codes=("OPF-060",),
+            edits=(
+                "markup",
+                "stylesheet",
+                "package-opf",
+                "ncx",
+                "container",
+                "zip-structure",
+            ),
         ),
         RepairSpec(
             "strip_dead_font_faces",
@@ -709,6 +762,7 @@ _REPAIR_SPECS: dict[str, list[RepairSpec]] = {
             counters=("dead_font_faces_stripped",),
             lossy=True,
             codes=("RSC-007",),
+            edits=("stylesheet",),
         ),
         RepairSpec(
             "prune_dead_spine",
@@ -733,6 +787,7 @@ _REPAIR_SPECS: dict[str, list[RepairSpec]] = {
             "missing chapter is reported, not removed.",
             counters=("dead_spine_items_pruned", "dead_spine_guide_refs_dropped"),
             codes=("RSC-001",),
+            edits=("package-opf", "ncx"),
         ),
         RepairSpec(
             "encode_ref_brackets",
@@ -752,6 +807,7 @@ _REPAIR_SPECS: dict[str, list[RepairSpec]] = {
             "tokens and bare-string `@import` targets.",
             counters=("bracket_refs_encoded",),
             codes=("RSC-020",),
+            edits=("markup", "stylesheet", "package-opf", "ncx"),
         ),
         RepairSpec(
             "encode_ref_delims",
@@ -784,6 +840,7 @@ _REPAIR_SPECS: dict[str, list[RepairSpec]] = {
             counters=("refs_delim_encoded",),
             acceptance="delimiter",
             codes=("RSC-001",),
+            edits=("markup", "stylesheet", "package-opf", "ncx"),
         ),
         RepairSpec(
             "fix_page_map",
@@ -800,6 +857,7 @@ _REPAIR_SPECS: dict[str, list[RepairSpec]] = {
             flag_field="page_map",
             counters=("page_map_stripped", "pagelist_class_added"),
             codes=("OPF-063", "RSC-005"),
+            edits=("package-opf", "ncx"),
         ),
         RepairSpec(
             "prune_missing_resources",
@@ -832,6 +890,7 @@ _REPAIR_SPECS: dict[str, list[RepairSpec]] = {
                 "prune_guide_refs_dropped",
             ),
             codes=("RSC-001", "RSC-007"),
+            edits=("markup", "package-opf"),
         ),
         RepairSpec(
             "strip_broken_anchors",
@@ -864,6 +923,7 @@ _REPAIR_SPECS: dict[str, list[RepairSpec]] = {
                 "guide_fragments_stripped",
             ),
             codes=("RSC-012", "RSC-020"),
+            edits=("markup", "package-opf", "ncx"),
         ),
         RepairSpec(
             "prune_dangling_ncx_targets",
@@ -886,6 +946,7 @@ _REPAIR_SPECS: dict[str, list[RepairSpec]] = {
             flag_field="prune_ncx_targets",
             counters=("ncx_dangling_targets_pruned",),
             codes=("RSC-007",),
+            edits=("ncx",),
         ),
         RepairSpec(
             "fix_missing_scripts",
@@ -897,9 +958,12 @@ _REPAIR_SPECS: dict[str, list[RepairSpec]] = {
             "`integrity`/`nonce`, no fallback content, no comments, and no remote or "
             'ambiguous URL. On EPUB 3, re-evaluates `properties="scripted"` via '
             "`prune_stale_scripted` so live scripts, forms, or event handlers keep "
-            "the declaration while now-inert documents drop it.",
+            "the declaration while now-inert documents drop it. Only documents this "
+            "flag removed a script from are considered; `--prune-stale-scripted` "
+            "covers the whole book.",
             counters=("missing_scripts_repointed", "missing_scripts_removed"),
             codes=("RSC-007", "OPF-015"),
+            edits=("markup", "package-opf"),
         ),
         RepairSpec(
             "fix_uri_refs",
@@ -919,6 +983,7 @@ _REPAIR_SPECS: dict[str, list[RepairSpec]] = {
             counters=("uri_path_chars_encoded", "external_links_recovered"),
             acceptance="no_worse",
             codes=("RSC-020",),
+            edits=("markup", "stylesheet", "package-opf", "ncx"),
         ),
         RepairSpec(
             "encode_url_spaces",
@@ -950,6 +1015,14 @@ _REPAIR_SPECS: dict[str, list[RepairSpec]] = {
             counters=("entries_renamed",),
             acceptance="no_worse",
             codes=("PKG-010", "RSC-020"),
+            edits=(
+                "markup",
+                "stylesheet",
+                "package-opf",
+                "ncx",
+                "container",
+                "zip-structure",
+            ),
         ),
         RepairSpec(
             "fix_svg_dup_ids",
@@ -966,6 +1039,7 @@ _REPAIR_SPECS: dict[str, list[RepairSpec]] = {
             flag_field="svg_dup_ids",
             counters=("fix_svg_dup_ids",),
             codes=("RSC-005",),
+            edits=("markup",),
         ),
         RepairSpec(
             "fix_duplicate_ids",
@@ -983,6 +1057,7 @@ _REPAIR_SPECS: dict[str, list[RepairSpec]] = {
             flag_field="duplicate_ids",
             counters=("fix_duplicate_ids",),
             codes=("RSC-005",),
+            edits=("markup",),
         ),
         RepairSpec(
             "fix_css_images",
@@ -1003,6 +1078,7 @@ _REPAIR_SPECS: dict[str, list[RepairSpec]] = {
                 "inline_dead_font_faces_stripped",
             ),
             codes=("RSC-007",),
+            edits=("markup", "stylesheet"),
         ),
     ],
     "structural repairs: package wiring": [
@@ -1017,6 +1093,7 @@ _REPAIR_SPECS: dict[str, list[RepairSpec]] = {
             "Existing links and linear reading order stay.",
             counters=("auxiliary_spine_items_recovered",),
             codes=("RSC-011",),
+            edits=("package-opf",),
         ),
         RepairSpec(
             "prune_orphaned_spine",
@@ -1027,6 +1104,7 @@ _REPAIR_SPECS: dict[str, list[RepairSpec]] = {
             "stay. The spine veto continues to apply.",
             counters=("orphaned_spine_items_pruned",),
             codes=("OPF-049",),
+            edits=("package-opf",),
         ),
         RepairSpec(
             "fix_opf_scheme",
@@ -1041,6 +1119,7 @@ _REPAIR_SPECS: dict[str, list[RepairSpec]] = {
             "licenses nothing.",
             counters=("opf_scheme_stripped",),
             codes=("RSC-005",),
+            edits=("package-opf",),
         ),
         RepairSpec(
             "fix_container",
@@ -1052,6 +1131,7 @@ _REPAIR_SPECS: dict[str, list[RepairSpec]] = {
             "container exists.",
             counters=("container_generated",),
             codes=("OPF-002",),
+            edits=("container",),
         ),
         RepairSpec(
             "normalize_zip_compression",
@@ -1061,6 +1141,7 @@ _REPAIR_SPECS: dict[str, list[RepairSpec]] = {
             "order, and uncompressed bytes. Stored and Deflated members are kept.",
             counters=("zip_members_recompressed",),
             codes=("PKG-027",),
+            edits=("zip-structure",),
         ),
         RepairSpec(
             "transcode_xml_utf8",
@@ -1072,6 +1153,7 @@ _REPAIR_SPECS: dict[str, list[RepairSpec]] = {
             "encoding, preserving the XML characters.",
             counters=("xml_documents_transcoded",),
             codes=("RSC-028",),
+            edits=("markup", "package-opf", "ncx", "container"),
         ),
         RepairSpec(
             "fix_container_version",
@@ -1081,6 +1163,7 @@ _REPAIR_SPECS: dict[str, list[RepairSpec]] = {
             "qualifies. Every rootfile and its order are preserved.",
             counters=("container_version_fixed",),
             codes=("RSC-005",),
+            edits=("container",),
         ),
         RepairSpec(
             "dedupe_guides",
@@ -1089,6 +1172,7 @@ _REPAIR_SPECS: dict[str, list[RepairSpec]] = {
             "are byte-for-byte identical. Conflicting guides are left for review.",
             counters=("duplicate_guides_removed",),
             codes=("RSC-005", "RSC-017"),
+            edits=("package-opf",),
         ),
         RepairSpec(
             "fix_media_types",
@@ -1115,6 +1199,14 @@ _REPAIR_SPECS: dict[str, list[RepairSpec]] = {
             counters=("media_types_normalized",),
             acceptance="no_worse",
             codes=("CSS-007", "OPF-029", "RSC-032"),
+            edits=(
+                "markup",
+                "stylesheet",
+                "package-opf",
+                "ncx",
+                "container",
+                "zip-structure",
+            ),
         ),
         RepairSpec(
             "declare_missing_items",
@@ -1137,6 +1229,7 @@ _REPAIR_SPECS: dict[str, list[RepairSpec]] = {
             flag_field="declare_missing",
             counters=("manifest_items_declared",),
             codes=("RSC-008",),
+            edits=("package-opf",),
         ),
         RepairSpec(
             "fix_unique_identifier",
@@ -1156,6 +1249,7 @@ _REPAIR_SPECS: dict[str, list[RepairSpec]] = {
             flag_field="unique_identifier",
             counters=("unique_identifier_wired",),
             codes=("OPF-030",),
+            edits=("package-opf",),
         ),
         RepairSpec(
             "fix_cover",
@@ -1181,6 +1275,7 @@ _REPAIR_SPECS: dict[str, list[RepairSpec]] = {
                 "cover_nook_reordered",
             ),
             acceptance="no_worse",
+            edits=("package-opf",),
         ),
         RepairSpec(
             "fix_ncx_ref",
@@ -1199,6 +1294,7 @@ _REPAIR_SPECS: dict[str, list[RepairSpec]] = {
             counters=("spine_toc_wired",),
             acceptance="no_worse",
             codes=("RSC-005",),
+            edits=("package-opf",),
         ),
         RepairSpec(
             "dedupe_opf_entries",
@@ -1217,6 +1313,7 @@ _REPAIR_SPECS: dict[str, list[RepairSpec]] = {
             counters=("manifest_dupes_removed", "spine_dupes_removed"),
             acceptance="no_worse",
             codes=("OPF-074",),
+            edits=("package-opf",),
         ),
         RepairSpec(
             "strip_empty_identifiers",
@@ -1232,6 +1329,7 @@ _REPAIR_SPECS: dict[str, list[RepairSpec]] = {
             counters=("empty_identifiers_stripped",),
             acceptance="no_worse",
             codes=("RSC-005",),
+            edits=("package-opf",),
         ),
         RepairSpec(
             "fix_opf_dates",
@@ -1243,6 +1341,7 @@ _REPAIR_SPECS: dict[str, list[RepairSpec]] = {
             flag_field="opf_dates",
             counters=("opf_dates_joined",),
             codes=("OPF-053", "OPF-054"),
+            edits=("package-opf",),
         ),
         RepairSpec(
             "fix_spine_mimes",
@@ -1260,6 +1359,7 @@ _REPAIR_SPECS: dict[str, list[RepairSpec]] = {
             counters=("spine_mimes_normalized",),
             acceptance="no_worse",
             codes=("OPF-035",),
+            edits=("package-opf",),
         ),
         RepairSpec(
             "fix_comment_double_hyphen",
@@ -1275,6 +1375,7 @@ _REPAIR_SPECS: dict[str, list[RepairSpec]] = {
             flag_field="comment_double_hyphens",
             counters=("fix_comment_double_hyphen",),
             codes=("RSC-016",),
+            edits=("markup", "package-opf", "ncx"),
         ),
         RepairSpec(
             "fix_unbound_prefix",
@@ -1298,6 +1399,7 @@ _REPAIR_SPECS: dict[str, list[RepairSpec]] = {
             flag_field="unbound_prefix",
             counters=("unbound_prefixes_bound",),
             codes=("RSC-016",),
+            edits=("package-opf",),
         ),
         RepairSpec(
             "rewire_package_uid",
@@ -1308,6 +1410,7 @@ _REPAIR_SPECS: dict[str, list[RepairSpec]] = {
             "are left untouched.",
             counters=("package_uid_rewired",),
             codes=("OPF-030",),
+            edits=("package-opf",),
         ),
         RepairSpec(
             "recover_uid_from_ncx",
@@ -1322,6 +1425,7 @@ _REPAIR_SPECS: dict[str, list[RepairSpec]] = {
             "UID values are left untouched.",
             counters=("package_uid_recovered_from_ncx",),
             codes=("OPF-030", "RSC-005"),
+            edits=("package-opf",),
         ),
         RepairSpec(
             "fix_ncx_structure",
@@ -1345,6 +1449,7 @@ _REPAIR_SPECS: dict[str, list[RepairSpec]] = {
                 "spine_toc_repaired",
             ),
             codes=("NCX-001", "OPF-049", "OPF-050", "RSC-005"),
+            edits=("package-opf", "ncx"),
         ),
         RepairSpec(
             "fix_opf_metadata",
@@ -1364,6 +1469,7 @@ _REPAIR_SPECS: dict[str, list[RepairSpec]] = {
                 "opf_language_separators_fixed",
             ),
             codes=("OPF-053", "OPF-092", "RSC-005"),
+            edits=("package-opf",),
         ),
         RepairSpec(
             "fix_charset_encoding",
@@ -1382,6 +1488,7 @@ _REPAIR_SPECS: dict[str, list[RepairSpec]] = {
             counters=("css_transcoded_utf8", "xhtml_charset_reconciled"),
             acceptance="no_worse",
             codes=("CSS-004", "RSC-005"),
+            edits=("markup", "stylesheet"),
         ),
         RepairSpec(
             "normalize_media_types",
@@ -1398,6 +1505,7 @@ _REPAIR_SPECS: dict[str, list[RepairSpec]] = {
             counters=("verified_media_types_normalized",),
             acceptance="no_worse",
             codes=("CSS-007", "OPF-029"),
+            edits=("package-opf",),
         ),
         RepairSpec(
             "fix_ocf_hygiene",
@@ -1418,6 +1526,7 @@ _REPAIR_SPECS: dict[str, list[RepairSpec]] = {
             ),
             acceptance="no_worse",
             codes=("OPF-099", "PKG-014", "RSC-026"),
+            edits=("package-opf", "container", "zip-structure"),
         ),
         RepairSpec(
             "fix_version_grammar",
@@ -1433,6 +1542,7 @@ _REPAIR_SPECS: dict[str, list[RepairSpec]] = {
             "single version.",
             counters=("package_version_inferred", "redundant_opf_attrs_stripped"),
             codes=("OPF-001", "RSC-005"),
+            edits=("package-opf",),
         ),
         RepairSpec(
             "prune_package_self_refs",
@@ -1442,6 +1552,7 @@ _REPAIR_SPECS: dict[str, list[RepairSpec]] = {
             "additional role attributes. The actual package and its rootfile stay intact.",
             counters=("package_self_refs_pruned",),
             codes=("OPF-099",),
+            edits=("package-opf",),
         ),
         RepairSpec(
             "fix_package_version",
@@ -1452,6 +1563,7 @@ _REPAIR_SPECS: dict[str, list[RepairSpec]] = {
             flag_field="package_version",
             counters=("package_version_fixed",),
             codes=("OPF-001",),
+            edits=("package-opf",),
         ),
         RepairSpec(
             "fix_doctype",
@@ -1470,6 +1582,7 @@ _REPAIR_SPECS: dict[str, list[RepairSpec]] = {
             flag_field="doctype",
             counters=("doctype_normalized",),
             codes=("HTM-004",),
+            edits=("markup",),
         ),
         RepairSpec(
             "prune_invalid_guide_refs",
@@ -1488,6 +1601,7 @@ _REPAIR_SPECS: dict[str, list[RepairSpec]] = {
             flag_field="prune_guide_refs",
             counters=("invalid_guide_refs_pruned", "missing_guide_refs_pruned"),
             codes=("OPF-031", "OPF-032", "RSC-007"),
+            edits=("package-opf",),
         ),
         RepairSpec(
             "fix_item_properties",
@@ -1510,6 +1624,7 @@ _REPAIR_SPECS: dict[str, list[RepairSpec]] = {
             flag_field="item_properties",
             counters=("item_properties_added",),
             codes=("OPF-014",),
+            edits=("package-opf",),
         ),
         RepairSpec(
             "prune_stale_scripted",
@@ -1520,6 +1635,7 @@ _REPAIR_SPECS: dict[str, list[RepairSpec]] = {
             "markup keep the declaration. Other property tokens are preserved.",
             counters=("stale_scripted_pruned",),
             codes=("OPF-015",),
+            edits=("package-opf",),
         ),
         RepairSpec(
             "fix_svg_xlink",
@@ -1530,6 +1646,7 @@ _REPAIR_SPECS: dict[str, list[RepairSpec]] = {
             "errors are left for manual review.",
             counters=("svg_xlink_bound",),
             codes=("RSC-016",),
+            edits=("markup",),
         ),
     ],
     "lossy strips (these delete converter-injected content; accepted on a no-worse bar)": [
@@ -1567,6 +1684,7 @@ _REPAIR_SPECS: dict[str, list[RepairSpec]] = {
             counters=("stripped_pagination",),
             acceptance="no_worse",
             lossy=True,
+            edits=("markup", "text-content"),
         ),
         RepairSpec(
             "strip_broken_tags",
@@ -1578,6 +1696,7 @@ _REPAIR_SPECS: dict[str, list[RepairSpec]] = {
             counters=("stripped_broken_tags",),
             acceptance="no_worse",
             lossy=True,
+            edits=("markup", "text-content"),
         ),
         RepairSpec(
             "strip_watermarks",
@@ -1597,6 +1716,7 @@ _REPAIR_SPECS: dict[str, list[RepairSpec]] = {
             counters=("stripped_watermarks", "dropped_marker"),
             acceptance="no_worse",
             lossy=True,
+            edits=("markup", "text-content", "zip-structure"),
         ),
         RepairSpec(
             "strip_stub_docs",
@@ -1625,6 +1745,7 @@ _REPAIR_SPECS: dict[str, list[RepairSpec]] = {
             counters=("stub_docs_dropped",),
             acceptance="no_worse",
             lossy=True,
+            edits=("markup", "text-content", "package-opf", "ncx", "zip-structure"),
         ),
     ],
 }

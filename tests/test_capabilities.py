@@ -2,10 +2,12 @@
 classification, the derived operation matrix, and the hold-downgrade
 policy, over synthetic fixtures."""
 
+import ast
 import tempfile
 import unittest
 from pathlib import Path
 
+from bindery import _capabilities
 from bindery._audit_book import load_book
 from bindery._capabilities import (
     CLASSIFICATIONS,
@@ -20,7 +22,7 @@ from bindery._capabilities import (
     operation_matrix,
 )
 from bindery._repair_options import _REPAIRS
-from tests.helpers import build_epub
+from tests.helpers import build_epub, write_zip
 
 XHTML_NS = 'xmlns="http://www.w3.org/1999/xhtml"'
 
@@ -117,8 +119,6 @@ class TestProfileClassification(unittest.TestCase):
                 '<rootfile full-path="two.opf" media-type="application/oebps-package+xml"/>'
                 "</rootfiles></container>"
             )
-            from tests.helpers import write_zip
-
             entries = {
                 "mimetype": "application/epub+zip",
                 "META-INF/container.xml": container2,
@@ -150,6 +150,88 @@ class TestProfileClassification(unittest.TestCase):
             profile = classify_profile(book)
         self.assertIn("scripted", profile["variants"])
         self.assertTrue(any("scripted content declared" in h for h in profile["holds"]))
+
+    def test_dotted_versions_classify_by_their_major(self):
+        for version, name in (
+            ("2.0.1", "epub2"),
+            ("3.0.1", "epub3"),
+            ("3", "epub3"),
+            ("3.2", "epub3"),
+            ("1.0", "mixed-legacy"),
+            ("3.0beta", "undecidable"),
+            ("3.", "undecidable"),
+        ):
+            with self.subTest(version=version), tempfile.TemporaryDirectory() as td:
+                profile = classify_profile(
+                    _book(Path(td) / "a.epub", _opf(C1, R1, version=version))
+                )
+                self.assertEqual(profile["profile"], name)
+                self.assertEqual(
+                    bool(profile["holds"]), name in ("mixed-legacy", "undecidable")
+                )
+
+    def test_rendition_layout_is_read_by_value(self):
+        for value, variants in (
+            ("reflowable", ["reflowable"]),
+            (" pre-paginated\n", ["fixed-layout"]),
+            ("", ["reflowable"]),
+        ):
+            with self.subTest(value=value), tempfile.TemporaryDirectory() as td:
+                meta = f'<meta property="rendition:layout">{value}</meta>'
+                profile = classify_profile(
+                    _book(Path(td) / "a.epub", _opf(C1, R1, extra=meta))
+                )
+                self.assertEqual(profile["variants"], variants)
+
+
+C1 = '<item id="c1" href="c1.xhtml" media-type="application/xhtml+xml"/>'
+R1 = '<itemref idref="c1"/>'
+SIGNATURES = (
+    '<signatures xmlns="urn:oasis:names:tc:opendocument:xmlns:container">'
+    '<Signature xmlns="http://www.w3.org/2000/09/xmldsig#"/></signatures>'
+)
+
+
+def _encryption(target: str, algorithm: str) -> str:
+    return (
+        '<encryption xmlns="urn:oasis:names:tc:opendocument:xmlns:container" '
+        'xmlns:enc="http://www.w3.org/2001/04/xmlenc#"><enc:EncryptedData>'
+        f'<enc:EncryptionMethod Algorithm="{algorithm}"/><enc:CipherData>'
+        f'<enc:CipherReference URI="{target}"/></enc:CipherData>'
+        "</enc:EncryptedData></encryption>"
+    )
+
+
+class TestProtectionHolds(unittest.TestCase):
+    """Issue #374: `capabilities` holds what `repair` and `split` refuse."""
+
+    AES = "http://www.w3.org/2001/04/xmlenc#aes256-cbc"
+    FONT = "http://www.idpf.org/2008/embedding"
+
+    def profile(self, **meta):
+        with tempfile.TemporaryDirectory() as td:
+            entries = {"c1.xhtml": _doc(), "f.otf": "OTTO"}
+            entries |= {f"META-INF/{name}.xml": data for name, data in meta.items()}
+            return classify_profile(_book(Path(td) / "a.epub", _opf(C1, R1), entries))
+
+    def test_protected_books_freeze_every_operation(self):
+        for name, meta in {
+            "signed": {"signatures": SIGNATURES},
+            "readable encrypted": {"encryption": _encryption("c1.xhtml", self.AES)},
+            "false font claim": {"encryption": _encryption("c1.xhtml", self.FONT)},
+        }.items():
+            with self.subTest(name):
+                profile = self.profile(**meta)
+                self.assertEqual(len(profile["holds"]), 1)
+                self.assertTrue(profile["holds"][0].startswith("protected: "))
+                for row in operation_matrix():
+                    self.assertEqual(
+                        effective_classification(row, profile), "inspect-only"
+                    )
+
+    def test_an_obfuscated_font_is_not_a_hold(self):
+        profile = self.profile(encryption=_encryption("f.otf", self.FONT))
+        self.assertEqual(profile["holds"], [])
 
 
 class TestOperationMatrix(unittest.TestCase):
@@ -236,6 +318,76 @@ class TestHoldDowngrades(unittest.TestCase):
                 CLASSIFICATIONS.index(row["classification"]),
                 row["operation"],
             )
+
+    def _effective(self, opf: str) -> dict[str, str]:
+        with tempfile.TemporaryDirectory() as td:
+            profile = classify_profile(_book(Path(td) / "a.epub", opf))
+        return {
+            row["operation"]: effective_classification(row, profile)
+            for row in operation_matrix()
+        }
+
+    def test_scripted_hold_freezes_markup_repairs_whatever_their_code(self):
+        effective = self._effective(
+            _opf(C1.replace("/>", ' properties="scripted"/>'), R1)
+        )
+        # RSC-005 alone says nothing about which file the repair edits
+        self.assertEqual(effective["fix_nested_lists"], "inspect-only")
+        self.assertEqual(effective["fix_opf_scheme"], "supported-proven")
+
+    def test_unsettled_grammar_freezes_package_repairs_only(self):
+        for name, opf in {
+            "missing": _opf(C1, R1).replace(' version="3.0"', ""),
+            "unparseable": _opf(C1, R1, version="three"),
+            "legacy": _opf(C1, R1, version="1.0"),
+            "contradicted": _opf(
+                C1.replace("/>", ' properties="nav"/>'), R1, version="2.0"
+            ),
+        }.items():
+            with self.subTest(name):
+                effective = self._effective(opf)
+                for frozen in (
+                    "fix_opf_scheme",
+                    "strip_empty_identifiers",
+                    "fix_ncx_ref",
+                    "prune_dangling_ncx_targets",
+                ):
+                    self.assertEqual(effective[frozen], "inspect-only", frozen)
+                self.assertEqual(effective["fix_nested_lists"], "supported-proven")
+
+    def test_recorded_holds_freeze_nothing(self):
+        declared = {
+            row["operation"]: row["classification"] for row in operation_matrix()
+        }
+        guide = '<guide><reference type="text" href="c1.xhtml"/></guide></package>'
+        for opf in (
+            _opf(C1, R1).replace("</package>", guide),
+            _opf(C1, R1, version="3.4"),
+        ):
+            self.assertEqual(self._effective(opf), declared)
+
+    def test_every_hold_either_freezes_edges_or_is_recorded_only(self):
+        source = Path(_capabilities.__file__).read_text(encoding="utf-8")
+        body = source[
+            source.index("def classify_profile") : source.index(
+                "    if declared is None:\n        name"
+            )
+        ]
+        tree = ast.parse(body.rstrip() + "\n")
+        holds = [
+            "".join(
+                part.value
+                for part in ast.walk(call.args[0])
+                if isinstance(part, ast.Constant) and isinstance(part.value, str)
+            )
+            for call in ast.walk(tree)
+            if isinstance(call, ast.Call)
+            and ast.unparse(call.func) in ("holds.append", "holds.extend")
+        ]
+        self.assertGreaterEqual(len(holds), 9)
+        known = (*_capabilities._HOLD_EDGES, *_capabilities._RECORDED_HOLDS)
+        for hold in holds:
+            self.assertTrue(any(key in hold for key in known), hold)
 
     def test_clean_profile_downgrades_nothing(self):
         with tempfile.TemporaryDirectory() as td:

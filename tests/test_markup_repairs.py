@@ -12,7 +12,7 @@ import zipfile
 from pathlib import Path
 
 from bindery import _markup_repairs
-from bindery.epub import RepairFlags, repair_epub
+from bindery.epub import RepairFlags, _fxl_layout_flags, repair_epub
 
 CONTAINER = (
     '<?xml version="1.0"?><container version="1.0" '
@@ -199,6 +199,25 @@ class FixSvgCasingTests(unittest.TestCase):
         )
         self.assertEqual(_markup_repairs.fix_svg_casing(scripted), (scripted, {}))
 
+    def test_package_layout_is_read_from_the_property_attribute(self) -> None:
+        for meta, fixed in (
+            ('<meta property="rendition:layout">pre-paginated</meta>', True),
+            (
+                "<opf:meta id='a>b' property = 'rendition:layout'> pre-paginated </opf:meta>",
+                True,
+            ),
+            ('<meta data-property="rendition:layout">pre-paginated</meta>', False),
+            (
+                "<meta title=\"x property='rendition:layout'\">pre-paginated</meta>",
+                False,
+            ),
+            ('<meta property="rendition:layout">reflowable</meta>', False),
+            ('<!-- <meta property="rendition:layout">pre-paginated</meta> -->', False),
+        ):
+            with self.subTest(meta=meta):
+                opf = OPF3.replace("</metadata>", f"{meta}</metadata>")
+                self.assertIs(_fxl_layout_flags(opf, "OEBPS")[0], fixed)
+
     def test_fxl_viewport_meta_casing_and_refusals(self) -> None:
         fxl_doc = _doc3(
             "<p>Page 1</p>",
@@ -379,6 +398,31 @@ class FixLegacyAttrsTests(unittest.TestCase):
         self.assertIn('<a href="c1.xhtml" target="_blank">Link</a>', out)
         # EPUB 3 <wbr/> kept
         self.assertIn("<wbr/>", out)
+
+    def test_wbr_styled_by_any_stylesheet_is_kept(self) -> None:
+        # Issue #376: only the document's own <style> used to count.
+        doc = _doc2("<p>hello <wbr/>world</p>")
+        for css, kept in (
+            ("wbr { display: none }", True),
+            ("@media print { p wbr { display: none } }", True),
+            ("/* wbr {} */ p { margin: 0 }", False),
+        ):
+            with self.subTest(css=css), tempfile.TemporaryDirectory() as tmp:
+                src = _write_epub(
+                    Path(tmp) / "in.epub",
+                    {
+                        "OEBPS/content.opf": OPF2,
+                        "OEBPS/toc.ncx": NCX2,
+                        "OEBPS/c1.xhtml": doc,
+                        "OEBPS/s.css": css,
+                    },
+                )
+                dst = Path(tmp) / "out.epub"
+                repair_epub(src, dst, RepairFlags(fix_legacy_attrs=True))
+                with zipfile.ZipFile(dst) as z:
+                    self.assertEqual(
+                        "<wbr/>" in z.read("OEBPS/c1.xhtml").decode(), kept
+                    )
 
 
 @unittest.skipUnless(_epubcheck_usable(), "epubcheck not usable")

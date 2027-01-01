@@ -49,7 +49,9 @@ _LEGACY_HINT = re.compile(
 )
 _NCNAME = re.compile(r"[A-Za-z_][\w.-]*")
 _ANY_TAG = re.compile(rb"<[^>]*>")
-_BODY_ROLE_HINT = re.compile(r"<(?:[\w.-]+:)?body\s[^>]*\srole\s*=|<body\srole\s*=")
+_BODY_ROLE_HINT = re.compile(
+    r"<(?:[\w.-]+:)?body(?=\s)(?:\"[^\"]*\"|'[^']*'|[^<>\"'])*?\srole\s*="
+)
 # DPUB-ARIA section roles whose `epub:type` has the same name.
 _BODY_SEMANTICS = frozenset(
     "abstract acknowledgments afterword appendix bibliography chapter colophon "
@@ -65,7 +67,9 @@ _ID_VALUE = re.compile(rb"""\sid\s*=\s*("[^"]*"|'[^']*')""")
 _CSS_NOISE = re.compile(
     r"""/\*.*?\*/|"(?:\\.|[^"\\])*+"|'(?:\\.|[^'\\])*+'""", re.DOTALL
 )
-_CSS_RULE = re.compile(r"([^{};]+)\{([^{}]*)\}")
+# The lookbehind starts a match only where a selector can start, so a long run
+# with no rule in it is read once rather than once per character.
+_CSS_RULE = re.compile(r"(?<![^{};])([^{};]++)\{([^{}]*+)\}")
 _CSS_BRACKETS = re.compile(r"\[[^\]]*\]")
 _CSS_COMPOUND = re.compile(r"[^\s>+~]+")
 # Selectors whose match depends on an element's place among its siblings.

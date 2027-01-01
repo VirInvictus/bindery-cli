@@ -466,7 +466,10 @@ patchnotes entry that shipped it.
   are DERIVED from `_repair_options._REPAIRS` at call time: adding a
   RepairSpec extends the matrix with no edit here, and renaming a dest
   breaks the matrix rather than silently drifting from the registry.
-  Anything that must stay hand-maintained lives in exactly two places:
+  A spec's `edits` field names the parts of the book it can change; fill it in
+  for every new flag (`test_flags_real_core.py` compares it with what the
+  flag's fixture really changed).
+  Anything else hand-maintained lives in exactly two places:
   `_CODE_EDGES` (epubcheck code family -> feature edges) and
   `_REVIEWED_OPERATIONS` (the reviewed surgical rows with owning
   issues; reclassify a row in the change that ships its verb). Never add a third hand-written copy of repair knowledge.
@@ -476,7 +479,8 @@ patchnotes entry that shipped it.
   toward the more restrictive end of `CLASSIFICATIONS`; a test pins the
   no-upgrade direction for every row. Hold matching is substring
   membership against the stable prefixes `classify_profile` writes;
-  rename a hold phrase and you must revisit `_HOLD_EDGES`.
+  rename a hold phrase and you must revisit `_HOLD_EDGES`. A hold that freezes
+  nothing is listed in `_RECORDED_HOLDS`, and a test refuses one in neither.
 - `classify_profile` reads only loader-owned evidence (the parsed OPF,
   the manifest properties, nav/NCX presence, protection flags). It must
   never open the archive again or re-parse documents: the one-parser
