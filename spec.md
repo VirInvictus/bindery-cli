@@ -1841,6 +1841,28 @@ has documents and none of their inspection graph outlines contains a
 heading (h1 through h6). A heading counts whether or not the table of
 contents lists it.
 
+The selected profile applies before scoring. A `fixed-layout` book skips
+the empty, partial, thin-text and image-carrier penalties. Contamination,
+OCR damage and corruption still count. Short captions count as placeholder
+stubs only when the analyzer detects a placeholder signature or repeated
+text. A recognized placeholder signature outside the short-stub length
+bounds still produces a major content finding. Advisory structure evidence
+alone produces no repair recommendation.
+
+`--validator-report` describes one EPUB; it is refused on directories.
+It accepts EPUBCheck `messages` with matching `checker` severity counts,
+epubveri findings or a single epubveri input summary, or explicit counts
+(`fatal` or `fatals`, `errors`, `warnings`). A nonempty finding excerpt is
+supported, but an empty `messages` or `items` array alone is not a clean
+measurement. EPUBCheck's `items` lists resources, not findings. An epubveri
+summary may suppress only `info` and `usage`. When present, the convention
+must be `0.7` and report and input statuses and any findings must agree
+with the summary; suppressed or unknown finding severities are refused.
+A Bindery repair record uses `after`, falling back to `before` only when
+`after` is absent or null. Repair counts may omit `warnings`, which defaults
+to zero. Counts must be nonnegative integers. Unrecognized, contradictory
+or malformed reports exit 2.
+
 The honesty rules: a missing `--validator-report` leaves the
 conformance dimension UNKNOWN, excluded from the weighted score and
 reflected in `confidence` (the weighted share of dimensions that
@@ -1861,7 +1883,8 @@ Same-book before/after comparisons are reproducible because grading is
 deterministic; comparing across validator versions or profiles is the
 caller's declared act. Sweep mode prints one summary line per book;
 `--json` (single file) carries the digest-bound envelope. Grading is
-read-only: `--tag` is refused here.
+read-only. It refuses `--tag` and library `--id` with exit 2. Directory
+grading matches the EPUB suffix case-insensitively and skips `.caltrash`.
 
 ## Inspect subcommand (read-only)
 

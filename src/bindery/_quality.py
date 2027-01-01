@@ -60,6 +60,7 @@ from bindery._audit_shape import (
     classify,
     is_monolithic,
 )
+from bindery._checks import epubveri_summary_counts
 from bindery._graph import build_graph
 
 RUBRIC_VERSION = 1
@@ -174,22 +175,132 @@ def load_validator_record(path: str | None) -> dict[str, Any] | None:
     return data
 
 
+def _finding_counts(
+    findings: object, *, epubveri: bool, allow_empty: bool = False
+) -> tuple[int, int, int]:
+    if not isinstance(findings, list) or (not findings and not allow_empty):
+        raise ValueError("validator findings require a list and evidence when empty")
+    totals = {"fatal": 0, "error": 0, "warning": 0}
+    for finding in findings:
+        if not isinstance(finding, dict) or (
+            epubveri and finding.get("type") != "finding"
+        ):
+            raise ValueError("invalid validator finding")
+        severity = finding.get("severity")
+        if not isinstance(severity, str):
+            raise ValueError("validator finding is missing its severity")
+        level = severity.lower()
+        if level in totals:
+            totals[level] += 1
+        elif level not in ("info", "usage"):
+            raise ValueError("unknown or suppressed validator severity")
+    return totals["fatal"], totals["error"], totals["warning"]
+
+
+def _epubveri_counts(
+    record: dict[str, Any], entry: dict[str, Any]
+) -> tuple[int, int, int]:
+    counts = epubveri_summary_counts(entry.get("summary"))
+    if "summary" in entry and counts is None:
+        raise ValueError("invalid epubveri validator summary")
+    if "items" in entry:
+        measured = _finding_counts(
+            entry["items"], epubveri=True, allow_empty=counts is not None
+        )
+        if counts is not None and measured != counts:
+            raise ValueError("epubveri validator findings disagree with summary")
+        counts = measured
+    if counts is None:
+        raise ValueError("epubveri validator report has no measured findings")
+    verdict = "problems" if counts[0] or counts[1] else "ok"
+    if (
+        record.get("convention", "0.7") != "0.7"
+        or record.get("status", verdict) != verdict
+        or entry.get("status", verdict) != verdict
+    ):
+        raise ValueError("unsupported or inconsistent epubveri validator report")
+    return counts
+
+
+def _validator_counts(record: dict[str, Any]) -> tuple[int, int, int]:
+    """Read one measured result. Missing or conflicting counts cannot certify a book."""
+    tool = record.get("tool")
+    explicit = {"before", "after", "fatal", "fatals", "errors", "warnings"}
+    if tool == "epubveri" and "inputs" in record:
+        inputs = record["inputs"]
+        if (
+            not isinstance(inputs, list)
+            or len(inputs) != 1
+            or not isinstance(inputs[0], dict)
+            or record.keys() & (explicit | {"messages", "checker", "items", "summary"})
+            or "summary" not in inputs[0]
+        ):
+            raise ValueError("epubveri validator report must describe one input")
+        return _epubveri_counts(record, inputs[0])
+
+    if "messages" in record or "checker" in record:
+        # EPUBCheck includes manifest `items`, not findings. A bare, nonempty
+        # messages excerpt is supported, but an empty array alone establishes
+        # no successful check; require the checker counts for that case.
+        if (
+            tool not in (None, "epubcheck")
+            or record.keys() & (explicit | {"inputs", "summary"})
+            or ("items" in record and "checker" not in record)
+        ):
+            raise ValueError("ambiguous or unrecognized EPUBCheck validator report")
+        checker = record.get("checker")
+        counts = _finding_counts(
+            record.get("messages"),
+            epubveri=False,
+            allow_empty=isinstance(checker, dict),
+        )
+        if "checker" in record:
+            if not isinstance(checker, dict):
+                raise ValueError("invalid EPUBCheck validator counts")
+            measured = tuple(checker.get(k) for k in ("nFatal", "nError", "nWarning"))
+            if any(type(n) is not int or n < 0 for n in measured) or measured != counts:
+                raise ValueError(
+                    "EPUBCheck validator messages disagree with checker counts"
+                )
+        return counts
+
+    if "items" in record or tool == "epubveri":
+        # A single, nonempty excerpt of findings remains a supported input.
+        # Empty items require a complete count summary and the tool identity.
+        if (
+            tool not in (None, "epubveri")
+            or record.keys() & (explicit | {"inputs"})
+            or ("summary" in record and tool != "epubveri")
+        ):
+            raise ValueError("ambiguous or unrecognized epubveri validator report")
+        return _epubveri_counts(record, record)
+
+    # A repair can have a measurement only before the attempted change.
+    nested = "after" in record or "before" in record
+    data = record.get("after") if nested else record
+    if data is None:
+        data = record.get("before")
+    if not isinstance(data, dict) or ("fatal" in data and "fatals" in data):
+        raise ValueError("invalid validator counts")
+    counts = (
+        data.get("fatals", data.get("fatal")),
+        data.get("errors"),
+        data.get("warnings", 0 if nested else None),
+    )
+    if any(type(n) is not int or n < 0 for n in counts):
+        raise ValueError(
+            "expected non-negative integer validator counts for fatal, errors and warnings"
+        )
+    return counts
+
+
 def _conformance_dimension(dim: _Dimension, record: dict[str, Any] | None) -> None:
     if record is None:
         dim.mark_unknown(
             "no validator record supplied: conformance is UNKNOWN, not clean"
         )
         return
-    messages = record.get("messages")
-    if isinstance(messages, list):
-        severities = [str(m.get("severity", "")).lower() for m in messages]
-        fatals = sum(1 for s in severities if s == "fatal")
-        errors = sum(1 for s in severities if s == "error")
-        warnings = sum(1 for s in severities if s == "warning")
-    else:
-        fatals = int(record.get("fatal") or 0)
-        errors = int(record.get("errors") or 0)
-        warnings = int(record.get("warnings") or 0)
+    fatals, errors, warnings = _validator_counts(record)
     if fatals:
         dim.fatal_hit("validator-fatal", f"{fatals} fatal validator finding(s)")
     if errors:
@@ -218,6 +329,21 @@ def grade_quality(
         )
 
     dims = {name: _Dimension(name) for name in DIMENSIONS}
+
+    # Resolve the profile before charging any profile-sensitive penalties.
+    imagescan = analyze_imagescan(book)
+    if profile_override:
+        profile = profile_override
+        profile_source = "override"
+    elif imagescan.get("fixed_layout"):
+        profile = "fixed-layout"
+        profile_source = "declared-signals"
+    else:
+        version = (
+            (book.opf.get("version") or "").strip() if book.opf is not None else ""
+        )
+        profile = "epub2-legacy" if version.startswith("2") else "reflowable"
+        profile_source = "declared-version"
 
     # -- archive ----------------------------------------------------------
     completeness = analyze_completeness(book)
@@ -252,11 +378,11 @@ def grade_quality(
     # -- content (text volume, stubs, OCR, contamination) -----------------
     empty = analyze_emptytext(book)
     verdict = classify(empty, min_chars, thin_chars)
-    if verdict in ("EMPTY", "PARTIAL"):
+    if profile != "fixed-layout" and verdict in ("EMPTY", "PARTIAL"):
         dims["content"].major_hit(
             "text-volume", f"book-wide visible text verdict: {verdict}"
         )
-    elif verdict == "THIN":
+    elif profile != "fixed-layout" and verdict == "THIN":
         dims["content"].minor_hit(
             "thin-text", "book-wide visible text under the thin bound"
         )
@@ -266,7 +392,9 @@ def grade_quality(
         )
     stubs = empty.get("stub_docs")
     stub_total = sum(stubs.values()) if isinstance(stubs, dict) else int(stubs or 0)
-    if stub_total:
+    # stub_docs counts even a single short caption. On picture pages require
+    # the analyzer's actual placeholder signal (a signature or repeated text).
+    if stub_total and (profile != "fixed-layout" or empty.get("placeholder")):
         # The fatal arm is for partial exports: MANY identical stubs. A
         # one- or two-document book whose single doc looks stubby is a
         # grading artifact, not a DRM casualty.
@@ -279,6 +407,11 @@ def grade_quality(
             dims["content"].major_hit(
                 "placeholder-stubs", f"{stub_total} placeholder stub document(s)"
             )
+    elif profile == "fixed-layout" and empty.get("placeholder"):
+        # A signature can occur in a notice too long for the short-stub pool.
+        dims["content"].major_hit(
+            "placeholder-stubs", "placeholder/DRM signature detected in spine content"
+        )
     ocr = analyze_ocr(book)
     if is_ocr_damaged(ocr):
         dims["content"].major_hit("ocr-damage", "OCR conversion damage signals present")
@@ -316,7 +449,6 @@ def grade_quality(
         )
 
     # -- presentation -----------------------------------------------------------
-    imagescan = analyze_imagescan(book)
     cover = analyze_cover(book)
     if not cover.get("cover_file"):
         dims["presentation"].minor_hit("no-cover", "no declared cover image")
@@ -324,7 +456,7 @@ def grade_quality(
         dims["presentation"].minor_hit(
             "dangling-cover", "the EPUB 2 cover meta names a missing resource"
         )
-    if imagescan.get("carriers") and not imagescan.get("fixed_layout"):
+    if imagescan.get("carriers") and profile != "fixed-layout":
         dims["presentation"].minor_hit(
             "scanned-images", "image-carrier pages detected outside a fixed layout"
         )
@@ -339,22 +471,7 @@ def grade_quality(
     # -- conformance (optional record) --------------------------------------------
     _conformance_dimension(dims["conformance"], validator_record)
 
-    # -- profile resolution (after the fixed-layout signal exists) -----------
-    if profile_override:
-        profile = profile_override
-        profile_source = "override"
-    elif imagescan.get("fixed_layout"):
-        profile = "fixed-layout"
-        profile_source = "declared-signals"
-    else:
-        version = (
-            (book.opf.get("version") or "").strip() if book.opf is not None else ""
-        )
-        profile = "epub2-legacy" if version.startswith("2") else "reflowable"
-        profile_source = "declared-version"
-
-    # Now re-apply the profile-sensitive findings cleanly: undo and
-    # re-derive the structure/content verdicts the profile changes.
+    # -- profile-specific structure and navigation -------------------------
     if is_monolithic(monolithic, max_doc_chars):
         if profile == "prose-monolith":
             dims["structure"].advisory(
@@ -377,16 +494,6 @@ def grade_quality(
             "multi-chapter-docs",
             f"{multi} document(s) carry several logical chapters",
         )
-    if profile == "fixed-layout":
-        dims["content"].evidence = [
-            key for key in dims["content"].evidence if key != "text-volume"
-        ]
-        dims["content"].reasons = [
-            reason
-            for reason in dims["content"].reasons
-            if "text-volume" != "" and "visible text verdict" not in reason
-        ]
-        dims["content"].minor = 0.0
     if profile == "epub2-legacy":
         if not book.ncx_path:
             dims["navigation"].major_hit(
@@ -434,7 +541,7 @@ def grade_quality(
         recommendations.append("re-source: OCR damage is repair-limited")
     if fatal:
         recommendations.append("manual review: a fatal finding overrides the score")
-    if dims["structure"].evidence and dims["structure"].known:
+    if dims["structure"].known and dims["structure"].score() < 100:
         recommendations.append(
             "repair: structural findings map to the repair registry's flags"
         )

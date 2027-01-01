@@ -80,18 +80,27 @@ unreadable, placeholder text in at least three documents and a quarter of the bo
 held most of the text.
 
 Without `--validator-report`, `conformance` is unknown. It is left out of the score
-and lowers `confidence`, which says how much of the grade was measured. The report
-is EPUBCheck's own JSON (`epubcheck book.epub --json epubcheck.json`). Check that it
-is that format and belongs to the book. Bindery compares neither, and another tool's
-JSON can score as clean.
+and lowers `confidence`, which says how much of the grade was measured. Supply
+EPUBCheck JSON (`epubcheck book.epub --json epubcheck.json`), epubveri findings
+or a single-input summary, or a Bindery repair record. For a repair, Bindery
+uses the counts after repair if available and the counts before it otherwise.
+Check that the report belongs to the book; directory grading refuses a
+single validator report. Nonempty finding excerpts are accepted, but an
+empty list alone does not establish a clean result. Full reports must have
+consistent counts and findings. Unrecognized, contradictory or malformed
+records exit 2.
 
 A profile keeps unusual but valid books from losing marks. `epub2-legacy` and
-`fixed-layout` are detected. `--profile prose-monolith` suits poetry, reference, and
-technical books with long documents by design. Compare grades only between runs with
-the same profile.
+`fixed-layout` are detected. Fixed layouts can have little text or page images
+without losing points. Other findings, such as ads or real placeholder
+signatures, still count.
+`--profile prose-monolith` suits poetry, reference, and technical books with
+long documents by design. The advisory alone does not recommend a repair.
+Compare grades only between runs with the same profile.
 
-A directory prints one entry per book, and `--json` takes a single EPUB. Exit 0 means
-graded, whatever the grade. `--tag` is refused.
+A directory prints one entry per book, including uppercase `.EPUB` files and
+excluding `.caltrash`. `--json` takes a single EPUB. Exit 0 means graded,
+whatever the grade. Quality mode refuses `--tag` and `--id`.
 
 ## Chapter structure (`chapters`)
 
