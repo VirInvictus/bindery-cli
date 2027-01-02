@@ -263,6 +263,7 @@ class TestHelpJson(unittest.TestCase):
                 "render",
                 "listings",
                 "search",
+                "recover",
                 "review",
                 "plan",
                 "split",

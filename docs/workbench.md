@@ -8,6 +8,7 @@ stack.
 
 | Command | What it does |
 |---|---|
+| [`recover`](#recover-a-damaged-file) | Saves what can still be read from a damaged file |
 | [`inspect`](#inspect-a-book) | Shows the package structure, contents, and references |
 | [`search`](#search-the-text) | Finds a passage and says where it is |
 | [`listings`](#list-code-samples) | Lists code samples, sample files, and links to code |
@@ -22,6 +23,39 @@ stack.
 
 `bindery audit quality` grades a book. It is described in the
 [auditing reference](audits.md#quality-grade-quality).
+
+## Recover a damaged file
+
+```sh
+bindery recover damaged.epub                          # only report
+bindery recover damaged.epub --output recovered.epub
+```
+
+Use this when an EPUB does not open or reports damaged files. An EPUB is a ZIP archive
+with a list of its files at the end, so a download that stopped early loses that list
+and every reader refuses the book. `recover` searches the archive for the files
+themselves. It keeps a file only if its contents match the checksum stored with it.
+
+Everything else is left out and reported:
+
+| Status | Meaning |
+|---|---|
+| `unreadable` | Found, but its contents are damaged or cut short |
+| `lost` | In the archive's list, but not found |
+| `ambiguous` | Found in different versions, so none was chosen |
+| `unlisted` | Found, but the archive's own list does not have it |
+| `unsafe` | Has a name that could write outside the book, or is a link |
+| `rebuilt` | The `mimetype` or `container.xml` file, whose contents are fixed |
+
+`missing` names each file that the book expects and the result does not have, and says
+whether it is part of the reading order. Lost text can only come from another copy.
+
+Without its package document (`.opf`) a book has no reading order, so nothing is written.
+The report still shows which files are intact. Protected books are refused. The damaged
+file is never changed, and an undamaged one gets no copy.
+
+The result can still have errors, such as links to a missing chapter. Use `inspect`,
+`repair`, or `review` on it next.
 
 ## Inspect a book
 

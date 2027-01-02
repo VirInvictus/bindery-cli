@@ -2371,6 +2371,36 @@ code as fixed outcome words), `json` (flag, top-level fields, version field),
 
 Both are additive within their `contract_version` and `api_version`.
 
+## Recover subcommand (#318)
+
+`bindery recover PATH [--output NEW] [--json FILE]` reads an EPUB whose archive is damaged.
+Stack-free, and it only reads PATH. Without `--output` it only reports.
+
+- **Proof.** A file is `recovered` only if its unpacked contents match a size and CRC that the
+  archive records for it: in its list, in the file's header, or after its data. Two
+  recorded names that differ also fail. Partial contents are counted and never written.
+- **Search.** If the list can be read and every file passes, the book is `undamaged` and
+  nothing is written. Otherwise the whole file is searched for headers. The contents of a
+  proven file are skipped, and the list of an archive inside the book is not taken for the
+  book's own. Rows of a broken list name what is `lost`.
+- **Left out.** `unreadable`, `lost`, `ambiguous` (different contents under one name),
+  `unlisted` (when the list is readable and does not name it), and `unsafe` (an absolute,
+  parent, backslash, drive, or control-character name, or a link).
+- **Rebuilt.** Only `mimetype`, and `container.xml` if exactly one `.opf` was recovered.
+  Nothing else is invented.
+- **Result.** `missing` lists each manifest file, and each file left out as a loss, that the
+  result does not have. `recovered` means there is none and `partial` means there are some.
+  Without a readable package document, or with no reading-order document left, the result is
+  `unrecoverable` and no book is written.
+- **Writing.** `mimetype` comes first, each file is read back and compared by SHA-256, and
+  NEW never replaces a file.
+- **Refusals.** Encrypted entries, the protected books that `repair` refuses, and a lost
+  `encryption.xml`, `signatures.xml`, or `rights.xml`. The unpacked size limits apply, and the
+  total work is bounded.
+
+Exit codes: 0 undamaged or recovered; 1 unrecoverable, refused, or a file could not be read or
+written; 2 usage; 3 partial.
+
 ## Review subcommand (#317)
 
 `bindery review PATH --work DIR --reviewer NAME [--plan FILE] [--id N]` fills in a plan from
@@ -2462,7 +2492,8 @@ contracts, and the proof each must carry. `chapter-split` (#290/#291) ships as
 `bindery plan` and `bindery split`, and `spine-restoration` (#316) as `bindery plan
 structure` and `bindery restructure`. `monolith-restructure` (#292) is the block half of
 `bindery plan draft` and `bindery split`, and `differential-render` (#321) is `bindery
-render`, which writes no book. All are `supported-after-review`. A planned row would stay
+render`, which writes no book. `archive-recovery` (#318) is `bindery recover`. All are
+`supported-after-review`. A planned row would stay
 `inspect-only` until its verb exists.
 
 **Holds freeze surgery.** A profile hold freezes the feature edges it

@@ -30,6 +30,7 @@ from ._cli_workbench import (
     run_plan_check,
     run_plan_draft,
     run_plan_structure,
+    run_recover,
     run_render,
     run_repair_plan,
     run_restructure,
@@ -2795,6 +2796,26 @@ def build_parser() -> argparse.ArgumentParser:
         help="write the digest-bound envelope as JSON to FILE",
     )
     search.set_defaults(func=run_search)
+
+    recover = sub.add_parser(
+        "recover",
+        help="save what can still be read from a damaged EPUB file (#318)",
+        description="Look for the files inside an EPUB that is cut short or "
+        "damaged, and with --output write a new EPUB of those whose contents "
+        "match their recorded checksum. The rest is listed and left out. The "
+        "damaged file is only read. Without --output, it only reports. Exit "
+        "codes: 0 the file is not damaged, or nothing is missing, 1 nothing "
+        "usable is left, refused, or a file could not be read or written, 2 "
+        "usage, 3 part of the book is missing. Never prompts.",
+    )
+    recover.add_argument("path", help="the damaged EPUB file")
+    recover.add_argument(
+        "--output", metavar="NEW", help="the EPUB to write (must not exist)"
+    )
+    recover.add_argument(
+        "--json", metavar="FILE", help="write the whole inventory as JSON to FILE"
+    )
+    recover.set_defaults(func=run_recover)
 
     review = sub.add_parser(
         "review",

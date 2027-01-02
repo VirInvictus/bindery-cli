@@ -378,6 +378,19 @@ _REVIEWED_OPERATIONS: tuple[dict[str, Any], ...] = (
         "proof": "gate + verify verb on the staged candidate + location map",
     },
     {
+        "operation": "archive-recovery",
+        "family": "reviewed-surgery",
+        "issue": 318,
+        "summary": "save the readable files of a damaged archive in a new EPUB",
+        "classification": "supported-after-review",
+        "write_set": ["new candidate archive"],
+        "edges": ["zip-structure", "container"],
+        "requires": "a recorded checksum for every file that is kept; lost content is "
+        "re-source, never invention",
+        "proof": "every kept file read back against its digest, and a list of what "
+        "is missing",
+    },
+    {
         "operation": "differential-render",
         "family": "reviewed-surgery",
         "issue": 321,

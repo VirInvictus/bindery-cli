@@ -561,7 +561,15 @@ bindery verify book.epub new.epub --strict --locations map.json
 For a long document without usable headings, `bindery plan draft --blocks` lists every
 place it can be cut, and you choose. A plan can also say to leave the document whole.
 
-To do this in the terminal, use `bindery review`. It shows the repairs that fit what the
+If the file itself is damaged, for example after a download that stopped early, start
+with `bindery recover`. It writes a new EPUB of the files that are provably intact, and
+lists what is missing. It never fills a gap:
+
+```sh
+bindery recover damaged.epub --output recovered.epub
+```
+
+To decide in the terminal, use `bindery review`. It shows the repairs that fit what the
 validator found, each with an explanation and a diff, and applies only what you accept, to
 a copy. Replacing the book is a second command that keeps a backup:
 
@@ -743,6 +751,7 @@ refusals are in [docs/repairs.md](https://github.com/VirInvictus/bindery-cli/blo
 | `verify` | compared | content lost under `--strict`, or a file could not be compared | usage error | |
 | `render` | compared | a difference under `--strict`, or a file could not be read or written | usage error | nothing was compared: no browser was found, or it failed |
 | `plan` | drafted, or the plan is valid | the plan is not valid, the book could not be read, or the plan could not be written | usage error | |
+| `recover` | not damaged, or nothing is missing | nothing usable is left, refused, or a file could not be read or written | usage error | part of the book is missing |
 | `review` | finished, stopped, or cancelled | the edited copy did not pass its checks, or a step failed | usage error, or no terminal | |
 | `split` | new EPUB written | refused, or a file could not be read | usage error | |
 | `restructure` | new EPUB written | refused, or a file could not be read | usage error | |

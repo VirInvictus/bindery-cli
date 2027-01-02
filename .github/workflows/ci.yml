@@ -115,7 +115,7 @@ jobs:
           tests.test_nav_uid_repairs tests.test_ocf_metadata_repairs tests.test_css_repairs
           tests.test_markup_repairs tests.test_text_uri_repairs
           tests.test_inspect tests.test_capabilities tests.test_deltas
-          tests.test_passages tests.test_quality tests.test_splitplan
+          tests.test_passages tests.test_quality tests.test_recover tests.test_splitplan
           tests.test_verify tests.test_corpus tests.test_structure tests.test_contents
           tests.test_monolith tests.test_listings tests.test_render tests.test_effects tests.test_api
   plugin-compat:

@@ -150,6 +150,7 @@ class TestCoreCompatJob(unittest.TestCase):
         "test_contamination",
         "test_library",
         "test_review",
+        "test_workflow",
     }
 
     def test_every_test_module_is_listed_or_needs_the_calibre_stack(self):
