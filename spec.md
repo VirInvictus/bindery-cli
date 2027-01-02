@@ -2031,8 +2031,8 @@ refuses the compare in one line. `--strict` turns a loss verdict (dropped
 text units, missing noncover images, markup losses, lost link targets,
 lost nav, NCX, or page-list entries) into exit 1, and `--approve-candidate` binds the
 whole pass to one exact candidate SHA-256 so an approval cannot
-silently stretch to a different file. Rendering fidelity is explicitly
-NOT compared and is reported as coverage, never as proof. Verdicts:
+silently stretch to a different file. Rendering is
+NOT compared here (see `render`) and is reported as coverage, never as proof. Verdicts:
 `identical` (nothing differs anywhere), `loss` (any gate-class loss),
 `changed` (everything else, including restructures, reorders, metadata
 edits, and reported-not-gated markup or nav changes). Exit codes: 0 compared with
@@ -2048,6 +2048,37 @@ Later slices on the same engine: structural deltas and the reviewed
 quality-threshold lane (issue #314's remainders); modify_epub
 (cquarry-plugins #130) consumes the verb's JSON through a CLI bridge
 with degrade-to-holds (decided 2026-12-28).
+
+## Render subcommand (read-only, #321)
+
+`bindery render SOURCE CANDIDATE` compares the layout of the same passages in two EPUBs
+with an installed Chrome or Chromium. The browser is optional and never installed or
+downloaded; Windows is not supported.
+
+- **Isolation.** The browser gets a temporary profile, removed afterwards. Scripts are
+  disabled, downloads denied, and host names do not resolve. Every request is answered from
+  the book's bytes or refused, and the page cannot navigate away. Refused addresses are
+  listed in `addresses_refused`.
+- **Scope.** Spine documents whose bytes are equal on both sides are skipped when every
+  other resource is equal too. At most `--max-documents` (200) are rendered for each
+  book. Books that the protection preflight refuses are refused here.
+- **Passages.** A passage is a laid-out block with its own text or picture. Passages are
+  matched by exact text, in order first and then moved ones. For each pair the block
+  styles, the text styles of each character range, the font drawn, generated text, picture
+  identity and size, and the left edge and width are compared. Fixed-layout pairs add top,
+  height, and page order. Differences up to one pixel are ignored.
+- **Verdict.** `changed` if any difference is not a kind named by `--expect`. Otherwise
+  `unproven` if a passage had no match or a document was not rendered. Otherwise `expected`
+  or `same`. A skipped run is `unproven`.
+- **Report.** `environment` records the browser version, page size, locale, and fonts
+  drawn. `changes` has at most 1000 records, `summary` counts each distinct change over all
+  of them, and `coverage` states what was not compared.
+- `--screenshots DIR` writes PNG pairs for up to 20 changed passages, unexpected ones
+  first, into a new or empty folder.
+
+Exit codes: 0 compared, 1 `changed` or `unproven` under `--strict` or an unreadable book
+or unwritable report, 2 usage, 3 nothing compared (no browser, or it failed). It is
+evidence from one browser, and no other command depends on it.
 
 ## Code listings (#322)
 
@@ -2375,10 +2406,10 @@ cannot map stay in `edges_unknown` rather than guessed into an edge. The
 reviewed surgical families name their owning issues, their required plan
 contracts, and the proof each must carry. `chapter-split` (#290/#291) ships as
 `bindery plan` and `bindery split`, and `spine-restoration` (#316) as `bindery plan
-structure` and `bindery restructure`; both are `supported-after-review`. The others
-(#292 monolith restructuring, #321 differential rendering)
-stay `inspect-only` until they exist, so no consumer mistakes a planned row for
-a shipped verb.
+structure` and `bindery restructure`. `monolith-restructure` (#292) is the block half of
+`bindery plan draft` and `bindery split`, and `differential-render` (#321) is `bindery
+render`, which writes no book. All are `supported-after-review`. A planned row would stay
+`inspect-only` until its verb exists.
 
 **Holds freeze surgery.** A profile hold freezes the feature edges it
 names: a scripted or overlay book freezes markup-level edits (the

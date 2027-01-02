@@ -30,6 +30,7 @@ from ._cli_workbench import (
     run_plan_check,
     run_plan_draft,
     run_plan_structure,
+    run_render,
     run_repair_plan,
     run_restructure,
     run_search,
@@ -2662,6 +2663,64 @@ def build_parser() -> argparse.ArgumentParser:
         "for carrying bookmarks and notes to the edited copy",
     )
     verify.set_defaults(func=run_verify)
+
+    render = sub.add_parser(
+        "render",
+        help="compare how the same text looks before and after an edit, in an installed Chrome (#321)",
+        description="Lay out the documents an edit touched, before and after, in "
+        "an installed Chrome or Chromium, and report passages that look "
+        "different: fonts, indents, alignment, direction, list numbers and "
+        "other generated text, and picture sizes. A fixed-layout book is also "
+        "compared by position and page order. Offline: scripts are off and "
+        "no network address is opened. The browser is optional, and nothing is "
+        "installed. This is evidence from one browser, not proof for every "
+        "reading app. Read-only. Exit codes: 0 compared, 1 a difference "
+        "under --strict or a file that could not be read or written, 2 usage, 3 "
+        "nothing was compared because no browser was found or it failed. "
+        "Never prompts.",
+    )
+    render.add_argument("source", help="the original EPUB file")
+    render.add_argument("candidate", help="the edited EPUB file")
+    render.add_argument(
+        "--expect",
+        metavar="KIND",
+        action="append",
+        default=[],
+        help="a kind of change you intended, such as font-size. Repeat it, or "
+        "separate kinds with commas",
+    )
+    render.add_argument(
+        "--strict",
+        action="store_true",
+        help="exit 1 unless every difference is an expected kind and every "
+        "passage was compared",
+    )
+    render.add_argument(
+        "--viewport",
+        metavar="WIDTHxHEIGHT",
+        default="800x1200",
+        help="the page size in pixels (default 800x1200)",
+    )
+    render.add_argument(
+        "--max-documents",
+        type=int,
+        default=200,
+        metavar="N",
+        help="render at most N changed documents of each book (default 200)",
+    )
+    render.add_argument(
+        "--browser", metavar="PATH", help="the Chrome or Chromium to run"
+    )
+    render.add_argument(
+        "--screenshots",
+        metavar="DIR",
+        help="save before and after pictures of up to 20 changed passages in "
+        "this new or empty folder",
+    )
+    render.add_argument(
+        "--json", metavar="FILE", default=None, help="write the comparison as JSON"
+    )
+    render.set_defaults(func=run_render)
 
     listings = sub.add_parser(
         "listings",

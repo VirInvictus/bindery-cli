@@ -523,6 +523,7 @@ or your library.
 ```sh
 bindery inspect book.epub                             # structure, contents, references
 bindery search "the hay cart" book.epub               # find a passage and where it is
+bindery render original.epub edited.epub              # compare how the pages look, in Chrome
 bindery listings book.epub                            # code samples and sample files
 bindery verify original.epub edited.epub --strict     # exit 1 if the edit lost content
 bindery deltas before.json after.json                 # compare two epubcheck reports
@@ -726,6 +727,7 @@ refusals are in [docs/repairs.md](https://github.com/VirInvictus/bindery-cli/blo
 | `search` | searched, with or without a match | the file could not be read, or the report could not be written | usage error | |
 | `listings` | listed, or the chosen listing was printed | the file could not be read, or the report could not be written | usage error, or no listing has that id | |
 | `verify` | compared | content lost under `--strict`, or a file could not be compared | usage error | |
+| `render` | compared | a difference under `--strict`, or a file could not be read or written | usage error | nothing was compared: no browser was found, or it failed |
 | `plan` | drafted, or the plan is valid | the plan is not valid, the book could not be read, or the plan could not be written | usage error | |
 | `split` | new EPUB written | refused, or a file could not be read | usage error | |
 | `restructure` | new EPUB written | refused, or a file could not be read | usage error | |

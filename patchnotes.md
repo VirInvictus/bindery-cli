@@ -1,5 +1,25 @@
 # bindery-cli Patch Notes
 
+## v1.55.0 (2027-01-02): Compare how pages look before and after an edit
+
+An edit can keep every word and still change the page: a cut can restart list numbers,
+move a drop cap, or lose a font. `bindery render BEFORE AFTER` finds those changes (#321).
+
+- **The same passages, side by side.** It lays out the documents an edit touched and
+  compares fonts, indents, margins, alignment, direction, generated numbers, and picture
+  sizes. Fixed-layout books are also compared by position and page order.
+- **Intended changes.** `--expect font-size` marks a kind of change as planned. `--strict`
+  fails on anything else, and on any passage that could not be compared.
+- **Pictures on request.** `--screenshots DIR` saves before and after images of changed
+  passages.
+- **Optional and offline.** It uses Chrome or Chromium if you have one, and says it was
+  skipped if you do not. Scripts are off, and a book cannot reach the network or your
+  files.
+
+The result is evidence from one browser, not proof for every reading app.
+
+Suite: 2085 tests.
+
 ## v1.54.0 (2027-01-02): List code samples and companion files
 
 `bindery listings BOOK` shows what a technical book presents as code, without printing the

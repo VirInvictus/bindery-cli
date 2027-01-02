@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "bindery-cli"
-version = "1.54.0"
+version = "1.55.0"
 description = "EPUB inspection, quality assessment, repair, verification and restructuring workbench. Validator-gated fixes, reviewed repair and split plans, library-wide audits, JSON reports, guarded Calibre replacement and an import plugin."
 readme = "README.md"
 classifiers = [

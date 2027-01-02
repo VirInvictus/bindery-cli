@@ -11,6 +11,7 @@ stack.
 | [`inspect`](#inspect-a-book) | Shows the package structure, contents, and references |
 | [`search`](#search-the-text) | Finds a passage and says where it is |
 | [`listings`](#list-code-samples) | Lists code samples, sample files, and links to code |
+| [`render`](#compare-how-the-pages-look) | Compares how the same text looks before and after an edit |
 | [`verify`](#prove-an-edit-kept-the-content) | Compares an original with an edited copy |
 | [`plan`, `split`](#split-a-long-document) | Cuts one long document into chapters at approved headings |
 | [`plan structure`, `restructure`](#fix-the-reading-order) | Puts back unlisted documents, moves or joins documents, and rebuilds the table of contents |
@@ -117,13 +118,46 @@ loss, because its old form is gone.
 as after removing watermarks, pass the edited file's digest with
 `--approve-candidate SHA256`. Any other file still fails.
 
-`verify` does not compare how the pages look, link fragments, or stylesheets.
+`verify` does not compare link fragments, stylesheets, or how the pages look. For the
+last, use [`render`](#compare-how-the-pages-look).
 
 `--locations FILE` also writes where each block of text went, as JSON. Use it to
 carry bookmarks or notes to the edited copy. Every block is `same`, `relocated`,
 `ambiguous` (the same words occur more than once, so its place is not guessed) or
 `unmapped` (the words are not in the edited copy). Offsets count UTF-16 units, as
 EPUB location strings do. Bindery does not edit your reader's bookmarks.
+
+## Compare how the pages look
+
+```sh
+bindery render original.epub edited.epub
+bindery render original.epub edited.epub --expect font-size --strict
+bindery render original.epub edited.epub --screenshots pictures/ --json look.json
+```
+
+An edit can keep every word and still change the page. Cutting a chapter in two can
+restart list numbers or move a drop cap. `render` lays out the documents that changed,
+before and after, and compares the same passages: fonts, indents, margins, alignment,
+text direction, generated numbers, and picture sizes. In a fixed-layout book it also
+compares positions and page order.
+
+This needs Chrome or Chromium, which Bindery does not install. Without one, the
+command says it was skipped and exits 3. `--browser PATH` picks a browser. It does not run
+on Windows yet.
+
+| Verdict | Meaning |
+|---|---|
+| `same` | Every passage was compared, and none looks different |
+| `expected` | The only differences are kinds you named with `--expect` |
+| `changed` | Something else looks different |
+| `unproven` | No unexpected difference, but part of the book was not compared |
+
+`--strict` exits 1 for `changed` and `unproven`. `--screenshots` saves before and after
+pictures of up to 20 changed passages in a new or empty folder.
+
+The browser runs offline with a throwaway profile. Scripts are off, and a book cannot
+open a web address or read your files. The result is evidence from one browser at one
+page size. Other reading apps can differ.
 
 ## Split a long document
 

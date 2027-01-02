@@ -381,12 +381,13 @@ _REVIEWED_OPERATIONS: tuple[dict[str, Any], ...] = (
         "operation": "differential-render",
         "family": "reviewed-surgery",
         "issue": 321,
-        "summary": "offline local render comparison of affected pages/sections",
-        "classification": "inspect-only",
-        "write_set": ["staged candidate archive (planned)"],
+        "summary": "compare how the same passages look before and after an edit",
+        "classification": "supported-after-review",
+        "write_set": [],
         "edges": ["stylesheet", "markup", "images", "pagination"],
-        "requires": "frozen network and scripts; renderer limits recorded, never claimed away",
-        "proof": "compared-environment record; features the renderer cannot prove stay flagged",
+        "requires": "an installed Chrome or Chromium; scripts and network stay off",
+        "proof": "the browser, page size and fonts on record; evidence from one "
+        "browser, and what it cannot compare stays unproven",
     },
 )
 
