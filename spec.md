@@ -19,7 +19,7 @@ it does not attempt to fix arbitrary schema (RSC-005) violations, which are usua
 harmless to readers and not safely mechanizable.
 
 The deliberate exceptions to "semantics-preserving" come in opt-in groups. The
-eighty-four **structural repairs** (`--fix-opf-scheme`, `--fix-empty-body`, `--fix-missing-title`,
+eighty-five **structural repairs** (`--fix-opf-scheme`, `--fix-empty-body`, `--fix-missing-title`,
 `--fix-id-colons`, `--fix-page-map`, `--strip-epub3-attrs`, `--downgrade-epub3-tags`, `--wrap-blockquote-inline`,
 `--relocate-table-filepos`,
 `--unwrap-block-in-inline`, `--strip-invalid-value`, `--unwrap-illegal-tags`,
@@ -28,7 +28,7 @@ eighty-four **structural repairs** (`--fix-opf-scheme`, `--fix-empty-body`, `--f
 `--fix-media-types`, `--fix-cover`, `--fix-comment-double-hyphen`, `--fix-svg-dup-ids`,
 `--fix-duplicate-ids`, `--fix-cdata-terminator`, `--fix-misnested-inline`,
 `--fix-stray-close`, `--fix-unterminated-attr`, `--fix-unclosed-inline`, `--wrap-bare-xhtml`,
-`--wrap-body-inline`, `--strip-empty-body-anchors`, `--fix-nested-anchors`, `--convert-legacy-markup`, `--dedupe-landmarks`, `--prune-empty-nav`, `--fix-body-role`, `--fix-opf-dates`,
+`--wrap-body-inline`, `--strip-empty-body-anchors`, `--fix-nested-anchors`, `--convert-legacy-markup`, `--dedupe-landmarks`, `--prune-empty-nav`, `--fix-body-role`, `--fix-nav-aria-name`, `--fix-opf-dates`,
 `--fix-unbound-prefix`,
 `--fix-unique-identifier`, `--fix-package-version`, `--fix-doctype`,
 `--fix-ncx-ref`, `--fix-ncx-structure`, `--recover-uid-from-ncx`, `--fix-opf-metadata`, `--normalize-media-types`, `--fix-ocf-hygiene`, `--fix-version-grammar`, `--dedupe-opf-entries`, `--strip-empty-identifiers`,
@@ -392,10 +392,18 @@ default values do not count.
 - **`--fix-body-role`** (EPUB 3) replaces DPUB-ARIA section roles on `body` with the
   `epub:type` of the same name, extending an existing `epub:type`. A role without an
   equivalent stays, as does one that a stylesheet selects on or a script could read.
-- **`aria-label` and `aria-labelledby` on a navigation `nav` are kept.** EPUBCheck 5.4.0
-  rejects them on any `nav` in the navigation document and accepts them on a `nav`
-  elsewhere. HTML allows both, and removing one would take the list's accessible name, so
-  the RSC-005 stays as a known validator finding and no flag clears it.
+- **`--fix-nav-aria-name`** (EPUB 3) carries the name a `nav` in the navigation
+  document holds in `aria-label` or `aria-labelledby` into the same nav's `title`.
+  EPUBCheck 5.4.0 rejects both ARIA attributes on a `nav` there and allows only
+  `aria-expanded`, while `title` is allowed and supplies the same author-level name,
+  so the name moves rather than being dropped and the RSC-005 clears (issue #409).
+  One nav at a time, and only an unambiguous name: the nav carries exactly one of the
+  two attributes and no `title` yet, every `aria-labelledby` token resolves to exactly
+  one element with text of its own, and the name is short enough to be a name. A
+  missing or duplicated target, a reference to the nav itself or to one of its
+  ancestors, an existing `title`, both attributes at once, and a document with a
+  `script` or a stylesheet that selects on these attributes are left for a person.
+  Every other attribute in the document, ARIA included, is untouched.
 - **`--fix-opf-dates`** replaces the spaces between the date and the time of a `dc:date`
   with `T` when the value is otherwise a complete W3CDTF timestamp. The date, time, and
   offset never change. A value without an offset is left alone.

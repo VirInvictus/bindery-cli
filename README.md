@@ -127,13 +127,13 @@ conversions) trip over. Nothing else changes without an explicit flag:
 
 ### Opt-in repairs
 
-The remaining 94 fixes are opt-in: off until their flag is passed, or all at once via
+The remaining 95 fixes are opt-in: off until their flag is passed, or all at once via
 `--all`. They go further than well-formedness (altering structure or adding minimal
 content), so they never run by default. They group the way the CLI help groups them:
 
 - **Safe opt-ins** (6): `--fix-ids`, `--add-img-alt`, `--reserialize`,
   `--strip-bad-attrs`, `--escape-unknown-entities`, `--fix-double-colon-tags`.
-- **Structural repairs: markup and nesting** (32): from `--fix-empty-body`,
+- **Structural repairs: markup and nesting** (33): from `--fix-empty-body`,
   `--fix-missing-title` (which prefers the book's own titles), and `--fix-id-colons`
   to the mis-nest, unclosed-tag, stray-close, and
   unterminated-attribute family, `--wrap-bare-xhtml` for a page that is only a fragment, the EPUB 2 downgrades that preserve caption paragraphs and remove
@@ -144,8 +144,10 @@ content), so they never run by default. They group the way the CLI help groups t
   separates a link from a target nested with it. `--convert-legacy-markup` replaces
   HTML 4 leftovers such as `strike` and `<br clear>` with the same look in CSS.
   In EPUB 3, `--dedupe-landmarks` removes repeated landmarks, `--prune-empty-nav`
-  drops strictly empty optional navigation sections and empty guides, and `--fix-body-role`
-  moves a section role from the body into its `epub:type`. `--fix-css-syntax` and
+  drops strictly empty optional navigation sections and empty guides, `--fix-body-role`
+  moves a section role from the body into its `epub:type`, and `--fix-nav-aria-name`
+  carries a navigation document `nav`'s ARIA name into its `title`, where the
+  schema allows it. `--fix-css-syntax` and
   `--fix-legacy-css` close EOF stylesheet blocks, normalize UTF-8 `@charset`, and
   normalize equivalent legacy EPUB 2 CSS. `--fix-svg-casing`, `--fix-lang-dir`,
   `--fix-nested-lists`, and `--fix-legacy-attrs` restore SVG and fixed-layout
@@ -655,6 +657,7 @@ is applied unless the gate accepts it.
 | RSC-005: "Another landmark was found" (EPUB 3) | `--dedupe-landmarks` |
 | RSC-005: empty optional EPUB 3 `nav` or empty OPF `guide` | `--prune-empty-nav` |
 | RSC-005: invalid `role` on an EPUB 3 `body` | `--fix-body-role` |
+| RSC-005: `aria-label` or `aria-labelledby` on a `nav` in the navigation document | `--fix-nav-aria-name` |
 | RSC-005: EPUB 3 markup in an EPUB 2 book | `--strip-epub3-attrs`, `--downgrade-epub3-tags` |
 | RSC-007: referenced resource not found | `--repoint-missing-paths`, `--prune-missing-resources`, `--prune-dangling-ncx-targets`, `--strip-dead-font-faces`, `--fix-css-images`, `--fix-missing-scripts` |
 | RSC-008: resource not declared in the manifest | `--declare-missing-items` |
@@ -688,7 +691,9 @@ files the archive never carried) has lost its content; `bindery audit shell` nam
 and it needs a re-source. If those files are present but their references carry a raw
 `#` or `?`, the fix is `--encode-ref-delims`, not a re-source. An `aria-label` or
 `aria-labelledby` on a `nav` in EPUB 3 navigation is valid HTML that epubcheck 5.4.0
-rejects. Bindery keeps it because it names the list for screen readers. The [code index](https://github.com/VirInvictus/bindery-cli/blob/main/docs/repairs.md#repairs-by-epubcheck-code)
+rejects, and only `aria-expanded` is allowed there; `--fix-nav-aria-name` moves the
+name into the `nav`'s `title`, which the schema does allow, and leaves every nav whose
+name it cannot resolve or would otherwise change. The [code index](https://github.com/VirInvictus/bindery-cli/blob/main/docs/repairs.md#repairs-by-epubcheck-code)
 lists every repair for a code. Each flag's rules and
 refusals are in [docs/repairs.md](https://github.com/VirInvictus/bindery-cli/blob/main/docs/repairs.md).
 

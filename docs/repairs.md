@@ -338,6 +338,25 @@ The mandatory `toc` navigation block is never removed even when empty, and any
 navigation section carrying a visible heading, an `id`, or live entries stays
 intact.
 
+### `--fix-nav-aria-name`
+
+carry a navigation document nav's ARIA name into its title.
+
+Move the name a `nav` in the navigation document carries in `aria-labelledby`
+or `aria-label` into its `title`. EPUBCheck 5.4.0 rejects both ARIA attributes
+on a `nav` there and allows only `aria-expanded`, while `title` is allowed and
+supplies the same author-level name, so the label moves instead of being
+dropped and the RSC-005 clears (issue #409).
+
+The repair takes one nav at a time and only an unambiguous name: the nav
+carries exactly one of the two attributes and no `title` yet, every
+`aria-labelledby` token resolves to exactly one element that has text of its
+own, and the name is short enough to be a name. A missing or duplicated target,
+a reference to the nav itself or to one of its ancestors, an existing `title`,
+both attributes at once, and a document with a `script` or a stylesheet that
+selects on these attributes are all left for a person. Everything else in the
+document, ARIA included, is untouched.
+
 ### `--fix-body-role`
 
 move a section role from an EPUB 3 body into its epub:type.
@@ -1443,7 +1462,7 @@ the validator does not report.
 | PKG-014 | `--fix-ocf-hygiene` |
 | PKG-027 | `--normalize-zip-compression` |
 | RSC-001 | `--prune-dead-spine`, `--encode-ref-delims`, `--prune-missing-resources` |
-| RSC-005 | `--fix-ids`, `--add-img-alt`, `--strip-presentational-attrs`, `--fix-empty-body`, `--fix-missing-title`, `--fix-id-colons`, `--unwrap-block-in-inline`, `--strip-invalid-value`, `--unwrap-illegal-tags`, `--strip-epub3-attrs`, `--wrap-blockquote-inline`, `--relocate-table-filepos`, `--wrap-body-inline`, `--strip-empty-body-anchors`, `--fix-nested-anchors`, `--dedupe-landmarks`, `--prune-empty-nav`, `--fix-body-role`, `--fix-svg-casing`, `--fix-lang-dir`, `--fix-nested-lists`, `--fix-legacy-attrs`, `--convert-legacy-markup`, `--downgrade-epub3-tags`, `--wrap-bare-xhtml`, `--fix-page-map`, `--fix-svg-dup-ids`, `--fix-duplicate-ids`, `--fix-opf-scheme`, `--fix-container-version`, `--dedupe-guides`, `--fix-ncx-ref`, `--strip-empty-identifiers`, `--recover-uid-from-ncx`, `--fix-ncx-structure`, `--fix-opf-metadata`, `--fix-charset-encoding`, `--fix-version-grammar` |
+| RSC-005 | `--fix-ids`, `--add-img-alt`, `--strip-presentational-attrs`, `--fix-empty-body`, `--fix-missing-title`, `--fix-id-colons`, `--unwrap-block-in-inline`, `--strip-invalid-value`, `--unwrap-illegal-tags`, `--strip-epub3-attrs`, `--wrap-blockquote-inline`, `--relocate-table-filepos`, `--wrap-body-inline`, `--strip-empty-body-anchors`, `--fix-nested-anchors`, `--dedupe-landmarks`, `--prune-empty-nav`, `--fix-nav-aria-name`, `--fix-body-role`, `--fix-svg-casing`, `--fix-lang-dir`, `--fix-nested-lists`, `--fix-legacy-attrs`, `--convert-legacy-markup`, `--downgrade-epub3-tags`, `--wrap-bare-xhtml`, `--fix-page-map`, `--fix-svg-dup-ids`, `--fix-duplicate-ids`, `--fix-opf-scheme`, `--fix-container-version`, `--dedupe-guides`, `--fix-ncx-ref`, `--strip-empty-identifiers`, `--recover-uid-from-ncx`, `--fix-ncx-structure`, `--fix-opf-metadata`, `--fix-charset-encoding`, `--fix-version-grammar` |
 | RSC-007 | `--repoint-missing-paths`, `--prune-missing-css-imports`, `--strip-dead-font-faces`, `--prune-missing-resources`, `--prune-dangling-ncx-targets`, `--fix-missing-scripts`, `--fix-css-images`, `--prune-invalid-guide-refs` |
 | RSC-008 | `--declare-missing-items` |
 | RSC-011 | `--recover-auxiliary-spine` |

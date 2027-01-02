@@ -737,6 +737,148 @@ _OPTIONAL_NAV_TYPES = frozenset({"landmarks", "page-list", "loa", "loi", "lot", 
 _HEADING_TAGS = frozenset({"h1", "h2", "h3", "h4", "h5", "h6"})
 
 
+# The two ARIA attributes a `nav` in the navigation document may not carry, and
+# the attribute that carries the same name where the schema allows it.
+_ARIA_LABELLEDBY = "aria-labelledby"
+_ARIA_LABEL = "aria-label"
+_NAV_NAME_ATTRS = frozenset({_ARIA_LABELLEDBY, _ARIA_LABEL})
+_TAG_STRIP = re.compile(rb"<[^>]*>")
+# A name that runs longer than this is a section, not a name: the reference
+# names something other than a label, so a person decides.
+_NAME_LIMIT = 200
+
+
+def _element_text(raw: bytes, node: _Element) -> str:
+    """The visible text of one element, whitespace collapsed, entities kept.
+
+    Kept in their source spelling because the value goes back into an XML
+    attribute, where the same entity references mean the same characters.
+    """
+    tag = _START_TAG.match(raw, node.start)
+    if tag is None or tag[0].endswith(b"/>") or node.close < 0:
+        return ""
+    inner = raw[tag.end() : node.close]
+    lowered = inner.lower()
+    if b"<script" in lowered or b"<style" in lowered:
+        return ""
+    return " ".join(_TAG_STRIP.sub(b" ", inner).decode("utf-8", "replace").split())
+
+
+def _aria_name(
+    raw: bytes,
+    elements: list[_Element],
+    ids: Counter[str],
+    nav: _Element,
+    labelledby: str,
+) -> str:
+    """The accessible name an `aria-labelledby` value computes to, or "".
+
+    Refuses an unresolved reference, a duplicated id, a target that is the nav
+    itself or one of its ancestors (that names the section, not the list), and
+    a target with no text of its own.
+    """
+    tokens = labelledby.split()
+    if not tokens:
+        return ""
+    ancestors: set[int] = set()
+    walker = nav.parent
+    while walker is not None:
+        ancestors.add(id(walker))
+        walker = walker.parent
+    parts: list[str] = []
+    for token in tokens:
+        if ids[token] != 1:
+            return ""
+        target = next(
+            (
+                node
+                for node in elements
+                if node.attrs.get("id") == token
+                or node.attrs.get(_XML_ID) == token
+                or (node.name == "a" and node.attrs.get("name") == token)
+            ),
+            None,
+        )
+        if target is None or target is nav or id(target) in ancestors:
+            return ""
+        text = _element_text(raw, target)
+        if not text:
+            return ""
+        parts.append(text)
+    name = " ".join(parts)
+    return "" if len(name) > _NAME_LIMIT else name
+
+
+def fix_nav_aria_name(
+    text: str, hazards: Callable[[], frozenset[str]] = frozenset
+) -> tuple[str, int]:
+    """Carry a navigation document `nav`'s ARIA name into its `title`.
+
+    EPUBCheck 5.4.0 rejects `aria-label` and `aria-labelledby` on any `nav` in
+    the navigation document, and allows only `aria-expanded` among the ARIA
+    attributes there. `title` is allowed and supplies the same author-level
+    name, so the label moves rather than being dropped (issue #409).
+
+    Only one nav at a time, and only when the name is unambiguous: the nav
+    carries exactly one of the two attributes, has no `title` yet, every
+    `aria-labelledby` token resolves to exactly one element with text of its
+    own, and the name is short enough to be a name. Everything else stays for
+    a person. A document with a `script`, or a stylesheet that selects on the
+    attributes, is left alone.
+    """
+    if _ARIA_LABEL not in text:
+        return text, 0
+    try:
+        elements, ids = _read_elements(text)
+    except (expat.ExpatError, _UnsupportedMarkup):
+        return text, 0
+    if any(node.name == "script" for node in elements):
+        return text, 0
+    css = hazards()
+    if any(
+        f"attr:{name}" in css for name in ("aria-labelledby", "aria-label", "title")
+    ):
+        return text, 0
+    raw = text.encode("utf-8")
+    edits: list[tuple[int, int, bytes]] = []
+    for node in elements:
+        if node.name != "nav":
+            continue
+        present = _NAV_NAME_ATTRS.intersection(node.attrs)
+        if len(present) != 1 or "title" in node.attrs:
+            continue
+        attr = next(iter(present))
+        if attr == _ARIA_LABELLEDBY:
+            name = _aria_name(raw, elements, ids, node, node.attrs[attr])
+        else:
+            name = " ".join(node.attrs[attr].split())
+            name = name if len(name) <= _NAME_LIMIT else ""
+        if not name:
+            continue
+        quote = '"' if '"' not in name else ("'" if "'" not in name else "")
+        if not quote:
+            continue
+        tag = _START_TAG.match(raw, node.start)
+        if tag is None:
+            continue
+        start_tag = tag[0].decode("utf-8")
+        cuts: list[tuple[int, int, str]] = []
+        for name_, _q, _v, start, end, _vs, _ve in walk_attrs(start_tag, 1):
+            if name_ == attr:
+                # the whitespace before the attribute stays, so the rewritten
+                # tag keeps every separator its neighbours rely on
+                cuts.append((start, end, f"title={quote}{name}{quote}"))
+        if not cuts:
+            continue
+        new_tag = start_tag
+        for start, end, new in sorted(cuts, reverse=True):
+            new_tag = new_tag[:start] + new + new_tag[end:]
+        edits.append((node.start, tag.end(), new_tag.encode("utf-8")))
+    if not edits:
+        return text, 0
+    return _join(raw, edits), len(edits)
+
+
 def prune_empty_nav(text: str) -> tuple[str, int]:
     """Remove strictly empty optional EPUB 3 ``<nav>`` sections.
 

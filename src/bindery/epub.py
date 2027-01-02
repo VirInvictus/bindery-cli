@@ -43,6 +43,7 @@ from ._epub2_markup import (
     convert_legacy_markup,
     dedupe_landmarks,
     fix_body_role,
+    fix_nav_aria_name,
     prune_empty_nav,
     repair_markup,
     style_hazards,
@@ -376,6 +377,7 @@ class RepairFlags:
     opf_dates: bool = False
     landmark_dupes: bool = False
     body_role: bool = False
+    nav_aria_name: bool = False
     downgrade_epub3: bool = False
     prune_missing: bool = False
     declare_missing: bool = False
@@ -2373,6 +2375,19 @@ def _content_fix_pipeline(
         text, n = prune_empty_nav(text)
         if n:
             counts["empty_navs_pruned"] = n
+    if (
+        flags.nav_aria_name
+        and ctx.pkg_major == 3
+        and _norm_path(src_doc_name) in ctx.nav_documents
+    ):
+        # The navigation document is the one place EPUBCheck 5.4.0 allows no
+        # ARIA name on a `nav`; `title` carries the same name there (#409).
+        styles = _STYLE_BLOCK_RE.findall(text)
+        text, n = fix_nav_aria_name(
+            text, lambda: ctx.style_hazards | style_hazards(*styles)
+        )
+        if n:
+            counts["nav_aria_names_moved"] = n
     if flags.body_role and ctx.pkg_major == 3:
         styles = _STYLE_BLOCK_RE.findall(text)
         text, n = fix_body_role(
@@ -4077,6 +4092,7 @@ def repair_epub(
         or flags.prune_empty_nav
         or flags.recover_uid_from_ncx
         or flags.body_role
+        or flags.nav_aria_name
         or flags.fix_svg_casing
         or flags.fix_lang_dir
         or flags.fix_nested_lists
@@ -4142,6 +4158,7 @@ def repair_epub(
             or flags.legacy_markup
             or flags.strip_epub3_attrs
             or flags.body_role
+            or flags.nav_aria_name
             or flags.fix_lang_dir
             or flags.fix_legacy_attrs
         )
@@ -4200,7 +4217,9 @@ def repair_epub(
         # Build the content inputs after the source and output layouts settle.
         # With anchor cleanup, the prepared text supplies both the census and the writer.
         nav_documents: set[str] = set()
-        if (stub_hrefs or flags.prune_empty_nav) and profile.text is not None:
+        if (
+            stub_hrefs or flags.prune_empty_nav or flags.nav_aria_name
+        ) and profile.text is not None:
             for item in _ITEM_TAG_RE.finditer(_mask_protected(profile.text)):
                 attrs = _quoted_attrs(item[0])
                 if "nav" in attrs.get("properties", "").split():

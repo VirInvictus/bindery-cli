@@ -369,6 +369,30 @@ _REPAIR_SPECS: dict[str, list[RepairSpec]] = {
             edits=("markup", "package-opf"),
         ),
         RepairSpec(
+            "fix_nav_aria_name",
+            "carry a navigation document nav's ARIA name into its title",
+            "Move the name a `nav` in the navigation document carries in "
+            "`aria-labelledby` or `aria-label` into its `title`. EPUBCheck 5.4.0 "
+            "rejects both ARIA attributes on a `nav` there and allows only "
+            "`aria-expanded`, while `title` is allowed and supplies the same "
+            "author-level name, so the label moves instead of being dropped and "
+            "the RSC-005 clears (issue #409)."
+            "\n\n"
+            "The repair takes one nav at a time and only an unambiguous name: the "
+            "nav carries exactly one of the two attributes and no `title` yet, "
+            "every `aria-labelledby` token resolves to exactly one element that "
+            "has text of its own, and the name is short enough to be a name. A "
+            "missing or duplicated target, a reference to the nav itself or to "
+            "one of its ancestors, an existing `title`, both attributes at once, "
+            "and a document with a `script` or a stylesheet that selects on these "
+            "attributes are all left for a person. Everything else in the "
+            "document, ARIA included, is untouched.",
+            flag_field="nav_aria_name",
+            counters=("nav_aria_names_moved",),
+            codes=("RSC-005",),
+            edits=("markup",),
+        ),
+        RepairSpec(
             "fix_body_role",
             "move a section role from an EPUB 3 body into its epub:type",
             "Replace a role such as `doc-dedication` on an EPUB 3 `body`, which allows "

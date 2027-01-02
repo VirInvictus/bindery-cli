@@ -47,6 +47,7 @@ DEST_TO_FIELD = {
     "dedupe_landmarks": "landmark_dupes",
     "prune_empty_nav": "prune_empty_nav",
     "fix_body_role": "body_role",
+    "fix_nav_aria_name": "nav_aria_name",
     "prune_missing_resources": "prune_missing",
     "declare_missing_items": "declare_missing",
     "strip_broken_anchors": "strip_anchors",
