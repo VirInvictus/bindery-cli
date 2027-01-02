@@ -3,6 +3,7 @@ parser, and true of what the commands really write and print."""
 
 import argparse
 import contextlib
+import importlib.util
 import io
 import json
 import os
@@ -16,6 +17,7 @@ from bindery._effects import EFFECTS, OUTCOMES, command_contracts
 from tests.corpus import clean_epub3, monolith
 
 ROWS = {row["command"]: row for row in command_contracts()}
+HAS_STACK = importlib.util.find_spec("vir_tui") is not None
 REPORT = {"messages": [], "checker": {"checkerVersion": "5.4.0"}}
 
 
@@ -150,6 +152,8 @@ class TestWhatCommandsReallyDo(unittest.TestCase):
             "capabilities": ["capabilities", book],
             "doctor": ["doctor"],
         }.items():
+            if name == "audit" and not HAS_STACK:
+                continue  # needs vir-tui and cquarry, which need Python 3.14
             with self.subTest(name):
                 row = ROWS[name]
                 before = self.files()
