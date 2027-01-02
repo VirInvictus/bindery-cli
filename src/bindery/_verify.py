@@ -19,8 +19,8 @@ counts never proved anything. The surfaces, compared independently:
 - **Package metadata.** Title, creator, language, identifier, and EPUB
   version compared as strings; reported, never gated.
 - **Markup, links, and contents.** Emphasis, code, verse, heading levels,
-  and alternative text on the aligned units; internal links and table of
-  contents entries by the document they reach.
+  and alternative text on the aligned units; internal links and the entries
+  of the nav document, NCX, and page list by the document they reach.
 
 Strict mode vetoes unapproved loss: any dropped text unit, missing
 noncover image, lost markup meaning, link, or contents entry is a loss
@@ -49,7 +49,7 @@ from ._archive import (
     resolve_href,
 )
 from ._audit_book import Book, load_book
-from ._graph import cover_paths, manifest_items, scan_content, toc_entries
+from ._graph import cover_paths, manifest_items, scan_content, table_entries
 from ._reports import file_record
 
 DC_NS = "{http://purl.org/dc/elements/1.1/}"
@@ -888,22 +888,35 @@ def _link_compare(
     }
 
 
-def _nav_entries(book: Book) -> tuple[str, list[tuple[str, str]]]:
-    """The graph's table-of-contents entries that reach a spine document, as
-    (label, resolved target) pairs."""
-    kind, member, entries = toc_entries(book)
+_Entries = list[tuple[str, str, int]]
+
+
+def _nav_entries(book: Book, kind: str, *, pages: bool = False) -> _Entries | None:
+    """One table's entries that reach a spine document, as (label, resolved
+    target, level), or None when the book has no such table."""
+    found = table_entries(book, kind, pages=pages)
+    if found is None:
+        return None
+    member, entries = found
     spine = set(book.spine)
     resolved = []
-    for label, href in entries:
+    for label, href, level in entries:
         path = href.split("#", 1)[0]
         if path and (target := resolve_href(path, posixpath.dirname(member))) in spine:
-            resolved.append((label, target))
-    return kind, resolved
+            resolved.append((label, target, level))
+    return resolved
+
+
+def _page_entries(book: Book) -> _Entries:
+    """The page list, from the navigation document or else the NCX."""
+    return _nav_entries(book, "nav", pages=True) or (
+        _nav_entries(book, "ncx", pages=True) or []
+    )
 
 
 def _nav_compare(
-    a_nav: tuple[str, list[tuple[str, str]]],
-    b_nav: tuple[str, list[tuple[str, str]]],
+    a_nav: tuple[str, _Entries],
+    b_nav: tuple[str, _Entries],
     b_to_a: dict[str, str],
     max_rows: int,
 ) -> dict:
@@ -911,9 +924,11 @@ def _nav_compare(
     candidate targets normalized through the doc movement map. A lost
     entry is gate-class (the reading TOC is content); added entries are
     reported; fragment-only differences are re-anchoring, not compared."""
-    kind_a, entries_a = a_nav
-    kind_b, entries_b = b_nav
-    norm_b = [(label, b_to_a.get(target, "?" + target)) for label, target in entries_b]
+    kind_a, rows_a = a_nav
+    kind_b, rows_b = b_nav
+    rows_b = [(label, b_to_a.get(t, "?" + t), level) for label, t, level in rows_b]
+    entries_a = [row[:2] for row in rows_a]
+    norm_b = [row[:2] for row in rows_b]
     counts_a = Counter(entries_a)
     counts_b = Counter(norm_b)
     lost: list[dict] = []
@@ -936,10 +951,12 @@ def _nav_compare(
     return {
         "kind": kind_a if kind_a != "none" else kind_b,
         "source_entries": len(entries_a),
-        "candidate_entries": len(entries_b),
+        "candidate_entries": len(norm_b),
         "lost": lost[:max_rows],
         "lost_total": len(lost),
         "added_total": added_total,
+        # the same entries in another order, or nested differently
+        "rearranged": counts_a == counts_b and rows_a != rows_b,
         "fragment_only_diffs": fragment_only,
         "coverage": {
             "fragment_not_compared": True,
@@ -1144,7 +1161,6 @@ def compare_books(
         source_links.setdefault(joined.get(doc, doc), []).extend(
             joined.get(target, target) for target in targets
         )
-    nav_kind, nav_entries = _nav_entries(source)
     links = _link_compare(
         source_links,
         _internal_links(candidate),
@@ -1152,12 +1168,29 @@ def compare_books(
         a_to_b,
         max_rows,
     )
-    nav = _nav_compare(
-        (nav_kind, [(label, joined.get(t, t)) for label, t in nav_entries]),
-        _nav_entries(candidate),
-        b_to_a,
-        max_rows,
+
+    def compare_table(a: tuple[str, _Entries], b: tuple[str, _Entries]) -> dict:
+        rows = [(label, joined.get(t, t), level) for label, t, level in a[1]]
+        return _nav_compare((a[0], rows), b, b_to_a, max_rows)
+
+    def primary(book: Book) -> tuple[str, _Entries]:
+        for kind in ("nav", "ncx"):
+            if (rows := _nav_entries(book, kind)) is not None:
+                return kind, rows
+        return "none", []
+
+    nav = compare_table(primary(source), primary(candidate))
+    # A book with both tables gets its NCX compared too. Dropping the whole
+    # NCX is a format choice; the navigation document still carries the entries.
+    ncx = None
+    if nav["kind"] == "nav":
+        ncx_a, ncx_b = (_nav_entries(book, "ncx") for book in (source, candidate))
+        if ncx_a is not None and ncx_b is not None:
+            ncx = compare_table(("ncx", ncx_a), ("ncx", ncx_b))
+    pages = compare_table(
+        ("page-list", _page_entries(source)), ("page-list", _page_entries(candidate))
     )
+    tables = [table for table in (nav, ncx, pages) if table is not None]
     multiplicity = _multiplicity_compare(
         source, candidate, source_images, candidate_images, max_rows
     )
@@ -1167,7 +1200,7 @@ def compare_books(
         + len(missing_noncover)
         + markup["losses_total"]
         + links["lost_total"]
-        + nav["lost_total"]
+        + sum(table["lost_total"] for table in tables)
     )
     approved = bool(approve_candidate) and approve_candidate == candidate_digest
     if net_loss:
@@ -1184,11 +1217,10 @@ def compare_books(
         and markup["losses_total"] == 0
         and markup["changed_units"] == 0
         and links["lost_total"] == 0
-        and nav["lost_total"] == 0
-        and nav["added_total"] == 0
+        and not any(t["added_total"] or t["rearranged"] for t in tables)
         and multiplicity["changed_total"] == 0
         and links["source_internal"] == links["candidate_internal"]
-        and nav["source_entries"] == nav["candidate_entries"]
+        and all(t["source_entries"] == t["candidate_entries"] for t in tables)
     ):
         verdict = "identical"
     else:
@@ -1226,6 +1258,8 @@ def compare_books(
         "markup": markup,
         "links": links,
         "nav": nav,
+        "ncx": ncx,
+        "pages": pages,
         "multiplicity": multiplicity,
         "assets": {
             "source_images": len(source_images),

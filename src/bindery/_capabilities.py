@@ -368,12 +368,12 @@ _REVIEWED_OPERATIONS: tuple[dict[str, Any], ...] = (
         "operation": "spine-restoration",
         "family": "reviewed-surgery",
         "issue": 316,
-        "summary": "restore, move or join documents in the reading order",
+        "summary": "restore, move or join documents, and rebuild the contents",
         "classification": "supported-after-review",
         "write_set": ["new candidate archive"],
-        "edges": ["spine", "references", "markup", "package-opf"],
+        "edges": ["spine", "nav-toc", "ncx", "references", "markup", "package-opf"],
         "requires": "a structure plan bound to source sha256 with an approval per "
-        "changed document; missing source content is re-source, never invention",
+        "changed document and contents entry; missing source content is re-source, never invention",
         "proof": "gate + verify verb on the staged candidate + location map",
     },
     {

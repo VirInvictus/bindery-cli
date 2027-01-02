@@ -704,9 +704,9 @@ class TestNcxNavigation(_PairCase):
                     self.DOCS,
                     ncx=_ncx(self._points(prefix), prefix),
                 )
-                self.assertEqual(
-                    _verify._nav_entries(load_book(book)), ("ncx", self.TARGETS)
-                )
+                rows = _verify._nav_entries(load_book(book), "ncx")
+                self.assertEqual([row[:2] for row in rows], self.TARGETS)
+                self.assertEqual([row[2] for row in rows], [1, 2, 1])
 
     def test_a_dropped_or_retargeted_entry_gates(self):
         a = _package(self.root / "a.epub", self.DOCS, ncx=_ncx(self._points()))
@@ -743,10 +743,9 @@ class TestNcxNavigation(_PairCase):
                 a = _package(self.root / f"{kind}-a.epub", self.DOCS, **damaged)
                 b = _package(self.root / f"{kind}-b.epub", self.DOCS, **fixed)
                 self.assertFalse(build_graph(load_book(a))[kind]["parsed"])
-                found, entries = _verify._nav_entries(load_book(a))
-                self.assertEqual(found, kind)
-                self.assertIn(("Salt & Two", "OEBPS/ch2.xhtml"), entries)
-                self.assertEqual(_verify._nav_entries(load_book(b)), (kind, entries))
+                entries = _verify._nav_entries(load_book(a), kind)
+                self.assertIn(("Salt & Two", "OEBPS/ch2.xhtml", 1), entries)
+                self.assertEqual(_verify._nav_entries(load_book(b), kind), entries)
                 rc, report = self.strict(a, b)
                 self.assertEqual((rc, report["nav"]["lost_total"]), (0, 0))
 

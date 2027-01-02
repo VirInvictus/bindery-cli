@@ -12,7 +12,7 @@ stack.
 | [`search`](#search-the-text) | Finds a passage and says where it is |
 | [`verify`](#prove-an-edit-kept-the-content) | Compares an original with an edited copy |
 | [`plan`, `split`](#split-a-long-document) | Cuts one long document into chapters at approved headings |
-| [`plan structure`, `restructure`](#fix-the-reading-order) | Puts back unlisted documents, moves documents, and joins fragments of one |
+| [`plan structure`, `restructure`](#fix-the-reading-order) | Puts back unlisted documents, moves or joins documents, and rebuilds the table of contents |
 | [`repair-plan`, `repair --plan`](#repair-under-a-reviewed-plan) | Records which repairs a person approved, then holds the repair to that list |
 | [`deltas`](#compare-two-validator-reports) | Shows which validator codes went away, stayed, or appeared |
 | [`capabilities`](#ask-what-bindery-can-safely-do) | Lists what Bindery can do, and what a given book makes risky |
@@ -74,8 +74,12 @@ paragraph disappeared. `verify` compares the two books and gives one verdict:
   between files or was split into more paragraphs lands here, as do metadata
   and cover changes.
 - `loss`: the edited copy is missing text, an image other than the cover, a
-  link target, a table of contents entry, or markup that carries meaning
-  (emphasis, code, verse, heading level, alternative text).
+  link target, an entry of the table of contents or page list, or markup that
+  carries meaning (emphasis, code, verse, heading level, alternative text).
+
+The navigation document and the NCX are compared one by one, so an entry lost
+from either counts. An entry you renamed or removed on purpose also shows as a
+loss, because its old form is gone.
 
 `--strict` turns `loss` into exit 1. When you have reviewed a loss and want it,
 as after removing watermarks, pass the edited file's digest with
@@ -135,7 +139,8 @@ drafting again. A split is refused when:
   those depend on files and positions that a cut would change;
 - the output file already exists.
 
-`split` does not write new table of contents entries.
+`split` does not write new table of contents entries. Draft a structure plan for
+the new book to [add them](#rebuild-the-table-of-contents).
 
 ## Fix the reading order
 
@@ -181,6 +186,7 @@ working when its document changes position, and the command says how many did.
 A plan is refused when:
 
 - a row changed and nobody marked or approved it;
+- a contents entry is left out, or points to a place that does not exist;
 - a listed document is left out. Nothing can be removed from the reading order;
 - a document to restore is not in the file, is the navigation page, or repeats the
   text of a document that is already listed. Missing text needs another copy of the
@@ -191,8 +197,43 @@ A plan is refused when:
 - the book has scripts, synchronized audio, more than one package file, an unclear
   EPUB version, a signature, or encryption.
 
-`restructure` does not change the table of contents, so a restored document may be
-missing from it.
+### Rebuild the table of contents
+
+The same plan holds the table of contents, in `contents`. One list writes both the
+navigation document and the older NCX. A book that lacks the one its EPUB version
+needs gets a new file. Leave `contents` as it is and neither file changes, so a
+restored document may be missing from it.
+
+The draft also shows what you may want to fix:
+
+- `headings_not_listed`: headings that no entry points to, with the target to use;
+- `only_in_ncx`: entries that only the NCX has;
+- `problem`, on an entry whose file or place does not exist;
+- `mappings`: broken references in the guide, landmarks, page list, or NCX.
+
+Each row of `contents.entries` has a `level` (1 is the top), a `label`, and a
+`target` such as `OEBPS/c2.xhtml#ch2`. Keep every source row, put them in the order
+you want, and say what changed:
+
+| `change` | Meaning |
+|---|---|
+| `"add"` | A new row, with `"source": null` |
+| `"edit"` | A new label, level, target, or place in the list |
+| `"remove"` | The entry goes. Keep its row, so nothing disappears unnoticed |
+
+```json
+{"source": null, "level": 1, "label": "Part One", "target": "OEBPS/part1.xhtml",
+ "change": "add", "approved": true, "approver": "Sam"}
+```
+
+To repair a broken reference, put the right target in the `to` of its row in
+`mappings`, and approve it. Rows with an empty `to` are left alone.
+
+A target must be in the new reading order, and its id must exist. A heading without
+an id can only be reached as the start of its file. An entry with no target of its
+own is allowed when it has entries under it. Rows nobody touched keep their own
+markup, and the NCX keeps its own wording for them. `plan check` prints the new
+table of contents, and says when it does not follow the reading order.
 
 ## Repair under a reviewed plan
 

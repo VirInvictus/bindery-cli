@@ -20,7 +20,7 @@ import os
 import re
 from collections import Counter
 from html.parser import HTMLParser
-from typing import NamedTuple
+from typing import Any, NamedTuple
 from urllib.parse import unquote
 from xml.etree import ElementTree as ET
 
@@ -188,37 +188,41 @@ def cover_paths(book: Book) -> set[str]:
     }
 
 
-def toc_entries(book: Book) -> tuple[str, str, list[tuple[str, str]]]:
-    """The book's table of contents as (collapsed label, raw target) pairs:
-    the EPUB 3 nav document's toc list, falling back to the EPUB 2 toc.ncx
-    navMap. Returns ("nav"|"ncx"|"none", archive path, entries).
+def table_entries(
+    book: Book, kind: str, *, pages: bool = False
+) -> tuple[str, list[tuple[str, str, int]]] | None:
+    """(archive path, (label, raw target, level) rows) of the nav document or
+    the NCX, or of its page list. None when the book has no such file.
 
     A damaged document still yields the entries it has, where the trees in
     `build_graph` report it unparsed: a repair's source is often damaged, and
     comparing it with the repaired copy needs one reading of both."""
-    for kind, text, member, scan in (
-        ("nav", book.nav_html, book.nav, _NavScan()),
-        ("ncx", book.ncx, book.ncx_path, _NcxScan()),
-    ):
-        if not text or not member:
-            continue
-        try:
-            scan.feed(text)
-            scan.close()
-        except Exception:
-            continue
-        return kind, member, scan.entries
-    return "none", "", []
+    if kind == "nav":
+        text, member = book.nav_html, book.nav
+        scan: _NavScan | _NcxScan = _NavScan("page-list" if pages else "toc")
+    else:
+        text, member = book.ncx, book.ncx_path
+        scan = _NcxScan("pagetarget" if pages else "navpoint")
+    if not text or not member:
+        return None
+    try:
+        scan.feed(text)
+        scan.close()
+    except Exception:
+        return None
+    return member, scan.entries
 
 
 class _NavScan(HTMLParser):
     """The EPUB 3 nav harvest: anchors inside ``<nav epub:type="toc">``
     (or any <nav> when none declares a type -- single-nav books are the
-    norm). One (label, href) per anchor, depth-first."""
+    norm). One (label, href, list depth) per anchor, depth-first."""
 
-    def __init__(self) -> None:
+    def __init__(self, wanted: str = "toc") -> None:
         super().__init__(convert_charrefs=True)
-        self.entries: list[tuple[str, str]] = []
+        self.entries: list[tuple[str, str, int]] = []
+        self._wanted = wanted
+        self._lists = 0
         self._nav_depth = 0
         self._any_nav_open = False
         self._anchor_href: str | None = None
@@ -228,13 +232,15 @@ class _NavScan(HTMLParser):
         low = tag.lower()
         if low == "nav":
             self._nav_depth += 1
-            self._any_nav_open = True
+            self._any_nav_open = self._wanted == "toc"
+            self._lists = 0
             for name, value in attrs:
                 if (name or "").lower() == "epub:type" and value:
                     tokens = value.lower().split()
-                    if not any(t.endswith("toc") for t in tokens):
-                        self._any_nav_open = False
+                    self._any_nav_open = any(t.endswith(self._wanted) for t in tokens)
                     break
+        elif low in ("ol", "ul"):
+            self._lists += 1
         elif low == "a" and self._any_nav_open and self._anchor_href is None:
             for name, value in attrs:
                 if (name or "").lower() == "href":
@@ -248,10 +254,12 @@ class _NavScan(HTMLParser):
             self._nav_depth = max(0, self._nav_depth - 1)
             if self._nav_depth == 0:
                 self._any_nav_open = False
+        elif low in ("ol", "ul"):
+            self._lists -= 1
         elif low == "a" and self._anchor_href is not None:
             label = " ".join("".join(self._anchor_label).split())
             if label:
-                self.entries.append((label, self._anchor_href))
+                self.entries.append((label, self._anchor_href, max(1, self._lists)))
             self._anchor_href = None
             self._anchor_label = []
 
@@ -265,25 +273,26 @@ class _NcxScan(HTMLParser):
     src, in document order, whichever of the two comes first. Element
     names match with or without a namespace prefix."""
 
-    def __init__(self) -> None:
+    def __init__(self, wanted: str = "navpoint") -> None:
         super().__init__(convert_charrefs=True)
-        # [label, src] per navPoint, and the ones still open
-        self._points: list[list[str | None]] = []
-        self._open: list[list[str | None]] = []
+        self._wanted = wanted
+        # [label, src, level] per navPoint, and the ones still open
+        self._points: list[list[Any]] = []
+        self._open: list[list[Any]] = []
         self._label: list[str] | None = None
 
     @property
-    def entries(self) -> list[tuple[str, str]]:
-        return [(label, src) for label, src in self._points if label and src]
+    def entries(self) -> list[tuple[str, str, int]]:
+        return [(label, src, at) for label, src, at in self._points if label and src]
 
     def handle_starttag(self, tag, attrs):
         low = tag.rpartition(":")[2]
-        if low == "navpoint":
-            point: list[str | None] = [None, None]
+        if low == self._wanted:
+            point: list[Any] = [None, None, len(self._open) + 1]
             self._points.append(point)
             self._open.append(point)
         elif not self._open:
-            return  # a pageList or navList target, not the table of contents
+            return  # a target of another list
         elif low == "navlabel":
             self._label = []
         elif low == "content" and self._open[-1][1] is None:
@@ -291,7 +300,7 @@ class _NcxScan(HTMLParser):
 
     def handle_endtag(self, tag):
         low = tag.rpartition(":")[2]
-        if low == "navpoint" and self._open:
+        if low == self._wanted and self._open:
             self._open.pop()
         elif low == "navlabel" and self._label is not None:
             if self._open and self._open[-1][0] is None:

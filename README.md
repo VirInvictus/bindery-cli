@@ -540,11 +540,12 @@ bindery verify book.epub split.epub --strict
 ```
 
 A book can also hold chapters that its reading order leaves out, or lists in the wrong
-place. A structure plan puts them back where you say:
+place. A structure plan puts them back where you say, and can rebuild the table of
+contents to match:
 
 ```sh
-bindery plan structure book.epub --json plan.json     # also lists unlisted documents
-# edit plan.json: add, move or join rows, and approve each one you changed
+bindery plan structure book.epub --json plan.json     # also lists what is missing
+# edit plan.json: change documents or contents entries, and approve each change
 bindery plan check plan.json book.epub
 bindery restructure book.epub --plan plan.json --output new.epub
 bindery verify book.epub new.epub --strict --locations map.json

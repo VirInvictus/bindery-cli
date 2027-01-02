@@ -13,6 +13,8 @@ Joining is allowed only where the book itself shows the files are one unit:
 they are neighbours, share a head, and the later one has no heading and is
 not a destination of its own.
 
+The plan's table of contents and broken references are `_contents`.
+
 The engine edits the package document in place, copies every other entry
 byte for byte, and stops at the candidate. It shares the split engine's
 reference rewriting, so there is one rule for how a link follows content.
@@ -20,7 +22,6 @@ reference rewriting, so there is one rule for how a link follows content.
 
 from __future__ import annotations
 
-import html
 import os
 import posixpath
 import re
@@ -32,6 +33,16 @@ from typing import TYPE_CHECKING, Any
 
 from ._archive import EpubArchive, resolve_href, safe_xml_parse
 from ._capabilities import classify_profile, runs_script, surgery_refusals
+from ._contents import (
+    ContentsEdit,
+    apply_mappings,
+    draft_contents,
+    new_nav,
+    new_ncx,
+    rebuild_nav,
+    rebuild_ncx,
+    validate_contents,
+)
 from ._graph import (
     OPF_NS,
     ManifestItem,
@@ -41,16 +52,19 @@ from ._graph import (
 )
 from ._protection import require_repairable
 from ._splitengine import (
-    _ATTR_RE,
+    _COMMENT_RE,
     _REFERRER_SUFFIXES,
     _REFERRER_TYPES,
     SplitResult,
+    _attribute,
     _collect_ids,
     _find_opf,
+    _mask,
     _Moves,
     _relative,
     _rewrite_references,
     _set_attributes,
+    _tags,
     _write_candidate,
 )
 from ._splitplan import PLAN_VERSION, PlanError, approval_problem, scan_document
@@ -63,7 +77,6 @@ PLAN_KIND = "structure"
 CHANGES = ("", "restore", "move", "linear")
 _XHTML = "application/xhtml+xml"
 _TITLE_RE = re.compile(r"<title\b.*?</title\s*>|<title\s*/>", re.I | re.S)
-_COMMENT_RE = re.compile(r"<!--.*?-->", re.S)
 
 
 @dataclass
@@ -78,11 +91,20 @@ class Step:
 
 
 @dataclass
+class Review:
+    """A validated plan: the whole reading order, and the navigation edit."""
+
+    steps: list[Step]
+    contents: ContentsEdit
+
+
+@dataclass
 class StructureResult(SplitResult):
     """A split result plus where every source document went."""
 
     reading_order: list[dict[str, Any]] = field(default_factory=list)
     locations: list[dict[str, Any]] = field(default_factory=list)
+    contents: dict[str, Any] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         super().__init__()
@@ -93,6 +115,7 @@ class StructureResult(SplitResult):
             "references_rewritten": self.references_rewritten,
             "untouched_entries": self.untouched_entries,
             "candidate_sha256": self.candidate_sha256,
+            "contents": self.contents,
             "locations": self.locations,
             "positions_changed": sum(
                 row["source_index"] != row["candidate_index"]
@@ -192,6 +215,7 @@ def draft_structure_plan(book: Book, *, reviewer: str = "") -> dict[str, Any]:
         ],
         "unlisted": unlisted,
         "unlisted_truncated": book.extra_docs_truncated,
+        **draft_contents(book, graph),
         "note": "draft: nothing is changed yet; mark and approve each changed row",
     }
 
@@ -221,8 +245,8 @@ def _contents_neighbours(graph: dict[str, Any], path: str) -> list[str | None] |
 
 def validate_structure_plan(
     plan: dict[str, Any], *, source_sha256: str, book: Book
-) -> list[Step]:
-    """The approved reading order, or a PlanError that names the row."""
+) -> Review:
+    """The approved plan, or a PlanError that names the row."""
     if plan.get("kind") != PLAN_KIND:
         raise PlanError(
             "this is not a structure plan; `bindery split` runs split plans"
@@ -274,9 +298,12 @@ def validate_structure_plan(
             "the reading order"
         )
     _check_order(steps, order)
-    if not any(step.change or step.merge for step in steps):
+    contents = validate_contents(
+        plan, book, {p: step.path for step in steps for p in (step.path, *step.merge)}
+    )
+    if not contents and not any(step.change or step.merge for step in steps):
         raise PlanError("the plan changes nothing; the book can stay as it is")
-    return steps
+    return Review(steps, contents)
 
 
 def _read_row(row: object, where: str) -> Step:
@@ -460,14 +487,81 @@ def describe(steps: list[Step], order: list[str]) -> list[str]:
     return lines
 
 
-def restructure_book(
-    source: Path, steps: list[Step], *, order: list[str], output: Path
-) -> StructureResult:
+def _new_navigation(
+    opf_text: str, package: Any, opf_name: str, names: list[str], kind: str
+) -> tuple[str, str, str]:
+    """(the package that declares it, its name, its empty text) for the table
+    of contents an EPUB `kind` requires and this book does not have."""
+    if kind == "nav":
+        stem, suffix, text = "nav", ".xhtml", new_nav(package)
+        media_type, extra = _XHTML, ' properties="nav"'
+    else:
+        stem, suffix, text = "toc", ".ncx", new_ncx(package)
+        media_type, extra = "application/x-dtbncx+xml", ""
+    folder = posixpath.dirname(opf_name)
+    number, name = 1, posixpath.join(folder, stem + suffix)
+    while name in names:
+        number += 1
+        name = posixpath.join(folder, f"{stem}-{number}{suffix}")
+    used = set(re.findall(r"""\sid\s*=\s*["']([^"']*)""", opf_text))
+    item_id = stem
+    while item_id in used:
+        item_id += "x"
+    masked = _mask(opf_text)
+    close = re.search(r"\s*</((?:[\w.-]+:)?)manifest\s*>", masked)
+    spine = re.search(r"<(?:[\w.-]+:)?spine(?=[\s/>])", masked)
+    if close is None or spine is None:
+        raise ValueError("the package has no manifest or spine")
+    item = (
+        f'\n<{close[1]}item id="{item_id}" href="{_relative(name, opf_name)}" '
+        f'media-type="{media_type}"{extra}/>'
+    )
+    if kind == "ncx":
+        at = spine.end()
+        opf_text = f'{opf_text[:at]} toc="{item_id}"{opf_text[at:]}'
+    return opf_text[: close.start()] + item + opf_text[close.start() :], name, text
+
+
+def _edit_navigation(
+    texts: dict[str, str],
+    edit: ContentsEdit,
+    package: Any,
+    opf_name: str,
+    nav: str | None,
+    ncx: str | None,
+    names: list[str],
+) -> tuple[int, str | None]:
+    """Apply `edit` to the package, navigation document, and NCX in `texts`.
+    Returns the references changed and the name of a file it had to create."""
+    created = None
+    if edit.entries is not None:
+        epub3 = (package.get("version") or "").startswith("3")
+        if (epub3 and nav is None) or (not epub3 and ncx is None):
+            kind = "nav" if epub3 else "ncx"
+            texts[opf_name], created, text = _new_navigation(
+                texts[opf_name], package, opf_name, names, kind
+            )
+            texts[created] = text
+            nav, ncx = (created, ncx) if epub3 else (nav, created)
+    count = 0
+    for name in list(texts):
+        texts[name], changed = apply_mappings(texts[name], name, edit)
+        count += changed
+    if edit.entries is not None:
+        if nav:
+            texts[nav] = rebuild_nav(texts[nav], nav, edit)
+        if ncx:
+            texts[ncx] = rebuild_ncx(texts[ncx], ncx, edit)
+    return count, created
+
+
+def restructure_book(source: Path, review: Review, *, output: Path) -> StructureResult:
     """Write the candidate for a validated plan. `output` must not exist, and
     appears only once it is complete."""
     if os.path.lexists(output):
         raise ValueError(f"refusing to overwrite {output}; pick a new candidate path")
     result = StructureResult()
+    steps, edit = review.steps, review.contents
     with EpubArchive(source, cache_bytes=0) as zin:
         opf_name = _find_opf(zin)
         opf_data = zin.read(opf_name) if opf_name else b""
@@ -479,6 +573,10 @@ def restructure_book(
         require_repairable(zin, media_types)
 
         names = zin.namelist()
+        order = [
+            {item.id: item.path for item in items}[ref.get("idref")]
+            for ref in package.iter(OPF_NS + "itemref")
+        ]
         written: dict[str, list[tuple[str, bytes]]] = {}
         replaced: dict[str, bytes] = {}
         moves = _Moves()
@@ -522,9 +620,25 @@ def restructure_book(
         opf_text = _edit_package(
             opf_text, package, opf_name, steps, lambda path: zin.read(path)
         )
+        nav = next((i.path for i in items if "nav" in i.properties.split()), None)
+        ncx = next(
+            (
+                i.path
+                for i in items
+                if media_types[i.path] == "application/x-dtbncx+xml"
+            ),
+            None,
+        )
+        edited = {opf_name: opf_text}
+        created = None
+        if edit:
+            edited |= {n: zin.read(n).decode("utf-8") for n in (nav, ncx) if n}
+            result.references_rewritten, created = _edit_navigation(
+                edited, edit, package, opf_name, nav, ncx, names
+            )
         if moves.outputs:
-            opf_text = rewrite(opf_text, opf_name, opf_name)
-            for name in sorted(set(names) - written.keys() - {opf_name, *replaced}):
+            edited = {name: rewrite(text, name, name) for name, text in edited.items()}
+            for name in sorted(set(names) - written.keys() - {*edited, *replaced}):
                 if (
                     name.lower().endswith(_REFERRER_SUFFIXES)
                     or media_types.get(name) in _REFERRER_TYPES
@@ -534,9 +648,15 @@ def restructure_book(
                     text = rewrite(text, name, name)
                     if result.references_rewritten != before:
                         replaced[name] = text.encode("utf-8", "surrogateescape")
-        replaced[opf_name] = opf_text.encode("utf-8", "surrogateescape")
+        for name, text in edited.items():
+            replaced[name] = text.encode("utf-8", "surrogateescape")
+        if created:
+            written[opf_name] = [(name, replaced[name]) for name in (opf_name, created)]
         _write_candidate(zin, output, written, replaced, result)
     _record(result, steps, order)
+    result.contents = edit.to_dict()
+    if edit:
+        result.contents["files"] = sorted(name for name in edited if name)
     return result
 
 
@@ -567,27 +687,6 @@ def _record(result: StructureResult, steps: list[Step], order: list[str]) -> Non
                 }
             )
     result.locations.sort(key=lambda row: row["source_index"])
-
-
-def _mask(markup: str) -> str:
-    """`markup` with every comment blanked, so offsets still line up."""
-    return _COMMENT_RE.sub(lambda m: " " * len(m[0]), markup)
-
-
-def _tags(masked: str, element: str) -> Iterable[re.Match[str]]:
-    return re.finditer(
-        rf"<((?:[\w.-]+:)?){element}(?=[\s/>])"
-        r"""((?:"[^"]*"|'[^']*'|[^>"'])*+)>(?:\s*</\1"""
-        rf"{element}\s*>)?",
-        masked,
-    )
-
-
-def _attribute(tag_attributes: str, name: str) -> str | None:
-    for m in _ATTR_RE.finditer(tag_attributes):
-        if m[1] == name:
-            return html.unescape(m[3][1:-1])
-    return None
 
 
 def _edit_package(
