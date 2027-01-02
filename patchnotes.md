@@ -1,5 +1,20 @@
 # bindery-cli Patch Notes
 
+## v1.50.0 (2027-01-02): Preserve navigation landmark names when repairing EPUB 3
+
+- **`--fix-nav-aria-name` (#409).** EPUBCheck 5.4.0 rejects `aria-label` and
+  `aria-labelledby` on the navigation document's `nav` elements. This opt-in
+  carries a simple label into the permitted `title` attribute rather than
+  dropping it. It is also included in `--all`, and remains validator-gated.
+- Unresolved or duplicate identifiers, existing titles, multiple naming
+  attributes, scripts, richer accessible-name markup and CSS that can affect
+  the label are left alone. XML entities and adjacent inline text retain their
+  decoded meaning; heading text, links and other markup are untouched.
+- Thanks to @Mohith-Kumar28 for the contribution and the real EPUBCheck
+  integration fixture (#410).
+
+Suite: 1998 tests.
+
 ## v1.49.0 (2027-01-01): Draft repair plans from validator reports and cap unpacked size
 
 `repair-plan` can now start from what a validator found, and a file built to fill memory
