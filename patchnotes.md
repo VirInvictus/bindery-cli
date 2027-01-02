@@ -1,5 +1,28 @@
 # bindery-cli Patch Notes
 
+## v1.53.0 (2027-01-02): Split long documents that have no usable headings
+
+Some books arrive as one enormous file whose chapters are marked only by their look.
+You can now choose the cuts yourself, and `verify` reads the text of such books.
+
+- **See where a document can be cut (#292).** `bindery plan draft --blocks` lists every
+  block with its first words, its length, and the contents entries and links that lead
+  to it. It does not guess which one is a chapter.
+- **Cut at any block (#292).** A boundary no longer needs a heading. Mark it as a
+  `continuation` when a long chapter only goes on in a new file. A plain `div` around the
+  whole document no longer prevents a split.
+- **See the result first (#292).** `bindery plan check` shows each document before and
+  after, with the links that will lead to each new file.
+- **Leave it alone on purpose (#292).** A plan can record that a document stays whole, or
+  that the book needs another copy.
+- **Changed: a split that breaks a dependency is refused.** An image map, a label, or a
+  description must stay in the same file as the element that uses it.
+- **Fixed: `verify` missed text outside paragraphs.** Text placed directly in a `div` was
+  not compared, so its loss was not reported. In 4 of 120 books tried, that was most of
+  the text. If you checked an edit of such a book, run `verify` again.
+
+Suite: 2058 tests.
+
 ## v1.52.0 (2027-01-02): Rebuild the table of contents from a reviewed plan
 
 A structure plan now also holds the table of contents, so you can add missing chapters,

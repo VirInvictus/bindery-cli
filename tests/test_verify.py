@@ -680,6 +680,40 @@ class _PairCase(unittest.TestCase):
         return rc, json.loads(report.read_text(encoding="utf-8"))["report"]
 
 
+class TestTextOutsideBlocks(unittest.TestCase):
+    """Text straight inside a container is a unit, as in a flattened book."""
+
+    def units(self, body: str) -> list[tuple[str, str]]:
+        page = f"<html><head><title>T</title></head><body>{body}</body></html>"
+        collector = _verify._BlockCollector("a.xhtml", [100])
+        collector.feed(page)
+        collector.close()
+        return [(unit.tag, unit.text) for unit in collector.units]
+
+    def test_containers_bound_the_text(self):
+        for body, expected in (
+            ("<div>One <b>two</b><br/>three</div>", [("div", "One two three")]),
+            ("<div>a<div>b</div>c</div>", [("div", t) for t in "abc"]),
+            ("loose<p>in</p>after", [("div", "loose"), ("p", "in"), ("div", "after")]),
+            ("<div><span>a</span> <span>b</span></div>", [("div", "a b")]),
+            ("<p>one</p> <div> </div>", [("p", "one")]),
+            ("<script>x()</script><style>p{}</style>", []),
+            ("<li>a<p>b</p></li>", [("p", "b"), ("li", "a")]),
+        ):
+            with self.subTest(body):
+                self.assertEqual(self.units(body.replace("<br/>", " ")), expected)
+
+    def test_a_lost_passage_gates(self):
+        with tempfile.TemporaryDirectory() as directory:
+            source, edited = (Path(directory) / name for name in ("a.epub", "b.epub"))
+            kept, gone = "<div>The tide <i>turned</i>.</div>", "<div>Nobody saw.</div>"
+            _package(source, {"ch1.xhtml": kept + gone})
+            _package(edited, {"ch1.xhtml": kept.replace("<i>", "").replace("</i>", "")})
+            report = _verify.compare_books(source, edited, strict=True)
+        self.assertEqual(report["text"]["lost_total"], 1)
+        self.assertEqual(report["markup"]["losses_total"], 1)
+
+
 class TestNcxNavigation(_PairCase):
     """Issue #367: the EPUB 2 table of contents was never compared."""
 

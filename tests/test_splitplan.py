@@ -770,7 +770,7 @@ class TestBoundaryPlacement(_SplitCase):
         self.assertIn("<body><H2>Second</H2>", members["OEBPS/ch1-002.xhtml"])
 
     def test_boundaries_outside_or_at_the_start_of_the_body_are_refused(self):
-        page = _page("<!-- c --> <h1>One</h1><p>a</p><h1>Two</h1><p>b</p>")
+        page = _page("<!-- c --> <h1>One</h1><p>a <b>c</b></p><h1>Two</h1><p>b</p>")
         page += "<!-- <h1>After</h1> -->"
         self.book({"ch1.xhtml": page.replace("<title>t", "<title>\u0130")})
         plan = self.plan("OEBPS/ch1.xhtml")
@@ -780,7 +780,7 @@ class TestBoundaryPlacement(_SplitCase):
             (text.index("<h1>One"), "empty first chapter"),
             (0, "outside the document body"),
             (text.index("<h1>After"), "outside the document body"),
-            (text.index("<p>a"), "heading start"),
+            (text.index("<b>c"), "start tag of a block"),
             (True, "positive integer"),
         ):
             with (

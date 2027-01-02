@@ -129,15 +129,54 @@ The plan is tied to the exact source file, so any change to the book means
 drafting again. A split is refused when:
 
 - a boundary has no approval, or no approver;
-- the heading sits inside another element, such as a `div` or `section`,
-  because the cut would break the markup. `plan draft` leaves these out and
-  says how many it skipped;
+- the heading or block sits inside another element, such as a `section`, because
+  the cut would break the markup. `plan draft` leaves these headings out and says
+  how many it skipped. A plain `div` around the whole document is fine, and every
+  new file repeats it;
+- the cut would separate an element from one it depends on by id, such as an image
+  map, a label, or a description. Links are fine, because they can reach another file;
 - the cut would leave an empty first chapter, or the document is the book's own
   navigation page;
 - the book is signed or encrypted (obfuscated fonts are fine);
 - the book has scripts, synchronized audio, or more than one package file, because
   those depend on files and positions that a cut would change;
 - the output file already exists.
+
+### Documents without usable headings
+
+Some conversions put a whole book in one file and mark chapters only by their look.
+Add `--blocks` to list every place the document can be cut:
+
+```sh
+bindery plan draft book.epub --doc OPS/all.xhtml --blocks --json plan.json
+```
+
+The plan then has an `evidence` part with the size of the document, how often each
+kind of element occurs, and one row for each block: where it starts, its first words,
+its length, and whether a contents entry or a link points to it. A rare element such as
+`p.big` is often a chapter title. Bindery does not say which block is a chapter,
+because it cannot know.
+
+To cut at a block, copy its `offset` and `context` into `boundaries`, and add:
+
+- `title`, when a chapter starts there; or
+- `"kind": "continuation"` and no title, when a long chapter only goes on in a new
+  file. A continuation gets no contents entry and no invented name.
+
+`plan check` shows the document before and after: each new file with its first words,
+its length, and the contents entries and links that will lead to it.
+
+Leaving a document alone is also a result. Long poems and short novels are often one
+file on purpose. Say so in the plan:
+
+```json
+{"doc": "OPS/all.xhtml", "output_stem": "all", "boundaries": [],
+ "decision": "keep", "note": "one long poem", "approved": true, "approver": "Sam"}
+```
+
+Use `"decision": "re-source"` when the text is too damaged and the book needs another
+copy. `split` leaves such documents as they are. Compare `bindery audit quality`
+before and after to see whether a split helped.
 
 `split` does not write new table of contents entries. Draft a structure plan for
 the new book to [add them](#rebuild-the-table-of-contents).

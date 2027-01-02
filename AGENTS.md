@@ -110,6 +110,7 @@ house convention for live-library-free testing across the Calibre CLI repos
 | `test_passages.py` | `search`: locators, bounds, and no match versus did not look |
 | `test_quality.py` | `audit quality`: profiles, fatal overrides, unknown conformance, determinism |
 | `test_splitplan.py` | `plan` and `split`: authoring, refusals, multi-document plans, reference remapping, boundary placement |
+| `test_monolith.py` | Splitting a document without usable headings (#292): the block evidence, continuations, the repeated wrapper, elements that depend on each other, and leaving a document whole |
 | `test_structure.py` | `plan structure` and `restructure` (#316): restoring, moving and joining documents, the refusals, the books no structural edit accepts, and `verify --locations` |
 | `test_contents.py` | The `contents` and `mappings` of a structure plan (#316): one approved list written to the nav document and the NCX, tables a book lacks, broken guide, landmark, and page-list targets, and how `verify` compares each table |
 | `test_deltas.py` | `deltas` and repair plans: classification, unmasking, consent, drafts from validator reports, the `repair --plan` gate |

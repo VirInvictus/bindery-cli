@@ -267,14 +267,14 @@ class TestOperationMatrix(unittest.TestCase):
             row for row in operation_matrix() if row["family"] == "reviewed-surgery"
         ]
         self.assertGreaterEqual(len(reviewed), 4)
-        # `split` and `restructure` ship; every other family is still a plan
+        # `split` and `restructure` ship; rendering is still a plan
         self.assertEqual(
             {
                 row["operation"]
                 for row in reviewed
                 if row["classification"] != "inspect-only"
             },
-            {"chapter-split", "spine-restoration"},
+            {"chapter-split", "monolith-restructure", "spine-restoration"},
         )
         for row in reviewed:
             if row["operation"] == "chapter-split":

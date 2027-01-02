@@ -169,9 +169,12 @@ def split_book(
         pieces: dict[str, list[tuple[str, str]]] = {}
         frames: dict[str, tuple[str, str]] = {}
         titles: dict[str, str] = {}
+        continues: dict[str, str] = {}
         taken = set(names)
         for split in plan["splits"]:
             doc = split["doc"]
+            if split.get("decision", "split") != "split":
+                continue  # reviewed, and left whole
             if doc not in names:
                 raise ValueError(f"planned doc {doc!r} is not in the archive")
             boundaries = sorted(split["boundaries"], key=lambda b: b["offset"])
@@ -195,10 +198,16 @@ def split_book(
             frames[doc] = (head, tail)
             # A boundary titles the output it starts. The first output starts
             # at the top of the document, before any boundary.
-            boundary_titles = [b["title"] for b in boundaries]
+            boundary_titles = [b.get("title") or "" for b in boundaries]
             titles.update(
                 zip(new_names, [first_title or "Part 1", *boundary_titles], strict=True)
             )
+            chapter = new_names[0]
+            for name, boundary in zip(new_names[1:], boundaries, strict=True):
+                if boundary.get("kind") == "continuation":
+                    continues[name] = chapter
+                else:
+                    chapter = name
             # Every output repeats the head, so an id there reads as the
             # first output's.
             (first, text), *rest = pieces[doc]
@@ -225,6 +234,7 @@ def split_book(
                     {
                         "path": new_name,
                         "title": titles[new_name],
+                        "continues": continues.get(new_name),
                         "sha256": hashlib.sha256(data).hexdigest(),
                         "bytes": len(data),
                     }
@@ -293,9 +303,9 @@ def _cut(raw: str, cuts: list[int]) -> tuple[str, list[str], str, str]:
     """(everything through the body tag, the body's slices, everything from
     the body's end, the first heading's text) for one document."""
     scan = scan_document(raw)
-    if scan.body_start is None or scan.body_end is None:
+    if scan.frame_start is None or scan.frame_end is None:
         raise ValueError("the document has no complete <body>")
-    edges = [scan.body_start, *cuts, scan.body_end]
+    edges = [scan.frame_start, *cuts, scan.frame_end]
     if any(a >= b for a, b in zip(edges, edges[1:], strict=False)):
         raise ValueError("a boundary is outside the document body")
     segments = [raw[a:b] for a, b in zip(edges, edges[1:], strict=False)]
