@@ -63,6 +63,7 @@ _REVIEW_VERBS = (
     "capabilities",
     "deltas",
     "inspect",
+    "listings",
     "plan",
     "repair_plan",
     "restructure",

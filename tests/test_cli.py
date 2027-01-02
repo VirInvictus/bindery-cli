@@ -5148,6 +5148,7 @@ class TestWorkbenchReportDestinations(unittest.TestCase):
                 [self.before],
             ),
             "search": (["search", "One", book], [self.book]),
+            "listings": (["listings", book], [self.book]),
             "deltas": (
                 ["deltas", str(self.before), str(self.after)],
                 [self.before, self.after],
@@ -5281,6 +5282,7 @@ class TestUnreadableWorkbenchInputs(unittest.TestCase):
             ["inspect", book],
             ["capabilities", book],
             ["search", "x", book],
+            ["listings", book, "--json", report],
             ["audit", "quality", book],
             ["plan", "draft", book, "--doc", "c.xhtml", "--reviewer", "R"]
             + ["--json", report],

@@ -10,6 +10,7 @@ import os
 import sys
 import zipfile
 import zlib
+from collections import Counter
 from pathlib import Path
 
 from . import __version__
@@ -251,6 +252,94 @@ def run_capabilities(args: argparse.Namespace) -> int:
         else:
             print("  no effective downgrades under holds")
     return 0
+
+
+def run_listings(args: argparse.Namespace) -> int:
+    """The code-listing and companion-file inventory (#322). Read-only."""
+    from bindery._listings import inventory, listing_text, printable
+
+    path = Path(args.path).expanduser()
+    if not path.is_file():
+        print(f"error: {path} is not a file.", file=sys.stderr)
+        return 2
+    if args.json and refuse_destination(
+        "--json", args.json, [("the EPUB", path)], create_parent=True
+    ):
+        return 2
+    opened = _open_book(path, "list")
+    if opened is None:
+        return 1
+    book, sha, size = opened
+    if args.show:
+        found = listing_text(path, book, args.show.upper())
+        if found is None:
+            print(f"error: no listing has the id {args.show!r}", file=sys.stderr)
+            return 2
+        text, cut = found
+        print(printable(text))
+        if cut:
+            print("(cut short)", file=sys.stderr)
+        if not args.json:
+            return 0
+    result = inventory(path, book)
+    envelope = review_record(source=file_record(path, sha, size), result=result)
+    if args.json and not _write_workbench_json(args.json, envelope):
+        return 1
+    if not args.show:
+        print(printable("\n".join(_listing_lines(result))))
+    return 0
+
+
+def _listing_lines(result: dict) -> list[str]:
+    listings, inline = result["listings"], result["inline"]
+    kinds = Counter(
+        row["kind"] + (" (uncertain)" if row["uncertain"] else "")
+        for row in listings["records"]
+    )
+    lines = [
+        f"{listings['count']} listing(s)"
+        + (
+            f": {', '.join(f'{n} {k}' for k, n in kinds.most_common())}"
+            if kinds
+            else ""
+        )
+        + f"; {inline['count']} piece(s) of inline code"
+    ]
+    for row in listings["records"][:_MAX_CONSOLE_BLOCKS]:
+        facts = [row["kind"] + (" (uncertain)" if row["uncertain"] else "")]
+        facts += [row[key] for key in ("language", "filename") if row[key]]
+        if "lines" in row:
+            facts.append(f"{row['lines']} line(s)")
+            if row["same_text_as"]:
+                facts.append(f"same text as {row['same_text_as']}")
+        lines.append(
+            f"  {row['id']:<5} {row['member']}:{row['offset']}  {', '.join(facts)}"
+        )
+        if label := row["caption"] or row["heading"]:
+            lines.append(f"        {label}")
+        if row["notes"]:
+            lines.append(f"        note: {'; '.join(row['notes'])}")
+    if listings["count"] > _MAX_CONSOLE_BLOCKS:
+        lines.append(f"  {listings['count'] - _MAX_CONSOLE_BLOCKS} more with --json")
+    for row in result["companions"]["records"][:_MAX_CONSOLE_BLOCKS]:
+        used = "linked" if row["linked_from"] else "not linked"
+        lines.append(f"  file  {row['path']}  {row['bytes']} bytes, {used}")
+    links = result["links"]
+    for row in links["records"][:_MAX_CONSOLE_BLOCKS]:
+        lines.append(f"  link  {row['target']}  {row['status']}, {row['reason']}")
+    for section, name in ((result["companions"], "files"), (links, "links")):
+        if section["count"] > _MAX_CONSOLE_BLOCKS:
+            lines.append(f"  {section['count'] - _MAX_CONSOLE_BLOCKS} more {name}")
+    coverage = result["coverage"]
+    unread = [*coverage["unreadable"], *coverage["partly_read"]]
+    unread += coverage["stylesheets_unread"]
+    if unread:
+        lines.append(f"not read completely: {', '.join(unread[:10])}")
+    if coverage["monospace_spans"]:
+        lines.append(
+            f"{coverage['monospace_spans']} more piece(s) of text only look like code"
+        )
+    return lines
 
 
 def run_search(args: argparse.Namespace) -> int:

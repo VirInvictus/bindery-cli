@@ -2049,6 +2049,37 @@ quality-threshold lane (issue #314's remainders); modify_epub
 (cquarry-plugins #130) consumes the verb's JSON through a CLI bridge
 with degrade-to-holds (decided 2026-12-28).
 
+## Code listings (#322)
+
+`bindery listings PATH [--show ID] [--json FILE]` inventories what one EPUB presents as
+code, in spine documents and then in readable documents outside the spine. Read-only:
+it runs nothing, opens no link, and the report holds no code.
+
+- A block listing is a `pre`, a `code`, `samp`, `kbd`, or `tt` with `br` line breaks, a run
+  of `p`, `div`, or `td` blocks set in a monospace font by their own style or a simple
+  stylesheet selector, or a picture whose caption or alternative text names a listing.
+  Blocks are numbered `L1`, `L2`, and so on; inline elements are `C1`, `C2`.
+- `kind` is `code`, `transcript`, `input`, `output`, `pseudocode`, `verse`, `math`,
+  `preformatted`, `monospace`, or `image`. `evidence` names what decided it. A kind with no
+  evidence (`preformatted`, `monospace`, `image`) is `uncertain`.
+- `language` and `filename` appear only when a class, data attribute, or caption states
+  them. `caption` is the figure's, or an adjacent block that reads as a numbered listing
+  caption and has at most 160 characters. `heading` is the last heading before it.
+- Each row gives `member`, `spine_index`, and `offset` (of the start tag, in characters).
+  A block with text adds `lines`, `chars`, `indentation`, `text_sha256` over the exact
+  decoded text with `br` and one-element-per-line breaks as newlines, `same_text_as`, and
+  `notes` on what may differ from the author's text.
+- `companions` lists archive files with a code, data, or archive suffix. `links` lists links
+  to known code hosts or such files (`external`), such files that the book lacks
+  (`missing`), and `file:`, `javascript:`, `data:`, absolute, drive, or escaping targets
+  (`unsafe`). `external_total` counts all web links.
+- `coverage` names unreadable and partly read documents and stylesheets.
+
+Records are bounded (5000 blocks, 1000 inline, 1000 links or files), with true counts.
+`--show` prints one listing of at most 200 lines and 20000 characters. Control characters
+in printed text are escaped. Exit codes: 0 listed, 1 the book or report failed, 2 usage
+or an unknown id.
+
 ## Search subcommand (read-only, #313)
 
 `bindery search QUERY PATH [--regex] [--case-sensitive] [--max-hits N]

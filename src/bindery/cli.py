@@ -26,6 +26,7 @@ from ._cli_workbench import (
     run_capabilities,
     run_deltas,
     run_inspect,
+    run_listings,
     run_plan_check,
     run_plan_draft,
     run_plan_structure,
@@ -2661,6 +2662,30 @@ def build_parser() -> argparse.ArgumentParser:
         "for carrying bookmarks and notes to the edited copy",
     )
     verify.set_defaults(func=run_verify)
+
+    listings = sub.add_parser(
+        "listings",
+        help="list a technical book's code samples and companion files (#322)",
+        description="List what one EPUB presents as code: each listing's kind, "
+        "stated language and file name, caption, chapter, position, line "
+        "count, and digest, with notes on what may differ from the "
+        "author's text, such as no-break spaces or line numbers. Kinds that rest "
+        "on looks alone are marked uncertain. Also lists files in the book "
+        "that look like samples, and links to code, broken, or unsafe. "
+        "Prints no code unless you choose one listing with --show. Runs "
+        "nothing and opens no link. Read-only. Exit codes: 0 listed, 1 the "
+        "file could not be read or the report not written, 2 usage. Never prompts.",
+    )
+    listings.add_argument("path", help="the EPUB file to list")
+    listings.add_argument(
+        "--show",
+        metavar="ID",
+        help="print the text of this one listing, such as L3 (at most 200 lines)",
+    )
+    listings.add_argument(
+        "--json", metavar="FILE", default=None, help="write the inventory as JSON"
+    )
+    listings.set_defaults(func=run_listings)
 
     search = sub.add_parser(
         "search",
