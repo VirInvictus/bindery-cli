@@ -7,6 +7,7 @@ from collections import Counter
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from xml.parsers import expat
+from xml.sax.saxutils import escape
 
 from .transforms import walk_attrs
 
@@ -107,6 +108,7 @@ def style_hazards(*sheets: str) -> frozenset[str]:
     - ``span`` / ``div``: a new bare element of that name would be styled;
     - ``tag:x``: a selector names the legacy element ``x``;
     - ``attr:x``: a selector tests the attribute ``x``;
+    - ``name-content``: CSS may hide or generate accessible label text;
     - ``display:t``, ``clear:t``, ``decoration:t``: a rule sets that property on
       the class ``.t``, the id ``#t``, the element ``t``, or ``*``.
     """
@@ -117,6 +119,11 @@ def style_hazards(*sheets: str) -> frozenset[str]:
             selectors = selectors.strip().lower()
             if selectors.startswith("@"):
                 continue
+            if re.search(
+                r"(?i)(?:^|;)\s*(?:display\s*:\s*none|visibility\s*:\s*(?:hidden|collapse)|content\s*:)",
+                body,
+            ):
+                found.add("name-content")
             styled = [
                 (name.strip().lower(), value.partition("!")[0].strip().lower())
                 for name, colon, value in (d.partition(":") for d in body.split(";"))
@@ -171,13 +178,16 @@ class _Element:
     parent: _Element | None = None
     children: list[_Element | int] = field(default_factory=list)
     close: int = -1
+    name_parts: list[_Element | str] = field(default_factory=list)
 
 
 class _UnsupportedMarkup(Exception):
     """A document declares an internal DTD subset."""
 
 
-def _read_elements(text: str) -> tuple[list[_Element], Counter[str]]:
+def _read_elements(
+    text: str, *, collect_names: bool = False
+) -> tuple[list[_Element], Counter[str]]:
     parser = expat.ParserCreate(namespace_separator="\x1f")
     parser.namespace_prefixes = True
     stack: list[_Element] = []
@@ -217,6 +227,8 @@ def _read_elements(text: str) -> tuple[list[_Element], Counter[str]]:
         )
         if stack:
             stack[-1].children.append(node)
+            if collect_names:
+                stack[-1].name_parts.append(node)
         stack.append(node)
         elements.append(node)
 
@@ -224,6 +236,8 @@ def _read_elements(text: str) -> tuple[list[_Element], Counter[str]]:
         stack.pop().close = parser.CurrentByteIndex
 
     def data(value: str) -> None:
+        if collect_names and stack:
+            stack[-1].name_parts.append(value)
         if stack and value.strip(" \t\r\n"):
             offset = parser.CurrentByteIndex if cdata_start is None else cdata_start
             children = stack[-1].children
@@ -232,6 +246,8 @@ def _read_elements(text: str) -> tuple[list[_Element], Counter[str]]:
 
     def skipped_entity(_name: str, is_parameter: bool) -> None:
         if not is_parameter:
+            if collect_names:
+                raise _UnsupportedMarkup
             data("&")  # an undeclared reference is still visible text
 
     def start_cdata() -> None:
@@ -735,6 +751,159 @@ def fix_body_role(
 
 _OPTIONAL_NAV_TYPES = frozenset({"landmarks", "page-list", "loa", "loi", "lot", "lov"})
 _HEADING_TAGS = frozenset({"h1", "h2", "h3", "h4", "h5", "h6"})
+
+
+# The two ARIA attributes a `nav` in the navigation document may not carry, and
+# the attribute that carries the same name where the schema allows it.
+_ARIA_LABELLEDBY = "aria-labelledby"
+_ARIA_LABEL = "aria-label"
+_NAV_NAME_ATTRS = frozenset({_ARIA_LABELLEDBY, _ARIA_LABEL})
+_NAME_TARGETS = _HEADING_TAGS | {"p", "div", "span"}
+_NAME_INLINE = frozenset(
+    {"b", "em", "i", "span", "strong", "small", "code", "s", "sub", "sup"}
+)
+_NAME_ATTRS = frozenset({"id", _XML_ID})
+# A name that runs longer than this is a section, not a name: the reference
+# names something other than a label, so a person decides.
+_NAME_LIMIT = 200
+
+
+def _flat_name(value: str) -> str:
+    return re.sub(r"[ \t\r\n]+", " ", value).strip(" \t\r\n")
+
+
+def _element_text(node: _Element) -> str:
+    """Decode a plain text label without guessing richer accessible names.
+
+    Only ordinary text and unadorned inline formatting are supported. Text
+    chunks retain their order and adjacency; XML entities are already decoded
+    by the document parser. Hidden, explicitly named, or semantically rich
+    descendants can change the accessible name and need human review.
+    """
+    if node.name not in _NAME_TARGETS or set(node.attrs) - _NAME_ATTRS:
+        return ""
+    parts: list[str] = []
+    pending = list(reversed(node.name_parts))
+    while pending:
+        item = pending.pop()
+        if isinstance(item, str):
+            parts.append(item)
+        elif item.name in _NAME_INLINE and not item.attrs:
+            pending.extend(reversed(item.name_parts))
+        else:
+            return ""
+    return _flat_name("".join(parts))
+
+
+def _aria_name(
+    elements: list[_Element],
+    ids: Counter[str],
+    nav: _Element,
+    labelledby: str,
+) -> str:
+    """The accessible name an `aria-labelledby` value computes to, or "".
+
+    Refuses an unresolved reference, a duplicated id, a target that is the nav
+    itself or one of its ancestors (that names the section, not the list), and
+    a target without a plainly attributable text label.
+    """
+    tokens = _flat_name(labelledby).split(" ")
+    if not tokens or len(set(tokens)) != len(tokens):
+        return ""
+    ancestors: set[int] = set()
+    walker = nav.parent
+    while walker is not None:
+        ancestors.add(id(walker))
+        walker = walker.parent
+    parts: list[str] = []
+    for token in tokens:
+        if ids[token] != 1:
+            return ""
+        target = next(
+            (
+                node
+                for node in elements
+                if node.attrs.get("id") == token or node.attrs.get(_XML_ID) == token
+            ),
+            None,
+        )
+        if target is None or target is nav or id(target) in ancestors:
+            return ""
+        text = _element_text(target)
+        if not text:
+            return ""
+        parts.append(text)
+    name = " ".join(parts)
+    return "" if len(name) > _NAME_LIMIT else name
+
+
+def fix_nav_aria_name(
+    text: str, hazards: Callable[[], frozenset[str]] = frozenset
+) -> tuple[str, int]:
+    """Carry a navigation document `nav`'s ARIA name into its `title`.
+
+    EPUBCheck 5.4.0 rejects `aria-label` and `aria-labelledby` on any `nav` in
+    the navigation document, and allows only `aria-expanded` among the ARIA
+    attributes there. `title` is allowed and supplies the same author-level
+    name, so the label moves rather than being dropped (issue #409).
+
+    Only one nav at a time, and only when the name is unambiguous: the nav
+    carries exactly one of the two attributes, has no `title` yet, every
+    `aria-labelledby` token resolves to exactly one plain text label, and the
+    name is short enough to be a name. Everything else stays for
+    a person. A document with a `script`, or a stylesheet that selects on the
+    attributes or may affect label content, is left alone.
+    """
+    if _ARIA_LABEL not in text:
+        return text, 0
+    try:
+        elements, ids = _read_elements(text, collect_names=True)
+    except (expat.ExpatError, _UnsupportedMarkup):
+        return text, 0
+    if any(node.name == "script" for node in elements):
+        return text, 0
+    css = hazards()
+    if "name-content" in css or any(
+        f"attr:{name}" in css for name in ("aria-labelledby", "aria-label", "title")
+    ):
+        return text, 0
+    raw = text.encode("utf-8")
+    edits: list[tuple[int, int, bytes]] = []
+    for node in elements:
+        if node.name != "nav":
+            continue
+        present = _NAV_NAME_ATTRS.intersection(node.attrs)
+        if len(present) != 1 or "title" in node.attrs:
+            continue
+        attr = next(iter(present))
+        if attr == _ARIA_LABELLEDBY:
+            name = _aria_name(elements, ids, node, node.attrs[attr])
+        else:
+            name = _flat_name(node.attrs[attr])
+            name = name if len(name) <= _NAME_LIMIT else ""
+        if not name:
+            continue
+        quote = "'" if '"' in name and "'" not in name else '"'
+        name = escape(name, {quote: "&quot;" if quote == '"' else "&apos;"})
+        tag = _START_TAG.match(raw, node.start)
+        if tag is None:
+            continue
+        start_tag = tag[0].decode("utf-8")
+        cuts: list[tuple[int, int, str]] = []
+        for name_, _q, _v, start, end, _vs, _ve in walk_attrs(start_tag, 1):
+            if name_ == attr:
+                # the whitespace before the attribute stays, so the rewritten
+                # tag keeps every separator its neighbours rely on
+                cuts.append((start, end, f"title={quote}{name}{quote}"))
+        if not cuts:
+            continue
+        new_tag = start_tag
+        for start, end, new in sorted(cuts, reverse=True):
+            new_tag = new_tag[:start] + new + new_tag[end:]
+        edits.append((node.start, tag.end(), new_tag.encode("utf-8")))
+    if not edits:
+        return text, 0
+    return _join(raw, edits), len(edits)
 
 
 def prune_empty_nav(text: str) -> tuple[str, int]:

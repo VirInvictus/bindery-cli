@@ -3,12 +3,16 @@ and empty optional navigation/guide removal (#303)."""
 
 from __future__ import annotations
 
+import io
+import json
 import tempfile
 import unittest
 import zipfile
+from contextlib import redirect_stdout
 from pathlib import Path
 
 from bindery import _epub2_markup, epub
+from bindery.cli import main
 from bindery.epub import RepairFlags, repair_epub
 from tests.helpers import epubcheck_codes, epubcheck_usable, write_epub
 
@@ -514,6 +518,78 @@ class Batch1EpubcheckIntegrationTests(unittest.TestCase):
             self.assertIn("RSC-005", bcodes)
             repair_epub(src_nav, dst_nav, RepairFlags(prune_empty_nav=True))
             self.assertEqual(epubcheck_codes(dst_nav), (0, 0, set()))
+
+
+@unittest.skipUnless(epubcheck_usable(), "epubcheck not usable")
+class NavAriaNameEpubcheckTests(unittest.TestCase):
+    """Issue #409: the full `--all` entry point, against a real EPUBCheck 5.4.0
+    fixture, clears the navigation document's ARIA finding and keeps the name.
+
+    The unit tests in test_epub pin the transform's refusals. This one proves
+    the release-level path he asked for: argv, `--all`, the real oracle, the
+    gate, and the written book.
+    """
+
+    def test_all_moves_the_nav_name_and_clears_the_finding(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            src = write_epub(
+                Path(tmp) / "nav-aria.epub",
+                {
+                    "OEBPS/content.opf": (
+                        '<?xml version="1.0" encoding="utf-8"?>'
+                        '<package xmlns="http://www.idpf.org/2007/opf" version="3.0"'
+                        ' unique-identifier="uid">'
+                        '<metadata xmlns:dc="http://purl.org/dc/elements/1.1/">'
+                        "<dc:title>Nav labelledby</dc:title><dc:language>en</dc:language>"
+                        '<dc:identifier id="uid">urn:uuid:44444444-4444-4444-8444-444444444444'
+                        "</dc:identifier>"
+                        '<meta property="dcterms:modified">2026-01-01T00:00:00Z</meta>'
+                        "</metadata>"
+                        "<manifest>"
+                        '<item id="nav" href="nav.xhtml" '
+                        'media-type="application/xhtml+xml" properties="nav"/>'
+                        '<item id="c1" href="c1.xhtml" media-type="application/xhtml+xml"/>'
+                        "</manifest>"
+                        '<spine><itemref idref="c1"/></spine></package>'
+                    ),
+                    "OEBPS/nav.xhtml": (
+                        '<?xml version="1.0" encoding="utf-8"?>'
+                        '<html xmlns="http://www.w3.org/1999/xhtml" '
+                        'xmlns:epub="http://www.idpf.org/2007/ops" xml:lang="en" lang="en">'
+                        "<head><title>Contents</title></head><body>"
+                        '<nav epub:type="toc" aria-labelledby="toc">'
+                        '<h1 id="toc">Contents</h1>'
+                        '<ol><li><a href="c1.xhtml">Chapter One</a></li></ol>'
+                        "</nav></body></html>"
+                    ),
+                    "OEBPS/c1.xhtml": DOC3,
+                },
+            )
+            before_f, before_e, before_codes = epubcheck_codes(src)
+            self.assertEqual(before_f, 0)
+            self.assertEqual(before_e, 1)
+            self.assertEqual(before_codes, {"RSC-005"})
+
+            dst = Path(tmp) / "nav-aria-out.epub"
+            report = Path(tmp) / "out.json"
+            with redirect_stdout(io.StringIO()):
+                rc = main(
+                    ["repair", str(src), str(dst), "--all", "--json", str(report)]
+                )
+            self.assertEqual(rc, 0)
+            record = json.loads(report.read_text(encoding="utf-8"))
+            self.assertEqual(record["status"], "accept")
+            self.assertEqual(record["fixes"]["nav_aria_names_moved"], 1)
+
+            self.assertEqual(epubcheck_codes(dst), (0, 0, set()))
+            with zipfile.ZipFile(dst) as archive:
+                nav = archive.read("OEBPS/nav.xhtml").decode("utf-8")
+            # the name survives on the element the schema allows it on
+            self.assertIn('<nav epub:type="toc" title="Contents">', nav)
+            self.assertNotIn("aria-labelledby", nav)
+            # the heading and the navigation links are untouched
+            self.assertIn('<h1 id="toc">Contents</h1>', nav)
+            self.assertIn('<li><a href="c1.xhtml">Chapter One</a></li>', nav)
 
 
 if __name__ == "__main__":

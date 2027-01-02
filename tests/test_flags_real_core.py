@@ -891,6 +891,26 @@ def _fixtures() -> dict:
             },
             "body_roles_moved",
         ),
+        "--fix-nav-aria-name": (
+            {
+                "OEBPS/content.opf": _opf(
+                    [
+                        '<item id="nav" href="nav.xhtml" '
+                        'media-type="application/xhtml+xml" properties="nav"/>',
+                        c1,
+                    ],
+                    [r1],
+                    version="3.0",
+                ),
+                "OEBPS/nav.xhtml": _doc(
+                    '<nav xmlns:epub="http://www.idpf.org/2007/ops" epub:type="toc" '
+                    'aria-labelledby="toc"><h1 id="toc">Contents</h1><ol>'
+                    '<li><a href="c1.xhtml">One</a></li></ol></nav>'
+                ),
+                "OEBPS/c1.xhtml": plain,
+            },
+            "nav_aria_names_moved",
+        ),
         "--fix-unclosed-inline": (
             {
                 "OEBPS/content.opf": _opf([c1], [r1]),
@@ -1479,6 +1499,7 @@ class FlagEndToEndTests(unittest.TestCase):
             ("--fix-opf-dates", "opf_dates_joined"),
             ("--dedupe-landmarks", "duplicate_landmarks_removed"),
             ("--fix-body-role", "body_roles_moved"),
+            ("--fix-nav-aria-name", "nav_aria_names_moved"),
         ):
             with self.subTest(flag=flag):
                 self.assertEqual(self._fixes_for(flag)[counter], 1)

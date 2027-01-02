@@ -1316,6 +1316,203 @@ class TestLandmarkDuplicates(unittest.TestCase):
         self.assertEqual(self._run(f"<!-- {twice} -->")[1], 0)
 
 
+class TestNavAriaName(unittest.TestCase):
+    """Issue #409: a nav in the navigation document may not carry an ARIA name.
+
+    EPUBCheck 5.4.0 allows only `aria-expanded` there, so the name moves into
+    the nav's `title`, which the schema does allow and which supplies the same
+    author-level name.
+    """
+
+    HEAD = (
+        '<html xmlns="http://www.w3.org/1999/xhtml"'
+        ' xmlns:epub="http://www.idpf.org/2007/ops"><head><title>t</title></head><body>'
+    )
+    TAIL = "</body></html>"
+    TOC = (
+        '<nav epub:type="toc" aria-labelledby="toc"><h1 id="toc">Contents</h1>'
+        '<ol><li><a href="c1.xhtml">One</a></li></ol></nav>'
+    )
+
+    def _run(self, body, css="", tail=TAIL):
+        from bindery._epub2_markup import fix_nav_aria_name, style_hazards
+
+        text = self.HEAD + body + tail
+        out, n = fix_nav_aria_name(text, lambda: style_hazards(css))
+        self.assertEqual(fix_nav_aria_name(out, lambda: style_hazards(css)), (out, 0))
+        return out, n
+
+    def test_the_name_moves_into_title(self):
+        out, n = self._run(self.TOC)
+        self.assertEqual(n, 1)
+        self.assertIn('<nav epub:type="toc" title="Contents">', out)
+        self.assertNotIn("aria-labelledby", out)
+
+    def test_the_navigation_links_and_structure_stay(self):
+        out, _ = self._run(self.TOC)
+        self.assertIn(
+            '<h1 id="toc">Contents</h1><ol><li><a href="c1.xhtml">One</a></li></ol>',
+            out,
+        )
+        self.assertIn('id="toc"', out)
+
+    def test_aria_label_moves_too(self):
+        out, n = self._run('<nav epub:type="toc" aria-label="Contents"><ol/></nav>')
+        self.assertEqual(n, 1)
+        self.assertIn('title="Contents"', out)
+        self.assertNotIn("aria-label=", out)
+
+    def test_other_aria_and_attributes_stay(self):
+        body = (
+            '<nav epub:type="toc" aria-labelledby="toc" class="k" lang="en">'
+            '<h1 id="toc">Contents</h1>'
+            '<ol><li><a href="c1.xhtml" aria-describedby="d" title="One">One</a></li></ol>'
+            '</nav><p aria-hidden="true">x</p>'
+        )
+        out, n = self._run(body)
+        self.assertEqual(n, 1)
+        self.assertIn('class="k" lang="en"', out)
+        self.assertIn('aria-describedby="d" title="One"', out)
+        self.assertIn('<p aria-hidden="true">x</p>', out)
+
+    def test_a_missing_target_stays(self):
+        body = '<nav epub:type="toc" aria-labelledby="nope"><h1 id="toc">C</h1></nav>'
+        self.assertEqual(self._run(body)[1], 0)
+
+    def test_a_duplicated_target_stays(self):
+        body = (
+            '<nav epub:type="toc" aria-labelledby="toc"><h1 id="toc">C</h1>'
+            '<p id="toc">Other</p></nav>'
+        )
+        self.assertEqual(self._run(body)[1], 0)
+
+    def test_an_existing_title_stays(self):
+        body = (
+            '<nav epub:type="toc" aria-labelledby="toc" title="Already">'
+            '<h1 id="toc">Contents</h1></nav>'
+        )
+        out, n = self._run(body)
+        self.assertEqual(n, 0)
+        self.assertIn('title="Already"', out)
+
+    def test_both_attributes_at_once_stay(self):
+        body = (
+            '<nav epub:type="toc" aria-labelledby="toc" aria-label="L">'
+            '<h1 id="toc">Contents</h1></nav>'
+        )
+        self.assertEqual(self._run(body)[1], 0)
+
+    def test_multiple_idrefs_join_in_order(self):
+        body = (
+            '<nav epub:type="toc" aria-labelledby="t1  t2"><h1 id="t1">Part</h1>'
+            '<h2 id="t2">One</h2></nav>'
+        )
+        out, n = self._run(body)
+        self.assertEqual(n, 1)
+        self.assertIn('title="Part One"', out)
+
+    def test_a_reference_to_the_nav_or_an_ancestor_stays(self):
+        for body in (
+            '<nav epub:type="toc" id="self" aria-labelledby="self"><ol/></nav>',
+            '<div id="wrap"><nav epub:type="toc" aria-labelledby="wrap">'
+            "<ol/></nav></div>",
+        ):
+            with self.subTest(body=body):
+                self.assertEqual(self._run(body)[1], 0)
+
+    def test_an_empty_target_stays(self):
+        body = '<nav epub:type="toc" aria-labelledby="toc"><h1 id="toc"> </h1></nav>'
+        self.assertEqual(self._run(body)[1], 0)
+
+    def test_a_script_document_stays(self):
+        body = self.TOC + "<script>x()</script>"
+        self.assertEqual(self._run(body)[1], 0)
+
+    def test_a_stylesheet_selecting_the_attribute_stays(self):
+        self.assertEqual(
+            self._run(self.TOC, css="nav[aria-labelledby]{color:red}")[1], 0
+        )
+        self.assertEqual(self._run(self.TOC, css="nav[title]{color:red}")[1], 0)
+
+    def test_two_navs_each_move(self):
+        body = self.TOC + (
+            '<nav epub:type="landmarks" aria-label="Landmarks"><ol>'
+            '<li><a href="c1.xhtml">One</a></li></ol></nav>'
+        )
+        out, n = self._run(body)
+        self.assertEqual(n, 2)
+        self.assertIn('title="Contents"', out)
+        self.assertIn('title="Landmarks"', out)
+
+    def test_a_quoted_name_picks_the_other_quote(self):
+        body = (
+            '<nav epub:type="toc" aria-labelledby="toc">'
+            '<h1 id="toc">The "Best" of It</h1></nav>'
+        )
+        out, n = self._run(body)
+        self.assertEqual(n, 1)
+        self.assertIn("title='The \"Best\" of It'", out)
+
+    def test_markup_inside_the_target_is_not_part_of_the_name(self):
+        body = (
+            '<nav epub:type="toc" aria-labelledby="toc">'
+            '<h1 id="toc">Contents <span>and</span> index</h1></nav>'
+        )
+        out, n = self._run(body)
+        self.assertEqual(n, 1)
+        self.assertIn('title="Contents and index"', out)
+
+    def test_decoded_entities_are_escaped_in_title(self):
+        from xml.etree import ElementTree as ET
+
+        for body, expected in (
+            ('<nav aria-label="A &amp; B &lt;x&gt;"/>', "A & B <x>"),
+            ('<nav aria-label="&quot;A&apos;s &amp; B&quot;"/>', '"A\'s & B"'),
+            (
+                '<nav aria-labelledby="x"><h1 id="x">A &amp; B &lt;x&gt;</h1></nav>',
+                "A & B <x>",
+            ),
+        ):
+            with self.subTest(body=body):
+                out, n = self._run(body)
+                self.assertEqual(n, 1)
+                nav = ET.fromstring(out).find(".//{http://www.w3.org/1999/xhtml}nav")
+                self.assertEqual(nav.get("title"), expected)
+
+    def test_inline_text_preserves_adjacency(self):
+        out, n = self._run(
+            '<nav aria-labelledby="x"><h1 id="x">Wi<em>ki</em> &amp; More</h1></nav>'
+        )
+        self.assertEqual(n, 1)
+        self.assertIn('title="Wiki &amp; More"', out)
+
+    def test_ambiguous_accessible_names_are_left_alone(self):
+        for label in (
+            '<h1 id="x" aria-label="Else">Text</h1>',
+            '<h1 id="x">A<span aria-hidden="true"> hidden</span></h1>',
+            '<h1 id="x">A<img alt="image" src="a.png"/></h1>',
+            '<h1 id="x"><span style="display:none">Hidden</span>Text</h1>',
+            '<a name="x">Legacy named anchor</a>',
+        ):
+            with self.subTest(label=label):
+                body = '<nav aria-labelledby="x">' + label + "</nav>"
+                self.assertEqual(self._run(body)[1], 0)
+        self.assertEqual(self._run(self.TOC, css="h1::before{content: 'A'}")[1], 0)
+        self.assertEqual(self._run(self.TOC, css="h1{display:none}")[1], 0)
+        self.assertEqual(
+            self._run('<nav aria-labelledby="x x"><h1 id="x">A</h1></nav>')[1],
+            0,
+        )
+
+    def test_a_name_too_long_to_be_a_name_stays(self):
+        long_name = "x" * 201
+        body = (
+            f'<nav epub:type="toc" aria-labelledby="toc">'
+            f'<h1 id="toc">{long_name}</h1></nav>'
+        )
+        self.assertEqual(self._run(body)[1], 0)
+
+
 class TestBodyRole(unittest.TestCase):
     """Issue #282: a section role on an EPUB 3 body."""
 
