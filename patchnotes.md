@@ -1,5 +1,30 @@
 # bindery-cli Patch Notes
 
+## v1.51.0 (2027-01-02): Restore, reorder and merge chapters from a reviewed plan
+
+A book can contain a chapter that its reading order leaves out, or list chapters in the
+wrong place. You can now fix that with a plan that you edit and approve.
+
+- **Draft a plan (#316).** `bindery plan structure BOOK --json FILE` writes the current
+  reading order, and lists each document it leaves out with what the book says about it:
+  its heading, what links to it, and where the table of contents places it. Bindery does
+  not suggest a position.
+- **Write the new book (#316).** `bindery restructure BOOK --plan FILE --output NEW`
+  restores, moves and joins documents. Every changed row needs its own approval. Nothing
+  can be dropped, a document with the same text as a listed one is refused, and files are
+  joined only when the book shows that they are one unit. The table of contents is not
+  changed yet.
+- **See where passages went.** `bindery verify OLD NEW --locations FILE` writes a map from
+  each block of text to its new place, for carrying bookmarks and notes over. Text that
+  occurs more than once is marked as ambiguous instead of guessed.
+- **Changed: `split` refuses more books.** Books with scripts, synchronized audio, or more
+  than one package file are now refused. `capabilities` already rated them as unsafe to
+  split. `capabilities` also notices scripts that a book does not declare.
+- **Fixed: false losses in `verify`.** When the same words occurred as a heading and as
+  plain text, moving one of them was reported as a lost heading.
+
+Suite: 2029 tests.
+
 ## v1.50.1 (2027-01-02): Test the review commands against a shared set of sample books
 
 `inspect` and `audit quality` no longer crash on a book with a chapter that cannot be

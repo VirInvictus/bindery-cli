@@ -22,7 +22,7 @@ runs `python -m oceanstrip` is dead.
   every release they publish requires 3.14. The package floor is 3.12: a 3.12/3.13
   install supports repair, directory sweeps, observe, fast-sweep, doctor,
   config, `audit quality`, and the workbench verbs (`inspect`, `capabilities`,
-  `verify`, `search`, `plan`, `split`, `deltas`, `repair-plan`). The other audit
+  `verify`, `search`, `plan`, `split`, `restructure`, `deltas`, `repair-plan`). The other audit
   modes, phase1, phase3, Calibre ID resolution via `library --id`,
   native format installation, and catalog-write recovery
   (`library --recover` / `--acknowledge-held`) use the full stack. `cli.py`
@@ -110,6 +110,7 @@ house convention for live-library-free testing across the Calibre CLI repos
 | `test_passages.py` | `search`: locators, bounds, and no match versus did not look |
 | `test_quality.py` | `audit quality`: profiles, fatal overrides, unknown conformance, determinism |
 | `test_splitplan.py` | `plan` and `split`: authoring, refusals, multi-document plans, reference remapping, boundary placement |
+| `test_structure.py` | `plan structure` and `restructure` (#316): restoring, moving and joining documents, the refusals, the books no structural edit accepts, and `verify --locations` |
 | `test_deltas.py` | `deltas` and repair plans: classification, unmasking, consent, drafts from validator reports, the `repair --plan` gate |
 | `test_upgrade.py` | The 2.0-C readiness ports: the guide-to-landmark map and the root `xml:lang` to `lang` sync |
 | `test_fastsweep.py` | The fast-sweep module: the `.caltrash` exclusion, the classpath, the summary aggregation, and the JEP 330 run (skipped without a Java toolchain) |
@@ -242,6 +243,7 @@ implement.
 | `src/bindery/_quality.py` | `audit quality` (#288): the versioned rubric, profiles, and grade |
 | `src/bindery/_splitplan.py` | `plan` (#290): drafting and validating a split plan |
 | `src/bindery/_splitengine.py` | `split` (#291): executing a valid plan into a new candidate |
+| `src/bindery/_structure.py` | `plan structure` and `restructure` (#316): the reading-order plan, its checks, and the candidate it writes |
 | `src/bindery/_deltas.py` | `deltas`, `repair-plan` and its drafts from validator reports, and the `repair --plan` gate (#315, #383) |
 | `src/bindery/_audit_report.py`, `src/bindery/_audit_sections.py` | Verdict lines and the JSON report; the library console sections and the `_LazyUI` proxy |
 | `src/bindery/observe.py` | The whole-library census harness and the `.observe` artifact |

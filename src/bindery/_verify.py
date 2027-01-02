@@ -592,6 +592,10 @@ def _run_keys(runs: tuple[tuple[str, str], ...]) -> frozenset[tuple[str, str]]:
     return frozenset(runs)
 
 
+def _fingerprint(unit: _Unit) -> tuple:
+    return unit.text, unit.tag, unit.runs, unit.flags
+
+
 def _compare_unit_markup(a: _Unit, b: _Unit) -> list[str]:
     """The semantic kinds one aligned pair lost. Only full losses gate:
     a formatting tag that wrapped text in the source and wraps none in
@@ -671,9 +675,16 @@ def _markup_compare(
         )
         pairs.append((merged_a, merged_b))
         compared += 1
+    have_a, have_b = (Counter(map(_fingerprint, units)) for units in (a, b))
     for pa, pb in pairs:
         kinds = _compare_unit_markup(pa, pb)
-        if kinds:
+        # Words that occur as a heading and again as a plain line can pair up
+        # crosswise once one of them moves. Nothing is lost while the
+        # candidate holds as many units with exactly this text and markup.
+        mark = _fingerprint(pa)
+        if kinds and have_a[mark] and have_b[mark] >= have_a[mark]:
+            changed += 1
+        elif kinds:
             losses.append(
                 {
                     "doc": pa.doc,
@@ -798,6 +809,27 @@ def _doc_origins(
         if cand in b_to_a:
             a_to_b.setdefault(b_to_a[cand], []).append(cand)
     return b_to_a, a_to_b
+
+
+def _joined_into(
+    source_spine: list[str],
+    moves: list[tuple[str, str]],
+    b_to_a: dict[str, str],
+    a_to_b: dict[str, list[str]],
+) -> dict[str, str]:
+    """Source documents whose text now sits in a file that came mostly from
+    another document -> that other document. A link or contents entry to one
+    of them is kept when it reaches the joined file."""
+    homes: dict[str, Counter[str]] = {}
+    for origin, cand in moves:
+        homes.setdefault(origin, Counter())[cand] += 1
+    joined = {}
+    for doc in source_spine:
+        if doc in homes and doc not in a_to_b:
+            cand = min(homes[doc].items(), key=lambda kv: (-kv[1], kv[0]))[0]
+            if cand in b_to_a:
+                joined[doc] = b_to_a[cand]
+    return joined
 
 
 def _link_compare(
@@ -963,6 +995,79 @@ def _multiplicity_compare(
     }
 
 
+def location_map(source_path: Path, candidate_path: Path) -> dict:
+    """Where each text block of the source went, for carrying bookmarks and
+    notes to the candidate. Blocks count from 0 inside their document, and
+    offsets are UTF-16 units into the block's text, the unit EPUB CFIs use.
+
+    `same` and `relocated` blocks were aligned, or their text occurs once in
+    each book. `ambiguous` text occurs several times, so its place is not
+    guessed, and `unmapped` text is not in the candidate."""
+    books = [load_book(source_path), load_book(candidate_path)]
+    (a, a_cut), (b, b_cut) = (_book_units(book) for book in books)
+    _p, _r, _m, _lost, _added, _d, matched, runs, _moves = _align(a, b)
+    spines = [{doc: i for i, doc in reversed([*enumerate(x.spine)])} for x in books]
+
+    def place(unit: _Unit, side: int, **extra: int) -> dict:
+        return {
+            "doc": unit.doc,
+            "spine_index": spines[side][unit.doc],
+            "block": unit.index,
+            **extra,
+        }
+
+    found: dict[int, list[dict]] = {
+        i: [place(b[j], 1, source_offset=0, offset=0)] for i, j in matched
+    }
+    for (i1, i2), (j1, j2) in runs:
+        # Both sides join to the same text: cut it at every block edge.
+        starts = [_utf16_starts(units) for units in (a[i1:i2], b[j1:j2])]
+        for i, (at, end) in enumerate(starts[0], i1):
+            found[i] = [
+                place(
+                    b[j],
+                    1,
+                    source_offset=max(at, other) - at,
+                    offset=max(at, other) - other,
+                )
+                for j, (other, other_end) in enumerate(starts[1], j1)
+                if max(at, other) < min(end, other_end)
+            ]
+    counts = [Counter(u.text for u in units) for units in (a, b)]
+    only = {u.text: u for u in b if counts[1][u.text] == 1}
+    rows = []
+    for i, unit in enumerate(a):
+        targets = found.get(i, [])
+        if not targets and counts[0][unit.text] == 1 and unit.text in only:
+            targets = [place(only[unit.text], 1, source_offset=0, offset=0)]
+        source = place(unit, 0)
+        if not targets:
+            status = "ambiguous" if counts[1][unit.text] else "unmapped"
+        elif targets == [{**source, "source_offset": 0, "offset": 0}]:
+            status = "same"
+        else:
+            status = "relocated"
+        rows.append({"source": source, "candidate": targets, "status": status})
+    return {
+        "blocks": rows,
+        "counts": {
+            status: sum(row["status"] == status for row in rows)
+            for status in ("same", "relocated", "ambiguous", "unmapped")
+        },
+        "truncated_documents": {"source": a_cut, "candidate": b_cut},
+    }
+
+
+def _utf16_starts(units: list[_Unit]) -> list[tuple[int, int]]:
+    """Each unit's (start, end) in the units' space-joined text."""
+    out, at = [], 0
+    for unit in units:
+        end = at + len(unit.text.encode("utf-16-le", "surrogatepass")) // 2
+        out.append((at, end))
+        at = end + 1
+    return out
+
+
 def compare_books(
     source_path: Path,
     candidate_path: Path,
@@ -1033,15 +1138,22 @@ def compare_books(
     b_to_a, a_to_b = _doc_origins(
         source.spine, candidate.spine, moves, {u.doc for u in b_units}
     )
+    joined = _joined_into(source.spine, moves, b_to_a, a_to_b)
+    source_links: dict[str, list[str]] = {}
+    for doc, targets in _internal_links(source).items():
+        source_links.setdefault(joined.get(doc, doc), []).extend(
+            joined.get(target, target) for target in targets
+        )
+    nav_kind, nav_entries = _nav_entries(source)
     links = _link_compare(
-        _internal_links(source),
+        source_links,
         _internal_links(candidate),
         b_to_a,
         a_to_b,
         max_rows,
     )
     nav = _nav_compare(
-        _nav_entries(source),
+        (nav_kind, [(label, joined.get(t, t)) for label, t in nav_entries]),
         _nav_entries(candidate),
         b_to_a,
         max_rows,

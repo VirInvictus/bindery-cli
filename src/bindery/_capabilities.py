@@ -109,6 +109,16 @@ PROFILE_VARIANTS = (
 # and held (draft rules never force edits or strip legacy constructs).
 _ADVISORY_VERSION = (3, 4)
 
+# A script element that runs: no type, a JavaScript type, or a module. Any
+# other type marks a data block.
+_SCRIPT_RE = re.compile(
+    r"<(?:[\w.-]+:)?script(?=[\s/>])"
+    r"(?![^>]*\btype\s*=\s*[\"'](?!\s*(?:module|[a-z]+/(?:x-)?(?:java|ecma)script))"
+    r"[^\"'>])",
+    re.IGNORECASE,
+)
+_COMMENT_RE = re.compile(r"<!--.*?-->", re.DOTALL)
+
 _DOTTED_VERSION_RE = re.compile(r"[0-9]+(?:\.[0-9]+)*")
 
 
@@ -118,6 +128,11 @@ def _parse_version(declared: str) -> tuple[int, int] | None:
         return None
     major, minor, *_ = [*map(int, declared.split(".")), 0]
     return major, minor
+
+
+def runs_script(markup: str) -> bool:
+    """Whether a document holds a script element that a reader would run."""
+    return bool("script" in markup and _SCRIPT_RE.search(_COMMENT_RE.sub("", markup)))
 
 
 def classify_profile(book: Book) -> dict[str, Any]:
@@ -140,6 +155,8 @@ def classify_profile(book: Book) -> dict[str, Any]:
             if item.get("media-type"):
                 media_types.add(item.get("media-type"))
     propset = set(properties)
+    # EPUB 2 has no property to declare a script with, and EPUB 3 books forget.
+    scripted = "scripted" in propset or any(map(runs_script, book.docs.values()))
 
     # Grammar signals: a nav document marks EPUB 3 grammar even when the
     # version attribute disagrees; a guide element is EPUB 2 legacy
@@ -158,9 +175,11 @@ def classify_profile(book: Book) -> dict[str, Any]:
         holds.append(f"declared version {declared_raw} is outside EPUB 2 and 3")
     if len(book.rootfiles) > 1:
         holds.append(f"multiple rootfiles ({len(book.rootfiles)}): rendition ambiguity")
-    if "scripted" in propset:
+    if scripted:
         holds.append(
-            "scripted content declared: script payloads and DOM-dependent "
+            "scripted content "
+            + ("declared" if "scripted" in propset else "found")
+            + ": script payloads and DOM-dependent "
             "markup are frozen for surgery"
         )
     if "overlay" in propset or "application/smil+xml" in media_types:
@@ -203,7 +222,7 @@ def classify_profile(book: Book) -> dict[str, Any]:
         or "fixed-format-layout" in propset
     ):
         variants.append("fixed-layout")
-    if propset & {"scripted"}:
+    if scripted:
         variants.append("scripted")
     if propset & {"overlay"} or "application/smil+xml" in media_types:
         variants.append("overlays")
@@ -223,7 +242,7 @@ def classify_profile(book: Book) -> dict[str, Any]:
             "nav_properties_declared": "nav" in propset,
         },
         "features": {
-            "scripted": "scripted" in propset,
+            "scripted": scripted,
             "mathml": "mathml" in propset,
             "svg": "svg" in propset,
             "remote_resources": "remote-resources" in propset,
@@ -349,12 +368,13 @@ _REVIEWED_OPERATIONS: tuple[dict[str, Any], ...] = (
         "operation": "spine-restoration",
         "family": "reviewed-surgery",
         "issue": 316,
-        "summary": "restore misplaced, orphaned or missing navigation content",
-        "classification": "inspect-only",
-        "write_set": ["staged candidate archive (planned)"],
-        "edges": ["spine", "nav-toc", "ncx", "package-opf"],
-        "requires": "per-item review; missing source content is re-source, never invention",
-        "proof": "gate + verify verb + nav/NCX mapping evidence",
+        "summary": "restore, move or join documents in the reading order",
+        "classification": "supported-after-review",
+        "write_set": ["new candidate archive"],
+        "edges": ["spine", "references", "markup", "package-opf"],
+        "requires": "a structure plan bound to source sha256 with an approval per "
+        "changed document; missing source content is re-source, never invention",
+        "proof": "gate + verify verb on the staged candidate + location map",
     },
     {
         "operation": "differential-render",
@@ -405,6 +425,19 @@ _HOLD_EDGES: dict[str, tuple[str, ...]] = {
 # Recorded, but freezing nothing: a guide is legal in EPUB 3, and a book above
 # the stable baseline is still repaired by the stable rules.
 _RECORDED_HOLDS = ("legacy guide element", "advisory profile")
+
+
+# The holds `split` refuses. A wider set would stop splits that shipped
+# releases allow on books whose version declaration is merely unclear.
+SPLIT_REFUSALS = ("scripted content", "media overlays", "multiple rootfiles")
+
+
+def surgery_refusals(
+    profile: dict[str, Any], keys: tuple[str, ...] = tuple(_HOLD_EDGES)
+) -> list[str]:
+    """The profile's holds that stop a reviewed structural edit: by default,
+    every hold that freezes anything."""
+    return [hold for hold in profile["holds"] if any(key in hold for key in keys)]
 
 
 def effective_classification(row: dict[str, Any], profile: dict[str, Any]) -> str:

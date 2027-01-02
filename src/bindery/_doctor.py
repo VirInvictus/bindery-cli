@@ -65,6 +65,7 @@ _REVIEW_VERBS = (
     "inspect",
     "plan",
     "repair_plan",
+    "restructure",
     "search",
     "split",
     "verify",

@@ -93,10 +93,14 @@ class _HelpJsonAction(argparse.Action):
                     "unsearched); 1 could not open the book or write --json; 2 "
                     "usage (path is not a file, pattern does not compile)",
                     "plan": "draft: 0 written, 1 the book could not be read or "
-                    "the plan written; check: 0 valid, 1 invalid or unreadable; "
+                    "the plan written; structure: the same, and 1 for a book that "
+                    "cannot be restructured; check: 0 valid, 1 invalid or unreadable; "
                     "2 usage",
                     "split": "0 the new EPUB was written; 1 refused, or a file "
                     "could not be read or written; 2 usage (including an "
+                    "--output that exists)",
+                    "restructure": "0 the new EPUB was written; 1 refused, or a "
+                    "file could not be read or written; 2 usage (including an "
                     "--output that exists)",
                     "deltas": "0 compared; 1 the --json report could not be "
                     "written; 2 usage (including a missing record or one that "

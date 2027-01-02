@@ -34,6 +34,7 @@ from html.parser import HTMLParser
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from ._capabilities import SPLIT_REFUSALS, classify_profile, surgery_refusals
 from ._verify import VOID_TAGS
 
 if TYPE_CHECKING:
@@ -54,6 +55,7 @@ __all__ = [
     "load_plan",
     "validate_plan",
     "PlanError",
+    "approval_problem",
 ]
 
 
@@ -179,6 +181,7 @@ def draft_plan(
     cannot be split points: they are left out and counted."""
     if book.opf is None:
         raise PlanError("the book's package does not parse; nothing to plan against")
+    _refuse_unsafe(book)
     if doc not in book.spine:
         raise PlanError(f"{doc!r} is not a spine document of this book")
     _refuse_navigation(doc, book)
@@ -260,11 +263,14 @@ def validate_plan(plan: dict[str, Any], *, source_sha256: str, book: Book) -> li
     stays refused (spine order is the reading order); a plan may now
     name SEVERAL spine documents (the #292/#316 slice: restructure a
     monolith and a second flattened doc in one reviewed run)."""
+    if plan.get("kind", "split") != "split":
+        raise PlanError(f"this is a {plan['kind']} plan; `bindery restructure` runs it")
     if plan.get("source_sha256") != source_sha256:
         raise PlanError(
             "the plan's source_sha256 does not match this file: the plan is "
             "bound to the exact bytes it was authored against"
         )
+    _refuse_unsafe(book)
     splits = plan.get("splits")
     if not isinstance(splits, list) or not splits:
         raise PlanError(
@@ -297,6 +303,26 @@ def validate_plan(plan: dict[str, Any], *, source_sha256: str, book: Book) -> li
         planned.append(doc)
         _validate_split(split, book, where=f"{where}")
     return planned
+
+
+def approval_problem(row: dict[str, Any]) -> str | None:
+    """Why one planned change lacks a named person's approval, or None."""
+    if row.get("approved") is not True:
+        return (
+            " is not approved. A plan runs only on explicit approval of each "
+            "change; there is no approve-all."
+        )
+    approver = row.get("approver")
+    if not isinstance(approver, str) or not approver.strip():
+        return ".approver must name who approved it"
+    return None
+
+
+def _refuse_unsafe(book: Book) -> None:
+    """Scripts, synchronized audio, and a second package each depend on
+    positions or files a cut would change (#318)."""
+    if refusals := surgery_refusals(classify_profile(book), SPLIT_REFUSALS):
+        raise PlanError(f"this book cannot be split: {'; '.join(refusals)}")
 
 
 def _validate_split(split: dict[str, Any], book: Book, *, where: str) -> None:
@@ -356,15 +382,8 @@ def _validate_split(split: dict[str, Any], book: Book, *, where: str) -> None:
                 f"{where_b}: the offset sits at the start of the document "
                 "body; that boundary would cut an empty first chapter"
             )
-        if boundary.get("approved") is not True:
-            raise PlanError(
-                f"{where_b}: boundary is not approved. A split runs only "
-                "on explicit per-boundary human approval; there is no "
-                "approve-all."
-            )
-        approver = boundary.get("approver")
-        if not isinstance(approver, str) or not approver.strip():
-            raise PlanError(f"{where_b}.approver must name who approved it")
+        if problem := approval_problem(boundary):
+            raise PlanError(f"{where_b}{problem}")
         title = boundary.get("title")
         if not isinstance(title, str) or not title.strip():
             raise PlanError(f"{where_b}.title names the output chapter title")

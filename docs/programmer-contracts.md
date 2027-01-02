@@ -442,7 +442,8 @@ patchnotes entry that shipped it.
   exceptions. No text deletion in anchor unwrapping: character conservation is
   absolute. No auto-split of monolithic documents and no auto-trim of bloated ToCs
   (flag, and re-source). `bindery split` cuts only where a person approved each
-  boundary. No repair of corrupt archive entries (re-source). No PDF or
+  boundary, and `bindery restructure` changes the reading order only where a person
+  approved each row. No repair of corrupt archive entries (re-source). No PDF or
   DJVU work. `--add-img-alt` stays opt-in, because `alt=""` asserts "decorative".
   `defusedxml` stays declined: `safe_xml_parse` delivers the entity protection,
   and the vendored-plugin cost was the objection. The plugin never gates on
@@ -489,7 +490,8 @@ patchnotes entry that shipped it.
   issues; reclassify a row in the change that ships its verb). Never add a third hand-written copy of repair knowledge.
 - `effective_classification(row, profile)` REPORTS policy, it does not
   enforce it: the repair engine's acceptance bars, structural veto, and
-  protection refusals are unchanged. Holds only ever downgrade a row
+  protection refusals are unchanged. `surgery_refusals` is the enforcing half, and
+  every reviewed structural verb calls it before it drafts or runs a plan. Holds only ever downgrade a row
   toward the more restrictive end of `CLASSIFICATIONS`; a test pins the
   no-upgrade direction for every row. Hold matching is substring
   membership against the stable prefixes `classify_profile` writes;
