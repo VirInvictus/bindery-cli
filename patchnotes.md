@@ -1,5 +1,23 @@
 # bindery-cli Patch Notes
 
+## v1.54.0 (2027-01-02): List code samples and companion files
+
+`bindery listings BOOK` shows what a technical book presents as code, without printing the
+code itself (#322).
+
+- **Every listing in one place.** Each has its position, chapter, caption, line count, and a
+  digest of its exact text. The language and file name appear only when the book states
+  them.
+- **Guesses are marked.** A plain `pre`, text that only looks like code, and a picture of a
+  listing are reported as uncertain.
+- **Notes on what breaks copied code.** No-break spaces, curly quotes, tabs mixed with
+  spaces, line numbers in the text, and marks for wrapped lines.
+- **Sample files and links.** It lists files in the book that look like samples, links to
+  code sites and downloads, and links that are broken or unsafe. It opens none of them.
+- `--show L3` prints one listing that you choose.
+
+Suite: 2071 tests.
+
 ## v1.53.0 (2027-01-02): Split long documents that have no usable headings
 
 Some books arrive as one enormous file whose chapters are marked only by their look.

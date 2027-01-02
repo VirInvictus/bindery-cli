@@ -260,6 +260,7 @@ class TestHelpJson(unittest.TestCase):
                 "inspect",
                 "capabilities",
                 "verify",
+                "listings",
                 "search",
                 "plan",
                 "split",

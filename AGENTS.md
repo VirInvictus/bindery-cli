@@ -22,7 +22,7 @@ runs `python -m oceanstrip` is dead.
   every release they publish requires 3.14. The package floor is 3.12: a 3.12/3.13
   install supports repair, directory sweeps, observe, fast-sweep, doctor,
   config, `audit quality`, and the workbench verbs (`inspect`, `capabilities`,
-  `verify`, `search`, `plan`, `split`, `restructure`, `deltas`, `repair-plan`). The other audit
+  `verify`, `listings`, `search`, `plan`, `split`, `restructure`, `deltas`, `repair-plan`). The other audit
   modes, phase1, phase3, Calibre ID resolution via `library --id`,
   native format installation, and catalog-write recovery
   (`library --recover` / `--acknowledge-held`) use the full stack. `cli.py`
@@ -108,6 +108,7 @@ house convention for live-library-free testing across the Calibre CLI repos
 | `test_capabilities.py` | The workbench contract: profiles and holds, the matrix derived from the registry, which reviewed-surgery rows ship |
 | `test_verify.py` | The preservation proof: text alignment, markup, links, nav and NCX, images, split books, the strict gate |
 | `test_passages.py` | `search`: locators, bounds, and no match versus did not look |
+| `test_listings.py` | `listings` (#322): what is code and what is a guess, digests and notes, captions, companion files and links, and that no code is printed unasked |
 | `test_quality.py` | `audit quality`: profiles, fatal overrides, unknown conformance, determinism |
 | `test_splitplan.py` | `plan` and `split`: authoring, refusals, multi-document plans, reference remapping, boundary placement |
 | `test_monolith.py` | Splitting a document without usable headings (#292): the block evidence, continuations, the repeated wrapper, elements that depend on each other, and leaving a document whole |
@@ -242,6 +243,7 @@ implement.
 | `src/bindery/_capabilities.py` | The workbench contract (#318): profile detection, the operation matrix derived from the repair registry, the reviewed-surgery rows, the fixture plan |
 | `src/bindery/_verify.py` | `verify` (#314): the source and candidate preservation proof |
 | `src/bindery/_passages.py` | `search` (#313): bounded passage search and its coverage |
+| `src/bindery/_listings.py` | `listings` (#322): the inventory of code samples, companion files, and links to code |
 | `src/bindery/_quality.py` | `audit quality` (#288): the versioned rubric, profiles, and grade |
 | `src/bindery/_splitplan.py` | `plan` (#290): drafting and validating a split plan |
 | `src/bindery/_splitengine.py` | `split` (#291): executing a valid plan into a new candidate |

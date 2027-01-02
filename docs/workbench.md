@@ -10,6 +10,7 @@ stack.
 |---|---|
 | [`inspect`](#inspect-a-book) | Shows the package structure, contents, and references |
 | [`search`](#search-the-text) | Finds a passage and says where it is |
+| [`listings`](#list-code-samples) | Lists code samples, sample files, and links to code |
 | [`verify`](#prove-an-edit-kept-the-content) | Compares an original with an edited copy |
 | [`plan`, `split`](#split-a-long-document) | Cuts one long document into chapters at approved headings |
 | [`plan structure`, `restructure`](#fix-the-reading-order) | Puts back unlisted documents, moves or joins documents, and rebuilds the table of contents |
@@ -57,6 +58,37 @@ be read and count those skipped because the hit limit was reached.
 can take hours on ordinary text, so a regex search stops after 5 seconds. It
 keeps what it found and lists the documents it did not search. Search those again
 with a simpler pattern.
+
+## List code samples
+
+```sh
+bindery listings book.epub                    # every listing, without its code
+bindery listings book.epub --json list.json
+bindery listings book.epub --show L3          # print one listing
+```
+
+`listings` shows what a technical book presents as code: where each listing is, how
+many lines it has, and the caption, language, and file name if the book states them.
+It never guesses a language. Each listing has a kind:
+
+| Kind | Meaning |
+|---|---|
+| `code`, `pseudocode` | The markup or caption says so |
+| `transcript` | A terminal session: prompts, or a terminal class |
+| `input`, `output` | `kbd` and `samp` elements |
+| `verse`, `math` | Preformatted text that the markup says is not code |
+| `preformatted` | A plain `pre`. It could be code, a table, or a drawing |
+| `monospace` | Paragraphs that only look like code |
+| `image` | A picture with a listing caption |
+
+The last three are marked uncertain. Notes point out what can break copied code:
+no-break spaces, curly quotes, tabs mixed with spaces, line numbers inside the text,
+and marks for wrapped lines. Each listing has a digest of its exact text, so you can
+tell whether an edit changed one.
+
+The report also lists files in the book that look like samples, links to code sites and
+downloads, and links that are broken or unsafe, such as one to a file on your computer.
+Nothing is run, and no link is opened.
 
 ## Prove an edit kept the content
 

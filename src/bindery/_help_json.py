@@ -92,6 +92,9 @@ class _HelpJsonAction(argparse.Action):
                     "coverage says so, and lists what a slow --regex left "
                     "unsearched); 1 could not open the book or write --json; 2 "
                     "usage (path is not a file, pattern does not compile)",
+                    "listings": "0 listed, or the chosen listing was printed; 1 "
+                    "could not open the book or write --json; 2 usage (path is "
+                    "not a file, no listing has that id)",
                     "plan": "draft: 0 written, 1 the book could not be read or "
                     "the plan written; structure: the same, and 1 for a book that "
                     "cannot be restructured; check: 0 valid, 1 invalid or unreadable; "
