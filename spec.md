@@ -2344,6 +2344,33 @@ changes no default gates: the same epubcheck bars, the structural
 veto, and the verify verb all apply exactly as before; the plan only
 narrows what is allowed to run.
 
+## Command contracts and `bindery.api` (#323)
+
+`--help-json` carries `contracts`: one row per command, and one for `audit quality`, whose
+exit codes differ. A row states `effects` (from a fixed vocabulary, each with the flags that
+cause it and the flags it `needs`), `read_only`, `runs` (external programs), `exits` (each
+code as fixed outcome words), `json` (flag, top-level fields, version field),
+`incomplete_when`, and `limits`. No command uses the network or prompts. The prose
+`exit_contract` is unchanged.
+
+`bindery.api` is the public Python surface for programs: `inspect`, `capabilities`,
+`search`, `listings`, `quality`, `audit`, `validate`, `verify`, `render`, and `deltas`.
+
+- **Source.** A path and a SHA-256. The call copies the file into a private temporary
+  folder, refuses anything but a regular file of at most 2 GiB, and works on the copy only
+  if its digest matches (`stale` otherwise).
+- **Result.** `status` is `done`, `stale`, `refused`, `unavailable`, `timeout`, `too-large`,
+  or `failed`. `data` is present only for `done`. `clean` is true only when the call judges,
+  nothing was found, and `incomplete` is empty. A found problem is `False` even when the
+  check was incomplete.
+- **No side effects.** There is no call that repairs, tags, installs, configures, or writes
+  a report, and no option to skip validation. Calls print nothing. Results carry no
+  terminal codes, and `to_json` is ASCII.
+- **Same engine.** Each call uses the command's own code and default thresholds. `deltas`
+  is stricter than the command: a report without `messages` is refused.
+
+Both are additive within their `contract_version` and `api_version`.
+
 ## Workbench report destinations
 
 `audit quality`, `search`, `deltas`, `repair-plan`, `plan draft`, `plan structure`,

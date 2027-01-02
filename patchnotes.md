@@ -1,5 +1,25 @@
 # bindery-cli Patch Notes
 
+## v1.56.0 (2027-01-02): Describe every command's effects and results for programs
+
+A program that runs Bindery can now find out what a command will change before it runs
+one, and can tell "nothing found" from "not checked" (#323).
+
+- **A table of effects.** `bindery --help-json` lists, for each command, what it can change
+  and which flags cause it, what each exit code can mean, its JSON fields, and the fields
+  that say an answer is incomplete.
+- **A Python module.** `bindery.api` has typed calls to inspect, search, audit, validate,
+  and compare books. They only read: nothing is repaired, tagged, installed, or saved.
+- **Exact bytes.** You name a file and its digest. Each call works on a private copy, and
+  says `stale` if the file has changed.
+- **No false all-clear.** A missing validator, a timeout, an unreadable report, and a
+  partly checked book each have their own answer. None of them is `clean`.
+
+Existing commands, exit codes, and JSON fields are unchanged. See
+[docs/api.md](https://github.com/VirInvictus/bindery-cli/blob/main/docs/api.md).
+
+Suite: 2109 tests.
+
 ## v1.55.0 (2027-01-02): Compare how pages look before and after an edit
 
 An edit can keep every word and still change the page: a cut can restart list numbers,
