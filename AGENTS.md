@@ -17,14 +17,14 @@ runs `python -m oceanstrip` is dead.
 ## Hard constraints
 
 - **Minimal dependencies.** Runtime deps are exactly `tqdm` (progress), `vir-tui`
-  (shared TUI rendering, `>=2.8.0`) and `cquarry` (read-only Calibre `metadata.db`
+  (shared TUI rendering, `>=2.20.0`) and `cquarry` (read-only Calibre `metadata.db`
   access and opt-in writes, `>=3.15.0`). The last two carry `; python_version >= '3.14'` markers because
   every release they publish requires 3.14. The package floor is 3.12: a 3.12/3.13
   install supports repair, directory sweeps, observe, fast-sweep, doctor,
   config, `audit quality`, and the workbench verbs (`inspect`, `capabilities`,
   `verify`, `render`, `listings`, `search`, `plan`, `split`, `restructure`, `deltas`, `repair-plan`). The other audit
   modes, phase1, phase3, Calibre ID resolution via `library --id`,
-  native format installation, and catalog-write recovery
+  native format installation, `review`, and catalog-write recovery
   (`library --recover` / `--acknowledge-held`) use the full stack. `cli.py`
   reports missing stack modules through its dispatch guard. `html5lib`
   is the one approved heavy-parsing exception, imported lazily and used only by
@@ -117,6 +117,7 @@ house convention for live-library-free testing across the Calibre CLI repos
 | `test_contents.py` | The `contents` and `mappings` of a structure plan (#316): one approved list written to the nav document and the NCX, tables a book lacks, broken guide, landmark, and page-list targets, and how `verify` compares each table |
 | `test_effects.py` | The command contracts in `--help-json` (#323): every command and writing flag covered, and the stated effects and fields checked against real runs |
 | `test_api.py` | `bindery.api` (#323): the statuses, exact bytes, what is never called clean, and that calls only read |
+| `test_review.py` | `review` (#317): only accepted rows are applied, the command line builds the same copy, cancellation, the separate install and its refusals, a small real terminal |
 | `test_deltas.py` | `deltas` and repair plans: classification, unmasking, consent, drafts from validator reports, the `repair --plan` gate |
 | `test_upgrade.py` | The 2.0-C readiness ports: the guide-to-landmark map and the root `xml:lang` to `lang` sync |
 | `test_fastsweep.py` | The fast-sweep module: the `.caltrash` exclusion, the classpath, the summary aggregation, and the JEP 330 run (skipped without a Java toolchain) |
@@ -256,6 +257,7 @@ implement.
 | `src/bindery/_contents.py` | The table-of-contents half of a structure plan (#316): the draft's evidence, the checks, and the nav, NCX, and reference edits |
 | `src/bindery/api.py` | The typed read-only calls for other programs (#323). Public, and additive only |
 | `src/bindery/_effects.py` | The command contracts that `--help-json` prints (#323). A new command or writing flag needs its row here |
+| `src/bindery/_review.py` | `review` (#317): the terminal decisions, the edited copy, and the separate install. Builds only through the `repair`, `split`, and `restructure` commands |
 | `src/bindery/_deltas.py` | `deltas`, `repair-plan` and its drafts from validator reports, and the `repair --plan` gate (#315, #383) |
 | `src/bindery/_audit_report.py`, `src/bindery/_audit_sections.py` | Verdict lines and the JSON report; the library console sections and the `_LazyUI` proxy |
 | `src/bindery/observe.py` | The whole-library census harness and the `.observe` artifact |

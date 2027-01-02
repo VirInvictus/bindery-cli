@@ -767,6 +767,34 @@ def run_epubcheck(
     return None
 
 
+def epubcheck_record(path: Path) -> tuple[CheckResult, dict]:
+    """The counts and EPUBCheck's whole JSON report, for a reader of its codes.
+    Raises OracleFailure or OracleTimeout; there is no fallback to counts alone."""
+    timeout = oracle_timeout_for(path)
+    for _attempt in range(2):
+        try:
+            out = subprocess.run(
+                ["epubcheck", str(path.absolute()), "--json", "-"],
+                capture_output=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=timeout,
+                env=_english_locale_env(),
+                check=False,
+            )
+        except subprocess.TimeoutExpired:
+            continue
+        except (OSError, UnicodeError) as e:
+            raise OracleFailure(f"epubcheck did not run ({type(e).__name__})") from e
+        counts = _counts_from_json(out.stdout)
+        if counts is None or not isinstance(
+            (record := json.loads(out.stdout)).get("messages"), list
+        ):
+            raise OracleFailure("epubcheck gave no usable JSON report")
+        return counts, record
+    raise OracleTimeout(f"epubcheck timed out twice at {timeout}s on {path}")
+
+
 def gate(before: CheckResult, after: CheckResult) -> str:
     """Classify a repair: 'accept', 'partial', 'reject', or 'noop'.
 

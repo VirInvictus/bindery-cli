@@ -1,5 +1,27 @@
 # bindery-cli Patch Notes
 
+## v1.57.0 (2027-01-02): Review and approve repairs in the terminal
+
+`bindery review BOOK` goes through a book's possible repairs one by one, applies what you
+accept to a copy, and replaces the book only when you ask in a second step (#317).
+
+- **Only repairs that matter.** It offers a repair if it fits something the validator found
+  and changes something in this book. Each has an explanation and a diff.
+- **Plans too.** `--plan FILE` goes through the cuts of a split plan or the changes of a
+  structure plan.
+- **Nothing is assumed.** A row that you did not accept is not applied. Cancelling writes
+  nothing.
+- **The copy is checked.** You see the validator's counts before and after, what each
+  repair cleared, and whether any content was lost. A copy that fails a check cannot be
+  installed.
+- **Installing is separate.** `--install --backup DIR` builds the copy again, compares it
+  with the one you reviewed, asks you to type `INSTALL`, and keeps the original.
+
+Reviewing needs Python 3.14 and a terminal. The `vir-tui` requirement rises from 2.8.0 to
+2.20.0.
+
+Suite: 2131 tests.
+
 ## v1.56.0 (2027-01-02): Describe every command's effects and results for programs
 
 A program that runs Bindery can now find out what a command will change before it runs

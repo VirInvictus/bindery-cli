@@ -67,6 +67,7 @@ saves a report. It prints nothing and uses no network. `to_json()` gives ASCII J
 - `json`: the flag that gives JSON, its main fields, and the field with its version.
 - `incomplete_when`: fields that say the answer does not cover everything.
 - `runs`: the other programs it may start.
+- `prompts`: true only for `review`, where a person decides.
 - `limits`: fixed caps.
 
 Names and meanings are only added to, never changed, within one `contract_version` or

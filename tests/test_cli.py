@@ -5490,6 +5490,7 @@ class TestLibraryRecoveryMode(unittest.TestCase):
             plan = [{"tx_id": "b", "verdict": "held", "reasons": ["no marker"]}]
             out, err = io.StringIO(), io.StringIO()
             with (
+                mock.patch("bindery.cli._calibre_running", return_value=False),
                 mock.patch("bindery.library.recover_interrupted", return_value=reports),
                 mock.patch("bindery.library.recovery_plan", return_value=plan),
                 redirect_stdout(out),

@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "bindery-cli"
-version = "1.56.0"
+version = "1.57.0"
 description = "EPUB inspection, quality assessment, repair, verification and restructuring workbench. Validator-gated fixes, reviewed repair and split plans, library-wide audits, JSON reports, guarded Calibre replacement and an import plugin."
 readme = "README.md"
 classifiers = [
@@ -33,7 +33,7 @@ authors = [
 # message (cli.py's dispatch guard) instead of installing at all.
 dependencies = [
   "tqdm",
-  "vir-tui>=2.8.0; python_version >= '3.14'",
+  "vir-tui>=2.20.0; python_version >= '3.14'",
   "cquarry>=3.15.0; python_version >= '3.14'",
 ]
 

@@ -119,6 +119,7 @@ def _doctor_capabilities(diagnosis: dict) -> dict:
         "audit": capability(core, full),
         "calibre_library_id": capability(core, full, catalogue, oracle),
         "calibre_install": capability(core, full, catalogue, oracle),
+        "review": capability(core, full, oracle),
         "run_phase1": capability(core, full, oracle),
         "run_phase3": capability(core, full, catalogue, oracle),
         **{name: capability(core) for name in _REVIEW_VERBS},
