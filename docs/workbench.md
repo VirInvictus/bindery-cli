@@ -12,6 +12,7 @@ stack.
 | [`search`](#search-the-text) | Finds a passage and says where it is |
 | [`listings`](#list-code-samples) | Lists code samples, sample files, and links to code |
 | [`render`](#compare-how-the-pages-look) | Compares how the same text looks before and after an edit |
+| [`review`](#review-in-the-terminal) | Goes through repairs or plan changes one by one, then builds and installs the result |
 | [`verify`](#prove-an-edit-kept-the-content) | Compares an original with an edited copy |
 | [`plan`, `split`](#split-a-long-document) | Cuts one long document into chapters at approved headings |
 | [`plan structure`, `restructure`](#fix-the-reading-order) | Puts back unlisted documents, moves or joins documents, and rebuilds the table of contents |
@@ -384,6 +385,43 @@ in `--consent`. Bindery's default fixes run in every repair, so a report made af
 a plain `bindery repair` gives a shorter draft.
 
 An epubveri report works too: `epubveri -i book.epub --format json > report.json`.
+
+## Review in the terminal
+
+```sh
+bindery review book.epub --work review/ --reviewer "Your Name"
+bindery review book.epub --work review/ --reviewer "Your Name" --plan plan.json
+bindery review ~/Library --id 42 --work review/ --reviewer "Your Name"
+```
+
+`review` needs a terminal and Python 3.14. It shows the book's contents and what the
+validator found, then a list to decide on:
+
+- **Without `--plan`:** the repairs that fit a finding and change something in this book.
+  Each has its explanation, the files it changes, and a diff.
+- **With `--plan`:** the cuts in a split plan, or the changes in a structure plan.
+
+Use `a` to accept, `r` to reject, `d` to defer, `v` for details, `Tab` for the diff, `c` to
+finish, and `q` to cancel. Only accepted rows are applied. A structure plan describes one
+new order, so it needs every row accepted.
+
+The edited copy goes into the `--work` folder with the plan, the validator reports before
+and after, and the content check. The original is not touched. The copy is **on hold** if
+it still has fatal errors, has more errors than before, or lost content. A repair that
+removes content on purpose, and that you accepted, does not count as a loss.
+
+Installing is a separate step:
+
+```sh
+bindery review book.epub --work review/ --install --backup backups/
+```
+
+Bindery builds the copy again and repeats every check. It goes on only if the result is
+byte for byte the copy you reviewed and the book has not changed since. Then it asks you to
+type `INSTALL`, saves the original in the backup folder, and replaces the book.
+
+The saved `plan.json` is an ordinary plan, so `repair --plan`, `split`, and `restructure`
+give the same result.
 
 ## Compare two validator reports
 

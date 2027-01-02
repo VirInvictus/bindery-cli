@@ -2350,7 +2350,7 @@ narrows what is allowed to run.
 exit codes differ. A row states `effects` (from a fixed vocabulary, each with the flags that
 cause it and the flags it `needs`), `read_only`, `runs` (external programs), `exits` (each
 code as fixed outcome words), `json` (flag, top-level fields, version field),
-`incomplete_when`, and `limits`. No command uses the network or prompts. The prose
+`incomplete_when`, and `limits`. No command uses the network, and only `review` prompts. The prose
 `exit_contract` is unchanged.
 
 `bindery.api` is the public Python surface for programs: `inspect`, `capabilities`,
@@ -2370,6 +2370,33 @@ code as fixed outcome words), `json` (flag, top-level fields, version field),
   is stricter than the command: a report without `messages` is refused.
 
 Both are additive within their `contract_version` and `api_version`.
+
+## Review subcommand (#317)
+
+`bindery review PATH --work DIR --reviewer NAME [--plan FILE] [--id N]` fills in a plan from
+a person's decisions and builds an edited copy. `--install --backup DIR` replaces the book
+with that copy in a later run. It needs the full stack and a terminal: without one it exits
+2, so no program can consent by accident.
+
+- **Rows.** Without `--plan`, the repairs that `repair-plan --from-validator` would select or
+  offer, less those that change nothing in this book, each tried alone on a scratch copy.
+  With `--plan`, each change that needs an approval.
+- **Consent.** Only an accepted row enters the plan, with the reviewer's name. Pending,
+  rejected, and deferred rows are recorded and not applied. A structure plan needs every
+  row. Cancelling, or accepting nothing, writes nothing.
+- **Building.** The real `repair --plan`, `split`, or `restructure` command builds the copy
+  from the saved plan. It is `ready` only if it has no fatal errors, is no worse by
+  `validate.no_worse`, and `verify` finds no loss (unless an accepted repair is lossy).
+- **Files.** `plan.json`, `candidate.epub`, `build.json`, `before.json`, `after.json`,
+  `deltas.json`, `verify.json`, and `review.json`, which binds their digests. DIR must be new
+  or empty, and outside a Calibre library.
+- **Install.** Refused unless the book, the plan, and the copy have the recorded digests and
+  the review was ready. The copy is built and checked again, and must have the same digest.
+  The person types `INSTALL`. The original goes to the backup folder, outside the library,
+  and the book is replaced atomically. It changes only the file, as `library --apply` does.
+
+Exit codes: 0 finished, stopped, or cancelled; 1 the copy did not pass or a step failed; 2
+usage or no terminal.
 
 ## Workbench report destinations
 

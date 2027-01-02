@@ -237,6 +237,16 @@ class ValidatorReport:
     findings: dict[str, Finding]
 
 
+def epubveri_messages(items: list[Any]) -> list[Any]:
+    """epubveri's findings in the shape of EPUBCheck's messages."""
+    return [
+        {**item, "locations": [{"path": item.get("location")}]}
+        if isinstance(item, dict)
+        else item
+        for item in items
+    ]
+
+
 def read_validator_report(record: Any) -> ValidatorReport:
     """The report behind a draft: EPUBCheck's `--json` file, or epubveri's JSON for
     one book. Anything that names no codes or no validator version is a ValueError."""
@@ -259,16 +269,7 @@ def read_validator_report(record: Any) -> ValidatorReport:
         oracle = "epubveri"
         version = record.get("tool_version")
         file = entry.get("path")
-        findings = findings_from_record(
-            {
-                "messages": [
-                    {**item, "locations": [{"path": item.get("location")}]}
-                    if isinstance(item, dict)
-                    else item
-                    for item in items
-                ]
-            }
-        )
+        findings = findings_from_record({"messages": epubveri_messages(items)})
     else:
         raise ValueError(
             "not a full validator report; write one with `epubcheck BOOK --json "

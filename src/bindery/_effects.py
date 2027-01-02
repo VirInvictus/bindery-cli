@@ -71,6 +71,7 @@ def _command(
     version_field: str | None = "version",
     incomplete: list[str] | None = None,
     limits: dict[str, int] | None = None,
+    prompts: bool = False,
 ) -> dict[str, Any]:
     return {
         "command": name,
@@ -81,7 +82,7 @@ def _command(
         ),
         "runs": runs or [],
         "network": False,
-        "prompts": False,
+        "prompts": prompts,
         "exits": exits,
         # How to get JSON, its top-level fields, and the field that dates it.
         "json": {
@@ -314,6 +315,24 @@ def command_contracts() -> list[dict[str, Any]]:
                 fields=[*envelope, "source", "plan_sha256", "candidate", "result"],
             )
             for name in ("split", "restructure")
+        ),
+        _command(
+            "review",
+            [
+                "one EPUB, or a Calibre library and a book id",
+                "a split or structure plan",
+            ],
+            {
+                "0": ["done", "written"],
+                "1": ["refused", "unreadable", "unwritable", "unavailable", "loss"],
+                "2": ["usage"],
+            },
+            _effect("new-file", ["--work"]),
+            _effect("book", ["--install"], ["--work", "--backup"]),
+            _effect("backup", ["--backup"], ["--install"]),
+            runs=_ORACLE,
+            json=None,
+            prompts=True,
         ),
         _command(
             "deltas",

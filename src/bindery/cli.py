@@ -79,6 +79,7 @@ from ._reports import (
     write_json_report,
     write_text,
 )
+from ._review import run_review
 from ._ui import available_themes as _ui_available_themes
 from ._ui import configure_theme as _ui_configure_theme
 from ._ui import tqdm
@@ -2794,6 +2795,49 @@ def build_parser() -> argparse.ArgumentParser:
         help="write the digest-bound envelope as JSON to FILE",
     )
     search.set_defaults(func=run_search)
+
+    review = sub.add_parser(
+        "review",
+        help="decide on repairs or plan changes in the terminal, then install the result separately (#317)",
+        description="Review one book in the terminal. Without --plan, it offers the "
+        "repairs that can clear what the validator found, each with its "
+        "explanation and a diff. With --plan, it goes through the changes in a "
+        "split or structure plan. Only what you accept is applied, to a copy "
+        "in the --work folder, and the original is not touched. To replace the "
+        "book, run it again with --install and --backup: it builds and checks the "
+        "copy again, and asks you to type INSTALL. Needs a terminal and "
+        "Python 3.14. Exit codes: 0 finished, stopped, or cancelled, 1 the copy "
+        "did not pass or a step failed, 2 usage.",
+    )
+    review.add_argument("path", help="the EPUB file, or a Calibre library with --id")
+    review.add_argument(
+        "--work",
+        metavar="DIR",
+        required=True,
+        help="a new or empty folder for the plan, the copy, and the reports. With "
+        "--install, the folder of the review",
+    )
+    review.add_argument(
+        "--reviewer", metavar="NAME", default="", help="who decides, for the plan"
+    )
+    review.add_argument(
+        "--plan", metavar="FILE", help="review this split or structure plan"
+    )
+    review.add_argument(
+        "--id", type=int, metavar="N", help="the book with this Calibre id"
+    )
+    review.add_argument(
+        "--install",
+        action="store_true",
+        help="replace the book with the copy that was reviewed",
+    )
+    review.add_argument(
+        "--backup",
+        metavar="DIR",
+        help="with --install: keep the original here, outside the library",
+    )
+    _add_oracle_option(review)
+    review.set_defaults(func=run_review)
 
     plan = sub.add_parser(
         "plan",

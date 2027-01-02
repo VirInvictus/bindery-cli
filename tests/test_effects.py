@@ -60,8 +60,8 @@ class TestTable(unittest.TestCase):
     def test_every_flag_that_writes_is_declared(self):
         writes = {
             "--acknowledge-held", "--apply-lossy", "--backup", "--backup-inplace",
-            "--install-to-calibre", "--locations", "--manual-list", "--oracle-out",
-            "--out", "--output", "--receipts", "--recover", "--screenshots", "--tag",
+            "--install", "--install-to-calibre", "--locations", "--manual-list", "--oracle-out",
+            "--out", "--output", "--receipts", "--recover", "--screenshots", "--tag", "--work",
         }  # fmt: skip
         for name, parser in parsers().items():
             flags = {o for a in parser._actions for o in a.option_strings}
@@ -88,6 +88,10 @@ class TestTable(unittest.TestCase):
             with self.subTest(name):
                 # argparse exits 2 for every command, said or not
                 self.assertEqual(said - {"2"}, set(row["exits"]) - {"2"}, text)
+
+    def test_only_the_review_asks_a_person(self):
+        asking = {name for name, row in ROWS.items() if row["prompts"]}
+        self.assertEqual(asking, {"review"})
 
     def test_success_never_claims_a_clean_book(self):
         for name in ("repair", "observe", "fast-sweep", "audit quality", "inspect"):
