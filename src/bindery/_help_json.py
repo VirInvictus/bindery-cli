@@ -6,7 +6,10 @@ import argparse
 import json
 
 from . import __version__
+from ._effects import CONTRACT_VERSION, EFFECTS, OUTCOMES, command_contracts
 from ._repair_options import _REPAIR_SPECS
+from .api import API_VERSION, STATUSES
+from .api import __all__ as API_CALLS
 
 
 class _HelpJsonAction(argparse.Action):
@@ -129,6 +132,18 @@ class _HelpJsonAction(argparse.Action):
                 "library --apply --recover",
                 "library --acknowledge-held TX --apply",
             ],
+            "contracts": {
+                "contract_version": CONTRACT_VERSION,
+                "effects": EFFECTS,
+                "outcomes": OUTCOMES,
+                "commands": command_contracts(),
+            },
+            "api": {
+                "module": "bindery.api",
+                "api_version": API_VERSION,
+                "statuses": STATUSES,
+                "calls": [name for name in API_CALLS if name.islower()],
+            },
             "subcommands": [],
             "repair_reference": [
                 {

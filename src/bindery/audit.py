@@ -677,6 +677,41 @@ def _book_verdicts(
         yield (key, *analyzer.format_verdict(result, options))
 
 
+def _audit_into(
+    record: dict,
+    book: Book,
+    analyzers: list[tuple[str, AnalyzerSpec]],
+    options: _AuditOptions,
+    spine: dict,
+) -> list[tuple[str, bool, str, list[str]]]:
+    """Run the analyzers over one loaded book, fold the verdicts into its
+    record, and return the ones to display. The record always has an archive
+    and a spine verdict; a silent spine is not displayed. emptytext is absent
+    when the archive verdict owns the story."""
+    corrupt = analyze_corrupt(book)
+    results: dict[str, dict] = {}
+    verdicts = list(_book_verdicts(book, analyzers, options, corrupt, results))
+    verdicts.append(("archive", *_corrupt_verdict(corrupt)))
+    if spine["class"] != "ok":
+        verdicts.append(("spine", *_spine_verdict(spine)))
+    for key, problem, status, lines in verdicts:
+        _record_verdict(record, key, (problem, status, lines), result=results.get(key))
+    if "spine" not in record["verdicts"]:
+        _record_verdict(record, "spine", (False, "OK", []))
+    return verdicts
+
+
+def audit_book(book: Book, selected: list[str]) -> dict:
+    """One loaded book's audit record at the default thresholds."""
+    options = _AuditOptions(
+        DEFAULT_MIN_CHARS, DEFAULT_THIN_CHARS, DEFAULT_MAX_DOC_CHARS
+    )
+    record: dict = {"status": "clean", "verdicts": {}}
+    spine = spine_integrity(book)
+    _audit_into(record, book, _selected_analyzers(selected), options, spine)
+    return record
+
+
 def _taggable_verdict(problem: bool, status: str) -> bool:
     return problem and status != "FIXED-LAYOUT"
 
@@ -725,34 +760,8 @@ def run_directory(
             record["error"] = f"{type(e).__name__}: {e}"
             continue
 
-        corrupt_r = analyze_corrupt(book)
-        results: dict[str, dict] = {}
-        verdicts = list(_book_verdicts(book, analyzers, options, corrupt_r, results))
-        book_problems = any(problem for _, problem, _, _ in verdicts)
-
-        if corrupt_r["n"]:
-            book_problems = True
-        problem, status, lines = _corrupt_verdict(corrupt_r)
-        if problem:
-            book_problems = True
-        verdicts.append(("archive", problem, status, lines))
-
-        if spine_r["class"] != "ok":
-            problem, status, lines = _spine_verdict(spine_r)
-            if problem:
-                book_problems = True
-            verdicts.append(("spine", problem, status, lines))
-
-        # JSON record: the display verdicts; the spine verdict backfilled OK
-        # when it was silent (the archive verdict is always present now).
-        # emptytext stays absent when the archive verdict owns the story.
-        for key, problem, status, lines in verdicts:
-            _record_verdict(
-                record, key, (problem, status, lines), result=results.get(key)
-            )
-        if "spine" not in record["verdicts"]:
-            _record_verdict(record, "spine", (False, "OK", []))
-        if book_problems:
+        verdicts = _audit_into(record, book, analyzers, options, spine_r)
+        if record["status"] == "problem":
             # the console counter counts books (one line each), matching
             # summary.problems, which counts records
             problems += 1
@@ -886,29 +895,8 @@ def run_single(
 
     tag_display = tags[0] if tags else "?"
     print(f"Auditing #{book_id} [{tag_display}] {title}\n  {path}\n")
-    problems = 0
     multi = len(selected) > 1
-    corrupt_r = analyze_corrupt(book)
-    single_results: dict[str, dict] = {}
     options = _AuditOptions(min_chars, thin_chars, max_doc_chars, expected)
-    verdicts = list(
-        _book_verdicts(
-            book, _selected_analyzers(selected), options, corrupt_r, single_results
-        )
-    )
-    problems = sum(problem for _, problem, _, _ in verdicts)
-
-    problem, status, lines = _corrupt_verdict(corrupt_r)
-    if problem:
-        problems += 1
-    verdicts.append(("archive", problem, status, lines))
-
-    if spine_r["class"] != "ok":
-        problem, status, lines = _spine_verdict(spine_r)
-        if problem:
-            problems += 1
-        verdicts.append(("spine", problem, status, lines))
-
     record: dict = {
         "id": book_id,
         "title": title,
@@ -916,12 +904,10 @@ def run_single(
         "status": "clean",
         "verdicts": {},
     }
-    for key, problem, status, lines in verdicts:
-        _record_verdict(
-            record, key, (problem, status, lines), result=single_results.get(key)
-        )
-    if "spine" not in record["verdicts"]:
-        _record_verdict(record, "spine", (False, "OK", []))
+    verdicts = _audit_into(
+        record, book, _selected_analyzers(selected), options, spine_r
+    )
+    problems = sum(problem for _, problem, _, _ in verdicts)
     json_ok = True
     if json_path is not None:
         json_ok = write_audit_json(

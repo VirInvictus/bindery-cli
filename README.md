@@ -72,6 +72,11 @@ bindery repair ./synthetic-epubs/sample.epub --json repair-preview.json
 bindery library ./synthetic-epubs --sweep --limit 5 --json library-preview.json
 ```
 
+- From Python, `bindery.api` has typed, read-only calls for inspecting, auditing, and
+  validating a book. See
+  [docs/api.md](https://github.com/VirInvictus/bindery-cli/blob/main/docs/api.md).
+- `--help-json` says what each command can change, which flags cause it, and what each
+  exit code means. Exit 0 does not always mean a clean book.
 - Read the per-verb exit contracts in `--help-json`. `doctor --json` writes
   one JSON object to stdout and exits 0 even if a prerequisite is missing.
   Inspect `repair_oracle.available` and `capabilities.repair.ready` before a

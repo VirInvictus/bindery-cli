@@ -115,6 +115,8 @@ house convention for live-library-free testing across the Calibre CLI repos
 | `test_monolith.py` | Splitting a document without usable headings (#292): the block evidence, continuations, the repeated wrapper, elements that depend on each other, and leaving a document whole |
 | `test_structure.py` | `plan structure` and `restructure` (#316): restoring, moving and joining documents, the refusals, the books no structural edit accepts, and `verify --locations` |
 | `test_contents.py` | The `contents` and `mappings` of a structure plan (#316): one approved list written to the nav document and the NCX, tables a book lacks, broken guide, landmark, and page-list targets, and how `verify` compares each table |
+| `test_effects.py` | The command contracts in `--help-json` (#323): every command and writing flag covered, and the stated effects and fields checked against real runs |
+| `test_api.py` | `bindery.api` (#323): the statuses, exact bytes, what is never called clean, and that calls only read |
 | `test_deltas.py` | `deltas` and repair plans: classification, unmasking, consent, drafts from validator reports, the `repair --plan` gate |
 | `test_upgrade.py` | The 2.0-C readiness ports: the guide-to-landmark map and the root `xml:lang` to `lang` sync |
 | `test_fastsweep.py` | The fast-sweep module: the `.caltrash` exclusion, the classpath, the summary aggregation, and the JEP 330 run (skipped without a Java toolchain) |
@@ -183,7 +185,7 @@ the change. Prose on what changed and why follows, ending with
   `tests/test_repairs_doc.py`. It is the same text `--help-repairs` prints. Never
   edit it by hand. Edit the table, then re-run the script, in any change that touches
   a flag's short or long text.
-- **docs/audits.md**, **docs/plugin.md**, and **docs/workbench.md** (the single-book
+- **docs/audits.md**, **docs/plugin.md**, **docs/api.md**, and **docs/workbench.md** (the single-book
   review verbs) are hand-written reference detail.
 - **spec.md** is the contract: present-tense behavior, never stale. A behavior change
   that ships without its spec line is an incomplete change.
@@ -252,6 +254,8 @@ implement.
 | `src/bindery/_splitengine.py` | `split` (#291): executing a valid plan into a new candidate |
 | `src/bindery/_structure.py` | `plan structure` and `restructure` (#316): the reading-order plan, its checks, and the candidate it writes |
 | `src/bindery/_contents.py` | The table-of-contents half of a structure plan (#316): the draft's evidence, the checks, and the nav, NCX, and reference edits |
+| `src/bindery/api.py` | The typed read-only calls for other programs (#323). Public, and additive only |
+| `src/bindery/_effects.py` | The command contracts that `--help-json` prints (#323). A new command or writing flag needs its row here |
 | `src/bindery/_deltas.py` | `deltas`, `repair-plan` and its drafts from validator reports, and the `repair --plan` gate (#315, #383) |
 | `src/bindery/_audit_report.py`, `src/bindery/_audit_sections.py` | Verdict lines and the JSON report; the library console sections and the `_LazyUI` proxy |
 | `src/bindery/observe.py` | The whole-library census harness and the `.observe` artifact |
