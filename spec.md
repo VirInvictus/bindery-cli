@@ -395,11 +395,13 @@ default values do not count.
 - **`--fix-nav-aria-name`** (EPUB 3) carries the name a `nav` in the navigation
   document holds in `aria-label` or `aria-labelledby` into the same nav's `title`.
   EPUBCheck 5.4.0 rejects both ARIA attributes on a `nav` there and allows only
-  `aria-expanded`, while `title` is allowed and supplies the same author-level name,
+  `aria-expanded`, while `title` is allowed and supplies an author-level fallback name,
   so the name moves rather than being dropped and the RSC-005 clears (issue #409).
   One nav at a time, and only an unambiguous name: the nav carries exactly one of the
   two attributes and no `title` yet, every `aria-labelledby` token resolves to exactly
-  one element with text of its own, and the name is short enough to be a name. A
+  one element with a plain text label and only unadorned inline formatting, and the
+  name is short enough to be a name. Explicitly named or hidden targets, rich
+  markup and CSS that may hide or generate label text are left alone. A
   missing or duplicated target, a reference to the nav itself or to one of its
   ancestors, an existing `title`, both attributes at once, and a document with a
   `script` or a stylesheet that selects on these attributes are left for a person.

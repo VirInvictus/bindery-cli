@@ -1462,6 +1462,48 @@ class TestNavAriaName(unittest.TestCase):
         self.assertEqual(n, 1)
         self.assertIn('title="Contents and index"', out)
 
+    def test_decoded_entities_are_escaped_in_title(self):
+        from xml.etree import ElementTree as ET
+
+        for body, expected in (
+            ('<nav aria-label="A &amp; B &lt;x&gt;"/>', "A & B <x>"),
+            ('<nav aria-label="&quot;A&apos;s &amp; B&quot;"/>', '"A\'s & B"'),
+            (
+                '<nav aria-labelledby="x"><h1 id="x">A &amp; B &lt;x&gt;</h1></nav>',
+                "A & B <x>",
+            ),
+        ):
+            with self.subTest(body=body):
+                out, n = self._run(body)
+                self.assertEqual(n, 1)
+                nav = ET.fromstring(out).find(".//{http://www.w3.org/1999/xhtml}nav")
+                self.assertEqual(nav.get("title"), expected)
+
+    def test_inline_text_preserves_adjacency(self):
+        out, n = self._run(
+            '<nav aria-labelledby="x"><h1 id="x">Wi<em>ki</em> &amp; More</h1></nav>'
+        )
+        self.assertEqual(n, 1)
+        self.assertIn('title="Wiki &amp; More"', out)
+
+    def test_ambiguous_accessible_names_are_left_alone(self):
+        for label in (
+            '<h1 id="x" aria-label="Else">Text</h1>',
+            '<h1 id="x">A<span aria-hidden="true"> hidden</span></h1>',
+            '<h1 id="x">A<img alt="image" src="a.png"/></h1>',
+            '<h1 id="x"><span style="display:none">Hidden</span>Text</h1>',
+            '<a name="x">Legacy named anchor</a>',
+        ):
+            with self.subTest(label=label):
+                body = '<nav aria-labelledby="x">' + label + "</nav>"
+                self.assertEqual(self._run(body)[1], 0)
+        self.assertEqual(self._run(self.TOC, css="h1::before{content: 'A'}")[1], 0)
+        self.assertEqual(self._run(self.TOC, css="h1{display:none}")[1], 0)
+        self.assertEqual(
+            self._run('<nav aria-labelledby="x x"><h1 id="x">A</h1></nav>')[1],
+            0,
+        )
+
     def test_a_name_too_long_to_be_a_name_stays(self):
         long_name = "x" * 201
         body = (
