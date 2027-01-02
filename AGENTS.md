@@ -104,6 +104,7 @@ house convention for live-library-free testing across the Calibre CLI repos
 | `test_a11y.py` | The advisory a11y analyzer: the alt census, the root-language check, the metadata absence, the link-hygiene shapes |
 | `test_inspect.py` | The inspection graph and `inspect` verb: manifest/spine/nav trees, references, orphans and duplicates, the digest-bound JSON, the exit contract; runs on the 3.12/3.13 core-compat leg |
 | `test_chapters.py` | The chapters census: the grammar, the nav+NCX dedupe, multi-chapter and spanned mappings, the unlisted-heading candidates, the advisory contract and JSON `result` records |
+| `test_corpus.py` | The sample books in `tests/corpus.py` (#318): each one's profile, validity, and the fact it exists to show, and that every review command reads it |
 | `test_capabilities.py` | The workbench contract: profiles and holds, the matrix derived from the registry, which reviewed-surgery rows ship |
 | `test_verify.py` | The preservation proof: text alignment, markup, links, nav and NCX, images, split books, the strict gate |
 | `test_passages.py` | `search`: locators, bounds, and no match versus did not look |

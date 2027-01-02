@@ -229,10 +229,7 @@ def run_capabilities(args: argparse.Namespace) -> int:
         for row in reviewed:
             print(f"  {row['operation']} [{row['classification']}]: {row['summary']}")
     shipped = [row for row in doc["fixtures"] if row["status"] == "shipped"]
-    print(
-        f"fixtures: {len(doc['fixtures'])} planned "
-        f"({len(shipped)} shipped, {len(doc['fixtures']) - len(shipped)} planned lanes)"
-    )
+    print(f"sample books: {len(shipped)} of {len(doc['fixtures'])} built")
     if doc.get("profile"):
         p = doc["profile"]
         print(f"profile: {p['declared_version'] or 'undeclared'} -> {p['profile']}")

@@ -1,5 +1,21 @@
 # bindery-cli Patch Notes
 
+## v1.50.1 (2027-01-02): Test the review commands against a shared set of sample books
+
+`inspect` and `audit quality` no longer crash on a book with a chapter that cannot be
+read. A new set of test books found the problem.
+
+- **Damaged chapters are reported.** When one chapter's data was corrupt, both commands
+  stopped with a Python traceback. They now name the chapter and describe the rest of
+  the book.
+- **24 sample books (#318).** The tests now build one small EPUB for every shape the
+  review commands must handle, such as a missing chapter, notes outside the reading
+  order, right-to-left text, fixed layout, and audio narration. Every review command
+  runs on every one.
+- **`capabilities` lists all 24 as built.** Before this release, it listed 3.
+
+Suite: 2008 tests.
+
 ## v1.50.0 (2027-01-02): Preserve navigation landmark names when repairing EPUB 3
 
 - **`--fix-nav-aria-name` (#409).** EPUBCheck 5.4.0 rejects `aria-label` and

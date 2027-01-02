@@ -13,7 +13,6 @@ from bindery._capabilities import (
     CLASSIFICATIONS,
     CONTRACT_VERSION,
     FEATURE_EDGES,
-    FIXTURE_PLAN,
     PROFILE_NAMES,
     PROFILE_VARIANTS,
     capabilities_document,
@@ -425,13 +424,6 @@ class TestContractDocument(unittest.TestCase):
         self.assertIn("profile", doc)
         self.assertIn("effective", doc)
         self.assertEqual(len(doc["effective"]), len(doc["operations"]))
-
-    def test_fixture_plan_names_shipped_and_planned(self):
-        statuses = {row["status"] for row in FIXTURE_PLAN}
-        self.assertEqual(statuses, {"shipped", "planned"})
-        self.assertGreaterEqual(
-            sum(1 for row in FIXTURE_PLAN if row["status"] == "shipped"), 3
-        )
 
 
 if __name__ == "__main__":

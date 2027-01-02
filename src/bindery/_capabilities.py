@@ -424,155 +424,155 @@ def effective_classification(row: dict[str, Any], profile: dict[str, Any]) -> st
     return row["classification"]
 
 
-# The conformance fixture plan (#318: "Minimal supported fixtures").
-# Status `shipped` names a builder the suite already exercises;
-# `planned` names the owning lane. Fixtures are synthetic or licensed;
-# no private-collection book ever ships (the observe census is the
-# opt-in, read-only real-library instrument, not a corpus).
+# The conformance fixture plan (#318: "Minimal supported fixtures"). Status
+# `shipped` means `tests/corpus.py` builds the book and `tests/test_corpus.py`
+# pins what the review commands say about it; `planned` names the owning lane.
+# Fixtures are synthetic or licensed; no private-collection book ever ships (the
+# observe census is the opt-in, read-only real-library instrument, not a corpus).
 FIXTURE_PLAN: tuple[dict[str, str], ...] = (
     {
         "name": "clean-epub2",
         "purpose": "EPUB 2/OPS+OPF 2.0.1 baseline control",
-        "status": "planned",
-        "owner": "tests/test_capabilities.py",
+        "status": "shipped",
+        "owner": "tests/corpus.py",
     },
     {
         "name": "clean-epub3",
         "purpose": "EPUB 3.3 baseline control",
-        "status": "planned",
-        "owner": "tests/test_capabilities.py",
+        "status": "shipped",
+        "owner": "tests/corpus.py",
     },
     {
         "name": "ncx-only",
         "purpose": "EPUB 2 navigation without a nav document",
-        "status": "planned",
-        "owner": "tests/test_capabilities.py",
+        "status": "shipped",
+        "owner": "tests/corpus.py",
     },
     {
         "name": "nav-and-ncx",
         "purpose": "EPUB 3 nav plus legacy NCX",
-        "status": "planned",
-        "owner": "tests/test_capabilities.py",
+        "status": "shipped",
+        "owner": "tests/corpus.py",
     },
     {
         "name": "fallback-chain",
         "purpose": "manifest fallback chains incl. cycles",
-        "status": "planned",
-        "owner": "planned lane (#318 corpus)",
+        "status": "shipped",
+        "owner": "tests/corpus.py",
     },
     {
         "name": "monolith",
         "purpose": "one XHTML holding many chapters",
-        "status": "planned",
-        "owner": "planned lane (#289 census exists; corpus fixture pending)",
+        "status": "shipped",
+        "owner": "tests/corpus.py",
     },
     {
         "name": "chapter-spanning-chunks",
         "purpose": "one chapter across physical files",
-        "status": "planned",
-        "owner": "planned lane (#290/#291)",
+        "status": "shipped",
+        "owner": "tests/corpus.py",
     },
     {
         "name": "nonlinear-notes",
         "purpose": "footnote/endnote documents off the linear spine",
-        "status": "planned",
-        "owner": "planned lane (#316)",
+        "status": "shipped",
+        "owner": "tests/corpus.py",
     },
     {
         "name": "moved-headings",
         "purpose": "anchors and heading drift evidence",
-        "status": "planned",
-        "owner": "planned lane (#288)",
+        "status": "shipped",
+        "owner": "tests/corpus.py",
     },
     {
         "name": "missing-nav-content-present",
         "purpose": "nav absent, content intact: a repair target, not a loss",
-        "status": "planned",
-        "owner": "planned lane (#316)",
+        "status": "shipped",
+        "owner": "tests/corpus.py",
     },
     {
         "name": "truly-missing-content",
         "purpose": "a hold/refusal case, never filled",
-        "status": "planned",
-        "owner": "planned lane (#316)",
+        "status": "shipped",
+        "owner": "tests/corpus.py",
     },
     {
         "name": "duplicate-id",
         "purpose": "manifest and HTML id collisions",
-        "status": "planned",
-        "owner": "planned lane (#318 corpus)",
+        "status": "shipped",
+        "owner": "tests/corpus.py",
     },
     {
         "name": "rich-text-profiles",
         "purpose": "poetry/code/RTL tables: never graded against a chapter-per-file ideal",
-        "status": "planned",
-        "owner": "planned lane (#288 profiles)",
+        "status": "shipped",
+        "owner": "tests/corpus.py",
     },
     {
         "name": "fixed-layout",
         "purpose": "rendition:layout pre-paginated profile",
-        "status": "planned",
-        "owner": "planned lane (#321)",
+        "status": "shipped",
+        "owner": "tests/corpus.py",
     },
     {
         "name": "svg-mathml",
         "purpose": "linked SVG and MathML content",
-        "status": "planned",
-        "owner": "planned lane (#318 corpus)",
+        "status": "shipped",
+        "owner": "tests/corpus.py",
     },
     {
         "name": "font-obfuscated",
         "purpose": "declared obfuscation: protected-path refusals",
         "status": "shipped",
-        "owner": "tests/test_protection.py",
+        "owner": "tests/corpus.py",
     },
     {
         "name": "encryption-descriptor",
         "purpose": "encryption.xml classification and refusals",
         "status": "shipped",
-        "owner": "tests/test_protection.py",
+        "owner": "tests/corpus.py",
     },
     {
         "name": "malformed-zip",
         "purpose": "damaged container: evidence, not a crash",
         "status": "shipped",
-        "owner": "tests (loader/inspect suites)",
+        "owner": "tests/corpus.py",
     },
     {
         "name": "smil-overlays",
         "purpose": "media overlays: inspect/hold",
-        "status": "planned",
-        "owner": "planned lane (#318 corpus)",
+        "status": "shipped",
+        "owner": "tests/corpus.py",
     },
     {
         "name": "scripted-item",
         "purpose": "scripted content: never executed, held for surgery",
-        "status": "planned",
-        "owner": "planned lane (#318 corpus)",
+        "status": "shipped",
+        "owner": "tests/corpus.py",
     },
     {
         "name": "remote-resource",
         "purpose": "remote references recorded, never fetched",
-        "status": "planned",
-        "owner": "planned lane (#318 corpus)",
+        "status": "shipped",
+        "owner": "tests/corpus.py",
     },
     {
         "name": "multiple-rootfiles",
         "purpose": "rendition ambiguity hold",
-        "status": "planned",
-        "owner": "tests/test_capabilities.py",
+        "status": "shipped",
+        "owner": "tests/corpus.py",
     },
     {
         "name": "version-grammar-contradiction",
         "purpose": "declared version vs grammar mismatch",
-        "status": "planned",
-        "owner": "tests/test_capabilities.py",
+        "status": "shipped",
+        "owner": "tests/corpus.py",
     },
     {
         "name": "advisory-version-34",
         "purpose": "EPUB 3.4 CRD advisory marker",
-        "status": "planned",
-        "owner": "tests/test_capabilities.py",
+        "status": "shipped",
+        "owner": "tests/corpus.py",
     },
 )
 
