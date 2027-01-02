@@ -1,12 +1,14 @@
 <div align="center">
   <img src="https://raw.githubusercontent.com/VirInvictus/bindery-cli/main/logo.svg" width="96" height="96" alt="bindery logo: an open book with a sewn gutter"/>
   <h1>bindery-cli</h1>
-  <p>Audit EPUB body text and repair broken EPUBs with safe, deterministic fixes, validated by epubcheck by default, with optional in-place replacement in a Calibre library.</p>
+  <p>Command-line EPUB inspection, quality assessment, repair and restoration workbench.</p>
 </div>
 
 <p align="center">
   <img src="https://raw.githubusercontent.com/VirInvictus/bindery-cli/main/docs/screenshots/library-sweep.png" alt="bindery-cli's dry-run library sweep: per-book epubcheck results and a summary table ending in 'no files written'">
 </p>
+
+Bindery is a command-line EPUB inspection, quality assessment, repair and restoration workbench. Diagnose structural, navigation, text-quality, completeness and accessibility problems; search passages and compare a source EPUB with an edited copy for content preservation. Create reviewed repair and chapter-splitting plans, run deterministic repairs measured against EPUBCheck or epubveri, and track validation findings across library-wide scans. Changes are preview-first, with backed-up Calibre library replacement available when explicitly requested. Structured reports support scripts and AI-assisted curation.
 
 **Status: stable (1.0).** The flag surface is additive from here. New opt-in flags may
 appear; existing flags keep their names and documented behavior; the gate and the JSON
