@@ -274,7 +274,12 @@ class TestOperationMatrix(unittest.TestCase):
                 for row in reviewed
                 if row["classification"] != "inspect-only"
             },
-            {"chapter-split", "monolith-restructure", "spine-restoration"},
+            {
+                "chapter-split",
+                "monolith-restructure",
+                "spine-restoration",
+                "differential-render",
+            },
         )
         for row in reviewed:
             if row["operation"] == "chapter-split":

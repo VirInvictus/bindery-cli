@@ -86,6 +86,10 @@ class _HelpJsonAction(argparse.Action):
                     "approved) or a file that cannot be compared; 2 usage "
                     "(missing path, --json naming a directory or a "
                     "non-directory parent)",
+                    "render": "0 compared; 1 under --strict an unexpected or "
+                    "unproven difference, or a file that could not be read or "
+                    "written; 2 usage; 3 nothing was compared, because no "
+                    "browser was found or it failed",
                     "capabilities": "0 emitted the contract; 1 could not "
                     "open the book; 2 usage (path is not a file)",
                     "search": "0 searched (no-match is a valid answer, "

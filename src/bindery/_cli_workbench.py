@@ -7,6 +7,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import sys
 import zipfile
 import zlib
@@ -17,6 +18,7 @@ from . import __version__
 from ._archive import file_sha256_and_size
 from ._audit_book import Book, load_book
 from ._graph import build_graph
+from ._listings import printable
 from ._repair_options import _REPAIRS
 from ._reports import (
     file_record,
@@ -254,9 +256,99 @@ def run_capabilities(args: argparse.Namespace) -> int:
     return 0
 
 
+def run_render(args: argparse.Namespace) -> int:
+    """The optional rendering comparison (#321)."""
+    from bindery._render import KINDS, compare_rendering
+
+    source = Path(args.source).expanduser()
+    candidate = Path(args.candidate).expanduser()
+    for label, path in (("source", source), ("candidate", candidate)):
+        if not path.is_file():
+            print(f"error: {label} {path} is not a file.", file=sys.stderr)
+            return 2
+    expect = {k.strip() for each in args.expect for k in each.split(",")} - {""}
+    size = re.fullmatch(r"(\d{2,4})x(\d{2,4})", args.viewport)
+    shots = Path(args.screenshots).expanduser() if args.screenshots else None
+    problem = ""
+    if unknown := sorted(expect - set(KINDS)):
+        problem = (
+            f"--expect does not know {', '.join(unknown)}. Kinds: {', '.join(KINDS)}"
+        )
+    elif size is None:
+        problem = "--viewport must look like 800x1200"
+    elif args.max_documents < 1:
+        problem = "--max-documents must be at least 1"
+    elif shots and shots.exists() and (not shots.is_dir() or any(shots.iterdir())):
+        problem = f"--screenshots {shots} is not an empty folder"
+    if problem:
+        print(f"error: {problem}", file=sys.stderr)
+        return 2
+    books = [("the source EPUB", source), ("the candidate EPUB", candidate)]
+    if args.json and refuse_destination("--json", args.json, books, create_parent=True):
+        return 2
+    try:
+        records = {
+            label: file_record(path, *file_sha256_and_size(path))
+            for label, path in (("source", source), ("candidate", candidate))
+        }
+        result = compare_rendering(
+            source,
+            candidate,
+            browser_path=args.browser,
+            viewport=(int(size[1]), int(size[2])),
+            expect=frozenset(expect),
+            max_documents=args.max_documents,
+            screenshots=shots,
+        )
+    except Exception as e:
+        reason = " ".join(str(e).split())
+        print(f"error: cannot compare: {type(e).__name__}: {reason}", file=sys.stderr)
+        return 1
+    envelope = review_record(**records, result=result)
+    if args.json and not _write_workbench_json(args.json, envelope):
+        return 1
+    if result["status"] == "skipped":
+        print(f"skipped: {result['reason']}. Nothing was compared.", file=sys.stderr)
+        return 3
+    print(printable("\n".join(_render_lines(result))))
+    return int(args.strict and result["verdict"] not in ("same", "expected"))
+
+
+def _render_lines(result: dict) -> list[str]:
+    documents, passages = result["documents"], result["passages"]
+    environment = result["environment"]
+    width, height = environment["viewport"]
+    lines = [
+        f"verdict: {result['verdict']}  ({environment['browser']}, {width}x{height})",
+        f"documents: {documents['unchanged']} unchanged, "
+        f"{documents['source_rendered']} rendered before, "
+        f"{documents['candidate_rendered']} after",
+        f"passages compared: {passages['compared']} of {passages['source']} before, "
+        f"{passages['candidate']} after",
+    ]
+    changes = result["summary"]["records"]
+    for row in changes[:_MAX_CONSOLE_BLOCKS]:
+        what = (
+            f"{row['kind']}: {row['before'] or '(none)'} -> {row['after'] or '(none)'}"
+        )
+        expected = " (expected)" if row["expected"] else ""
+        lines.append(f"  {row['count']} x {what[:200]}{expected}")
+        if first := row.get("first"):
+            lines.append(f"      first at {first['document']}: {first['text']}")
+    if len(changes) > _MAX_CONSOLE_BLOCKS:
+        lines.append(f"  {len(changes) - _MAX_CONSOLE_BLOCKS} more with --json")
+    for side, name in (("source", "before"), ("candidate", "after")):
+        if count := passages[f"only_in_{side}"]["count"]:
+            lines.append(f"not compared: {count} passage(s) found only {name}")
+        if left := documents[f"{side}_not_rendered"]:
+            lines.append(f"not rendered {name}: {', '.join(left[:5])} ({len(left)})")
+    lines += [f"note: {note}" for note in result["coverage"]]
+    return lines
+
+
 def run_listings(args: argparse.Namespace) -> int:
     """The code-listing and companion-file inventory (#322). Read-only."""
-    from bindery._listings import inventory, listing_text, printable
+    from bindery._listings import inventory, listing_text
 
     path = Path(args.path).expanduser()
     if not path.is_file():
