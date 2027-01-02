@@ -5167,6 +5167,12 @@ class TestWorkbenchReportDestinations(unittest.TestCase):
                 + ["--output", str(self.root / "new.epub")],
                 [self.book, self.plan, self.root / "new.epub"],
             ),
+            "plan structure": (["plan", "structure", book], [self.book]),
+            "restructure": (
+                ["restructure", "--plan", str(self.plan), book]
+                + ["--output", str(self.root / "new.epub")],
+                [self.book, self.plan, self.root / "new.epub"],
+            ),
             "verify": (["verify", book, other], [self.book, self.other]),
         }
 
@@ -5280,6 +5286,9 @@ class TestUnreadableWorkbenchInputs(unittest.TestCase):
             + ["--json", report],
             ["plan", "check", self.plan, book],
             ["split", "--plan", self.plan, book, "--output", self.root / "o.epub"],
+            ["plan", "structure", book, "--json", report],
+            ["restructure", "--plan", self.plan, book]
+            + ["--output", self.root / "o.epub"],
         )
 
     def test_corrupt_books(self):

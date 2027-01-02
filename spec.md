@@ -2116,7 +2116,9 @@ candidate is written to a temporary file beside `--output` that takes its
 name only when complete. The engine
 stops at the candidate: no install, no tagging, no sweeps. Install
 remains the separate gated conversation (spec's library replacement).
-Reordering and merges are refused with stated messages; nav hierarchy rebuilds are #316's reviewed surface.
+Reordering and merges are refused with stated messages. Both verbs refuse a book
+with scripted content, media overlays, or several rootfiles
+(`_capabilities.SPLIT_REFUSALS`); a merely unclear version is not a refusal here.
 
 A plan may name several spine documents. Every planned document validates on
 its own (the sha256 binding, context fingerprints, per-boundary approval, and
@@ -2125,6 +2127,51 @@ them out of order or twice is refused, because the reading sequence is never
 reordered. Each output is tied to its planned document rather than matched by
 name, references remap across all outputs, and the manifest and spine fan out
 per document at each original position.
+
+## Structure plans and restructure (#316)
+
+`bindery plan structure PATH [--reviewer NAME] --json FILE` drafts a plan of
+`kind: "structure"`: one `spine` row per itemref (`path`, `linear`, `change`,
+`merge`, `approved`, `approver`, `note`), all unchanged and unapproved, and an
+`unlisted` row for each readable document the spine leaves out. An unlisted row
+reports `declared`, `heading`, `visible_chars`, `linked_from`,
+`contents_neighbours`, `same_text_as`, and `same_heading_as`. It never proposes a
+position.
+
+A plan is the whole new reading order. `change` is `restore`, `move`, or `linear`;
+`merge` lists the documents joined onto the row's own. Each row with either needs
+its own approval and approver. `bindery plan check PLAN PATH` and `bindery
+restructure PATH --plan PLAN --output CANDIDATE [--json FILE]` run the same checks:
+
+- The plan is bound to the source sha256. Every source document appears exactly
+  once, so none can be dropped. The rows that are not restored or moved must keep
+  the source order, a moved row must have moved, and a `linear` change must be
+  marked. A plan that changes nothing is refused.
+- A restored document must be a readable XHTML content document with a complete
+  `<body>`, not the navigation document, and its text must not equal that of a
+  listed document.
+- Documents are joined only when the book shows they are one unit: they directly
+  follow the first document in the source, share its folder, `linear` value, and
+  everything before the body's content except the title, have no heading, no id in
+  common, no manifest property the first lacks, and no reference from outside that
+  names the whole file or its manifest item.
+- A spine that names a missing document, or one document twice, is refused, and so
+  is every hold that freezes an edge (`surgery_refusals`): scripted content, media
+  overlays, several rootfiles, an unsettled version, protection.
+
+The candidate keeps the package's bytes except the itemrefs, which move as written,
+a manifest item for a restored document nobody declared (with the `svg` and `mathml`
+properties it needs), and the removed items of joined documents. Links into a joined
+document follow its ids. Every other entry is copied byte for byte. The receipt lists
+the new `reading_order`, and `locations`: each source document's old and new spine
+index and whether it was `kept` or `merged`; `positions_changed` counts those a
+saved position may not survive. Neither the table of contents nor the source file is
+changed, and nothing is installed.
+
+`bindery verify --locations FILE` writes the block-level map between any two books:
+for each text block of the source, its document, spine index, and block number, and
+the candidate blocks that hold it, with UTF-16 offsets. A block is `same`,
+`relocated`, `ambiguous` (the text repeats and was not aligned), or `unmapped`.
 
 ## Finding deltas and repair plans (#315)
 
@@ -2180,7 +2227,8 @@ narrows what is allowed to run.
 
 ## Workbench report destinations
 
-`audit quality`, `search`, `deltas`, `repair-plan`, `plan draft`, `split`, and
+`audit quality`, `search`, `deltas`, `repair-plan`, `plan draft`, `plan structure`,
+`split`, `restructure`, and
 `verify` check `--json FILE` before any work runs. A directory, an unwritable
 path, any file the verb reads (EPUBs, plans, validator records), the `split`
 candidate, or an existing `metadata.db` is refused with exit 2 and one stderr
@@ -2238,8 +2286,9 @@ structural veto, the verify verb, the recorded lossy consent). Codes a row
 cannot map stay in `edges_unknown` rather than guessed into an edge. The
 reviewed surgical families name their owning issues, their required plan
 contracts, and the proof each must carry. `chapter-split` (#290/#291) ships as
-`bindery plan` and `bindery split` and is `supported-after-review`. The others
-(#292 monolith restructuring, #316 spine surgery, #321 differential rendering)
+`bindery plan` and `bindery split`, and `spine-restoration` (#316) as `bindery plan
+structure` and `bindery restructure`; both are `supported-after-review`. The others
+(#292 monolith restructuring, #321 differential rendering)
 stay `inspect-only` until they exist, so no consumer mistakes a planned row for
 a shipped verb.
 
@@ -2254,12 +2303,13 @@ unparseable, or out-of-range version, and an EPUB 2 declaration with a nav
 document, freeze package, metadata, NCX, and navigation edits. An EPUB 3
 package with a guide and a version above the stable baseline are recorded as
 holds and freeze nothing. `effective_classification(row, profile)`
-downgrades affected rows per book and never upgrades anything. This
-REPORTS the contract's stance; the repair engine's own gates are
-unchanged, and no shipped behavior regresses (issue #318: "Unknown feature
-presence or unresolved dependency blocks affected surgery": the
-reporting is the contract, and enforcement arrives with the reviewed paths
-that own each surgery).
+downgrades affected rows per book and never upgrades anything. For repairs this
+REPORTS the contract's stance, and the repair engine's own gates are unchanged.
+The reviewed paths enforce it (issue #318: "Unknown feature presence or unresolved
+dependency blocks affected surgery"): `restructure` refuses every hold that
+freezes an edge, and `split` refuses scripted content, media overlays, and several
+rootfiles. Scripted content is the declared property or a script element that runs
+in any document; a data block is not a script.
 
 **The corpus.** The fixture plan names the minimal supported fixture set
 (clean EPUB 2 and 3 controls, NCX-only, nav+NCX, fallback chains, the

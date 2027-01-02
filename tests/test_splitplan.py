@@ -610,7 +610,7 @@ class TestReferenceRemapping(_SplitCase):
             {
                 "ch1.xhtml": _page(
                     "<h1>One</h1><p data-id='two'>x <!-- <a id='two'/> --></p>"
-                    '<script>var s = \'<a id="two" href="ch1.xhtml#two">\';</script>'
+                    '<script type="text/template">var s = \'<a id="two" href="ch1.xhtml#two">\';</script>'
                     "<p><a href='#two'>x</a> <a href='#a&amp;b'>y</a>"
                     " <a href='#caf%C3%A9'>z</a></p>"
                     "<h1>Two</h1><p xml:id='two'>y</p><p id='a&amp;b'>z</p>"

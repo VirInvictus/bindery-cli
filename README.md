@@ -539,6 +539,17 @@ bindery split book.epub --plan plan.json --output split.epub
 bindery verify book.epub split.epub --strict
 ```
 
+A book can also hold chapters that its reading order leaves out, or lists in the wrong
+place. A structure plan puts them back where you say:
+
+```sh
+bindery plan structure book.epub --json plan.json     # also lists unlisted documents
+# edit plan.json: add, move or join rows, and approve each one you changed
+bindery plan check plan.json book.epub
+bindery restructure book.epub --plan plan.json --output new.epub
+bindery verify book.epub new.epub --strict --locations map.json
+```
+
 `bindery repair-plan` records which repairs a person approved for one exact file, and
 `bindery repair --plan` refuses to run anything else. Add `--from-validator REPORT` to
 draft the plan from an EPUBCheck or epubveri JSON report.
@@ -711,6 +722,7 @@ refusals are in [docs/repairs.md](https://github.com/VirInvictus/bindery-cli/blo
 | `verify` | compared | content lost under `--strict`, or a file could not be compared | usage error | |
 | `plan` | drafted, or the plan is valid | the plan is not valid, the book could not be read, or the plan could not be written | usage error | |
 | `split` | new EPUB written | refused, or a file could not be read | usage error | |
+| `restructure` | new EPUB written | refused, or a file could not be read | usage error | |
 | `deltas` | written | the report could not be written | usage error, or a record that is not EPUBCheck JSON | |
 | `repair-plan` | written | the book could not be read, or the plan could not be written | usage error, an unknown repair name, or an unusable validator report | |
 | `capabilities` | reported | the book could not be read | usage error | |

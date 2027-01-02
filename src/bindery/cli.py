@@ -28,7 +28,9 @@ from ._cli_workbench import (
     run_inspect,
     run_plan_check,
     run_plan_draft,
+    run_plan_structure,
     run_repair_plan,
+    run_restructure,
     run_search,
     run_split,
     run_verify,
@@ -2651,6 +2653,13 @@ def build_parser() -> argparse.ArgumentParser:
         metavar="N",
         help="how many lost/added/image rows to include (default 40)",
     )
+    verify.add_argument(
+        "--locations",
+        metavar="FILE",
+        default=None,
+        help="also write where each text block of the original went, as JSON, "
+        "for carrying bookmarks and notes to the edited copy",
+    )
     verify.set_defaults(func=run_verify)
 
     search = sub.add_parser(
@@ -2704,14 +2713,16 @@ def build_parser() -> argparse.ArgumentParser:
 
     plan = sub.add_parser(
         "plan",
-        help="author and validate a reviewed split plan (#290); execution is `bindery split`",
+        help="draft and check reviewed plans for `bindery split` and `bindery restructure`",
         description="Draft a split plan from a document's heading anchors, "
+        "draft a structure plan from the reading order, "
         "or validate an edited plan against the exact source bytes. A plan "
-        "is evidence of a human decision: every boundary carries its own "
+        "is evidence of a human decision: every change carries its own "
         "approved flag and approver, the whole plan is bound to the "
-        "source file's sha256, and every offset carries a context "
+        "source file's sha256, and every split offset carries a context "
         "fingerprint re-verified at run time. Subcommands: draft PATH "
-        "--doc DOC [--reviewer NAME] [--levels 1,2,3]; check PLAN PATH. "
+        "--doc DOC [--reviewer NAME] [--levels 1,2,3]; structure PATH "
+        "[--reviewer NAME]; check PLAN PATH. "
         "Read-only. Exit codes: 0 done (check passes), 1 invalid or "
         "unreadable, 2 usage. Never prompts.",
     )
@@ -2739,6 +2750,19 @@ def build_parser() -> argparse.ArgumentParser:
         help="write the draft plan JSON here",
     )
     plan_draft.set_defaults(func=run_plan_draft)
+    plan_structure = plan_subs.add_parser(
+        "structure",
+        help="emit the reading order as an unchanged plan, and list unlisted documents",
+    )
+    plan_structure.add_argument("path", help="the EPUB to plan against")
+    plan_structure.add_argument("--reviewer", default="", help="who is authoring")
+    plan_structure.add_argument(
+        "--json",
+        metavar="FILE",
+        required=True,
+        help="write the draft plan JSON here",
+    )
+    plan_structure.set_defaults(func=run_plan_structure)
     plan_check = plan_subs.add_parser(
         "check",
         help="validate an edited plan against the source bytes",
@@ -2773,6 +2797,36 @@ def build_parser() -> argparse.ArgumentParser:
         help="write the execution receipt as JSON to FILE",
     )
     split.set_defaults(func=run_split)
+
+    restructure = sub.add_parser(
+        "restructure",
+        help="restore, move or join documents from an approved structure plan (#316)",
+        description="Write a new EPUB whose reading order follows an approved "
+        "structure plan: put back documents the book contains but does not "
+        "list, move documents, and join files that are provably one unit. "
+        "Every change needs its own approval. Links follow joined content, "
+        "and every other entry is copied unchanged. Refuses unapproved or "
+        "stale plans, books with scripts, synchronized audio, several "
+        "packages, an unclear EPUB version, signatures or encryption. "
+        "Writes only the file you name. Exit codes: 0 the new EPUB was "
+        "written, 1 refused or a file could not be read, 2 usage. Never prompts.",
+    )
+    restructure.add_argument("--plan", required=True, help="the structure plan JSON")
+    restructure.add_argument(
+        "path", help="the source EPUB (must match the plan's sha256)"
+    )
+    restructure.add_argument(
+        "--output",
+        required=True,
+        help="the new EPUB to write (must not exist)",
+    )
+    restructure.add_argument(
+        "--json",
+        metavar="FILE",
+        default=None,
+        help="write a receipt as JSON to FILE, with where each document went",
+    )
+    restructure.set_defaults(func=run_restructure)
 
     deltas = sub.add_parser(
         "deltas",

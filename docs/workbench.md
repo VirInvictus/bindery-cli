@@ -12,6 +12,7 @@ stack.
 | [`search`](#search-the-text) | Finds a passage and says where it is |
 | [`verify`](#prove-an-edit-kept-the-content) | Compares an original with an edited copy |
 | [`plan`, `split`](#split-a-long-document) | Cuts one long document into chapters at approved headings |
+| [`plan structure`, `restructure`](#fix-the-reading-order) | Puts back unlisted documents, moves documents, and joins fragments of one |
 | [`repair-plan`, `repair --plan`](#repair-under-a-reviewed-plan) | Records which repairs a person approved, then holds the repair to that list |
 | [`deltas`](#compare-two-validator-reports) | Shows which validator codes went away, stayed, or appeared |
 | [`capabilities`](#ask-what-bindery-can-safely-do) | Lists what Bindery can do, and what a given book makes risky |
@@ -82,6 +83,12 @@ as after removing watermarks, pass the edited file's digest with
 
 `verify` does not compare how the pages look, link fragments, or stylesheets.
 
+`--locations FILE` also writes where each block of text went, as JSON. Use it to
+carry bookmarks or notes to the edited copy. Every block is `same`, `relocated`,
+`ambiguous` (the same words occur more than once, so its place is not guessed) or
+`unmapped` (the words are not in the edited copy). Offsets count UTF-16 units, as
+EPUB location strings do. Bindery does not edit your reader's bookmarks.
+
 ## Split a long document
 
 Bindery cuts a document only where a person approved the cut. There is no
@@ -124,10 +131,68 @@ drafting again. A split is refused when:
 - the cut would leave an empty first chapter, or the document is the book's own
   navigation page;
 - the book is signed or encrypted (obfuscated fonts are fine);
+- the book has scripts, synchronized audio, or more than one package file, because
+  those depend on files and positions that a cut would change;
 - the output file already exists.
 
-Bindery does not reorder or merge documents, and it does not write new table of
-contents entries.
+`split` does not write new table of contents entries.
+
+## Fix the reading order
+
+Some books contain a chapter that the reading order leaves out, list chapters in
+the wrong place, or break one chapter into several files. A structure plan fixes
+that. Bindery never suggests a position: it shows what the book says, and you
+decide.
+
+1. **Draft a plan.** It holds the reading order as it is, and lists each document
+   the reading order leaves out. For each of those it gives the heading, the
+   length, which documents link to it, where the table of contents places it, and
+   whether a listed document has the same text or the same heading.
+
+   ```sh
+   bindery plan structure book.epub --reviewer "Sam" --json plan.json
+   ```
+
+2. **Edit the `spine` rows.** Put the rows in the order you want. On each row you
+   changed, say how in `change`, set `approved` to `true`, and put your name in
+   `approver`.
+
+   | `change` | Meaning |
+   |---|---|
+   | `"restore"` | A new row for a document the reading order left out |
+   | `"move"` | This row is no longer in its original place |
+   | `"linear"` | Only its `linear` value changed (`false` keeps notes and other extras outside the main reading order) |
+
+   To join fragments, list them in the `merge` of the document they continue, and
+   delete their own rows.
+
+3. **Check it, write the new book, and verify it.**
+
+   ```sh
+   bindery plan check plan.json book.epub      # shows the new reading order
+   bindery restructure book.epub --plan plan.json --output new.epub --json receipt.json
+   bindery verify book.epub new.epub --strict
+   epubcheck new.epub
+   ```
+
+The receipt says where every document went. A bookmark or highlight can stop
+working when its document changes position, and the command says how many did.
+
+A plan is refused when:
+
+- a row changed and nobody marked or approved it;
+- a listed document is left out. Nothing can be removed from the reading order;
+- a document to restore is not in the file, is the navigation page, or repeats the
+  text of a document that is already listed. Missing text needs another copy of the
+  book;
+- files to join cannot be shown to be one unit. They must be neighbours with the
+  same head, and the later one must have no heading, no shared id, and no link or
+  contents entry that points to it as a whole;
+- the book has scripts, synchronized audio, more than one package file, an unclear
+  EPUB version, a signature, or encryption.
+
+`restructure` does not change the table of contents, so a restored document may be
+missing from it.
 
 ## Repair under a reviewed plan
 
@@ -208,7 +273,9 @@ Each operation is rated:
 With a book, scripts, media overlays, more than one package file, or an unclear
 EPUB version lower the ratings they affect. A signed or encrypted book lowers every
 rating, because `repair` and `split` refuse it. The ratings are advice and do not
-change what `repair` accepts.
+change what `repair` accepts. `split` and `restructure` do refuse books with scripts,
+media overlays, or several package files. A script counts even if the book does not
+declare it.
 
 ## Reports
 

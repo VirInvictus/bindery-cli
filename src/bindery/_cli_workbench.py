@@ -603,6 +603,151 @@ def run_plan_draft(args: argparse.Namespace) -> int:
     return 0
 
 
+def run_plan_structure(args: argparse.Namespace) -> int:
+    """The reading order as an unchanged plan, with what the book says about
+    each document it leaves out (#316)."""
+    from bindery._splitplan import PlanError
+    from bindery._structure import draft_structure_plan
+
+    path = Path(args.path).expanduser()
+    if not path.is_file():
+        print(f"error: {path} is not a file.", file=sys.stderr)
+        return 2
+    if refuse_destination(
+        "--json", args.json, [("the source EPUB", path)], create_parent=True
+    ):
+        return 2
+    opened = _open_book(path, "plan")
+    if opened is None:
+        return 1
+    book, sha, _size = opened
+    try:
+        plan = draft_structure_plan(book, reviewer=args.reviewer)
+    except PlanError as e:
+        print(f"error: {e}", file=sys.stderr)
+        return 1
+    plan["source_sha256"] = sha
+    if not _write_workbench_json(args.json, plan):
+        return 1
+    print(
+        f"draft plan written: {args.json}, {len(plan['spine'])} document(s) in the "
+        "reading order. Nothing is changed or approved yet."
+    )
+    for row in plan["unlisted"]:
+        heading = f' "{row["heading"]}"' if row["heading"] else ""
+        print(
+            f"  not listed: {row['path']}{heading}, {row['visible_chars']} characters"
+        )
+        if row["contents_neighbours"]:
+            before, after = row["contents_neighbours"]
+            print(
+                "    the table of contents lists it between "
+                f"{before or 'the start'} and {after or 'the end'}"
+            )
+        if row["linked_from"]:
+            print(f"    linked from {', '.join(row['linked_from'][:5])}")
+        if row["same_text_as"]:
+            print(f"    same text as {row['same_text_as']}")
+        elif row["same_heading_as"]:
+            print(f"    same heading as {row['same_heading_as']}")
+    if plan["unlisted_truncated"]:
+        print("  the book holds more unlisted documents than could be read")
+    return 0
+
+
+def _check_structure(plan: dict, sha: str, book: Book) -> str:
+    """The new reading order as text, for `plan check`."""
+    from bindery._structure import describe, validate_structure_plan
+
+    steps = validate_structure_plan(plan, source_sha256=sha, book=book)
+    changed = sum(bool(step.change or step.merge) for step in steps)
+    lines = describe(steps, book.spine)
+    return "\n".join(
+        [f"valid: {changed} approved change(s), bound to {sha[:12]}...", *lines]
+    )
+
+
+def run_restructure(args: argparse.Namespace) -> int:
+    """Write the candidate for an approved structure plan (#316). Never
+    installs, and never touches the source."""
+    from bindery._protection import ProtectedBook
+    from bindery._splitplan import PlanError, load_plan
+    from bindery._structure import restructure_book, validate_structure_plan
+
+    plan_path = Path(args.plan).expanduser()
+    source = Path(args.path).expanduser()
+    output = Path(args.output).expanduser()
+    if not plan_path.is_file() or not source.is_file():
+        print("error: plan and source must both be files.", file=sys.stderr)
+        return 2
+    if os.path.lexists(output):
+        print(
+            f"error: {output} already exists; pick a new candidate path.",
+            file=sys.stderr,
+        )
+        return 2
+    inputs = [("the source EPUB", source), ("the structure plan", plan_path)]
+    if refuse_destination("--output", output, inputs):
+        return 2
+    if args.json and refuse_destination(
+        "--json",
+        args.json,
+        [*inputs, ("the candidate EPUB", output)],
+        create_parent=True,
+    ):
+        return 2
+    try:
+        plan = load_plan(plan_path)
+    except PlanError as e:
+        print(f"error: {e}", file=sys.stderr)
+        return 1
+    opened = _open_book(source, "restructure")
+    if opened is None:
+        return 1
+    book, sha, _size = opened
+    try:
+        steps = validate_structure_plan(plan, source_sha256=sha, book=book)
+    except PlanError as e:
+        print(f"REFUSED: {e}", file=sys.stderr)
+        return 1
+    try:
+        result = restructure_book(source, steps, order=book.spine, output=output)
+    except (ValueError, KeyError, ProtectedBook) as e:
+        print(f"error: the book cannot be restructured: {e}", file=sys.stderr)
+        return 1
+    except (OSError, RuntimeError, EOFError, zipfile.BadZipFile, zlib.error) as e:
+        print(f"error: cannot write the candidate: {e}", file=sys.stderr)
+        return 1
+    record = result.to_dict()
+    receipt = review_record(
+        source=file_record(source, sha),
+        plan_sha256=plan_digest(plan),
+        candidate=file_record(output, result.candidate_sha256),
+        result=record,
+    )
+    if args.json and not _write_workbench_json(args.json, receipt):
+        return 1
+    changed = sum(
+        bool(row["change"] or row["merged"]) for row in record["reading_order"]
+    )
+    print(
+        f"candidate written: {output} ({changed} change(s) to the reading order, "
+        f"{result.untouched_entries} entries copied unchanged)"
+    )
+    if record["positions_changed"]:
+        print(
+            f"{record['positions_changed']} document(s) changed position, so bookmarks "
+            "and highlights in them may not carry over. `bindery verify --locations "
+            "FILE` lists where each passage went."
+        )
+    if any(row["change"] == "restore" for row in record["reading_order"]):
+        print(
+            "the table of contents was not changed; restored documents may be missing from it"
+        )
+    print("next: run `bindery verify --strict` and your validator on the new file")
+    return 0
+
+
 def run_plan_check(args: argparse.Namespace) -> int:
     """Validation half of #290: the plan against the actual bytes."""
     from bindery._splitplan import PlanError, load_plan, validate_plan
@@ -622,6 +767,9 @@ def run_plan_check(args: argparse.Namespace) -> int:
         return 1
     book, sha, _size = opened
     try:
+        if plan.get("kind", "split") != "split":
+            print(_check_structure(plan, sha, book))
+            return 0
         docs = validate_plan(plan, source_sha256=sha, book=book)
     except (PlanError, ValueError) as e:
         print(f"INVALID: {e}", file=sys.stderr)
@@ -719,7 +867,7 @@ def run_verify(args: argparse.Namespace) -> int:
     Exit codes: 0 compared with no unapproved loss, 1 loss detected
     (strict) or a file that cannot be compared, 2 usage errors. Never
     prompts."""
-    from ._verify import VerifyRefused, compare_books
+    from ._verify import VerifyRefused, compare_books, location_map
 
     source = Path(args.source).expanduser()
     candidate = Path(args.candidate).expanduser()
@@ -730,12 +878,14 @@ def run_verify(args: argparse.Namespace) -> int:
     if args.max_rows < 0:
         print("error: --max-rows cannot be negative", file=sys.stderr)
         return 2
-    if args.json_path and refuse_destination(
-        "--json",
-        args.json_path,
-        [("the source EPUB", source), ("the candidate EPUB", candidate)],
-    ):
+    books = [("the source EPUB", source), ("the candidate EPUB", candidate)]
+    if args.json_path and refuse_destination("--json", args.json_path, books):
         return 2
+    if args.locations:
+        if args.json_path:
+            books.append(("the --json report", Path(args.json_path).expanduser()))
+        if refuse_destination("--locations", args.locations, books):
+            return 2
     try:
         report = compare_books(
             source,
@@ -751,6 +901,19 @@ def run_verify(args: argparse.Namespace) -> int:
     if args.json_path and not write_json_report(args.json_path, envelope):
         return 1
     _render_verify_summary(report)
+    if args.locations:
+        locations = location_map(source, candidate)
+        record = review_record(
+            source=report["source"], candidate=report["candidate"], **locations
+        )
+        if not write_json_report(args.locations, record):
+            return 1
+        counts = locations["counts"]
+        print(
+            f"locations written: {args.locations} ({counts['same']} same, "
+            f"{counts['relocated']} relocated, {counts['ambiguous']} ambiguous, "
+            f"{counts['unmapped']} unmapped)"
+        )
     loss = report["verdict"] == "loss"
     if args.strict and loss and not report["approved"]:
         print("exit: strict gate refused the candidate.", file=sys.stderr)
