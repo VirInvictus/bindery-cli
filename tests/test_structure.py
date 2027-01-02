@@ -61,6 +61,8 @@ class StructureCase(unittest.TestCase):
     def apply(self, rows: list[dict]) -> dict:
         """The receipt of a plan that must be accepted everywhere."""
         plan = self.draft()
+        # a v1.51.0 plan: nothing about the table of contents
+        del plan["contents"], plan["mappings"]
         plan["spine"] = rows
         self.plan_path.write_text(json.dumps(plan))
         code, self.checked, err = self.run_cli(

@@ -1,5 +1,27 @@
 # bindery-cli Patch Notes
 
+## v1.52.0 (2027-01-02): Rebuild the table of contents from a reviewed plan
+
+A structure plan now also holds the table of contents, so you can add missing chapters,
+group them into parts, and repair entries that lead nowhere.
+
+- **One list, both tables (#316).** Edit `contents.entries` in the plan from
+  `bindery plan structure`, and approve each change. `bindery restructure` writes the
+  list to the navigation document and to the NCX. Entries you did not touch keep their
+  own markup. A book that has no table of contents gets one.
+- **See what is missing (#316).** The draft lists headings that no entry reaches, entries
+  that only the NCX has, and entries whose file or place does not exist. Bindery does not
+  turn any of them into an entry by itself.
+- **Repair other references (#316).** The plan also lists broken targets in the guide, the
+  landmarks, and the page list. Give each one a new target and approve it.
+- **Changed: `verify` checks more.** It compares the navigation document and the NCX
+  separately, and the page list too. An entry lost from any of them now counts as a loss.
+  The same entries in another order or at other levels are no longer called identical.
+
+Plans from v1.51.0 still work.
+
+Suite: 2047 tests.
+
 ## v1.51.0 (2027-01-02): Restore, reorder and merge chapters from a reviewed plan
 
 A book can contain a chapter that its reading order leaves out, or list chapters in the

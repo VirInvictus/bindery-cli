@@ -50,7 +50,7 @@ import posixpath
 import re
 import shutil
 import zipfile
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from pathlib import Path
 from typing import Any
 from urllib.parse import quote, unquote
@@ -77,6 +77,7 @@ _REFERRER_TYPES = frozenset(
 )
 _TAG_RE = re.compile(r"""<([a-zA-Z][\w:.-]*)((?:"[^"]*"|'[^']*'|[^>"'])*+)>""")
 _ATTR_RE = re.compile(r"""(?<=\s)([\w:.-]+)(\s*=\s*)("[^"]*"|'[^']*')""")
+_COMMENT_RE = re.compile(r"<!--.*?-->", re.S)
 _REFERENCE_ATTRS = frozenset({"href", "xlink:href", "src", "data", "epub:textref"})
 
 
@@ -418,6 +419,27 @@ def _repeat_tag(
     if not done:
         raise ValueError(f"the package has no {element} with {key} {value!r}")
     return markup
+
+
+def _mask(markup: str) -> str:
+    """`markup` with every comment blanked, so offsets still line up."""
+    return _COMMENT_RE.sub(lambda m: " " * len(m[0]), markup)
+
+
+def _tags(masked: str, element: str) -> Iterable[re.Match[str]]:
+    return re.finditer(
+        rf"<((?:[\w.-]+:)?){element}(?=[\s/>])"
+        r"""((?:"[^"]*"|'[^']*'|[^>"'])*+)>(?:\s*</\1"""
+        rf"{element}\s*>)?",
+        masked,
+    )
+
+
+def _attribute(tag_attributes: str, name: str) -> str | None:
+    for m in _ATTR_RE.finditer(tag_attributes):
+        if m[1] == name:
+            return html.unescape(m[3][1:-1])
+    return None
 
 
 def _set_attributes(attributes: str, changes: dict[str, str | None]) -> str:

@@ -2019,13 +2019,17 @@ that no longer reaches the mapped target, gates; fragments are
 re-anchoring work, not compared. **Nav mapping**: the reading
 TOC (EPUB 3 nav toc, falling back to the toc.ncx navMap) compares as (label,
 mapped target) multisets; a lost entry gates, added entries are
-reported, fragment-only differences are not compared. **Image
+reported, fragment-only differences are not compared. When both books hold a nav
+document and an NCX, the NCX compares the same way under `ncx` (null otherwise),
+and the page list (nav page-list, falling back to the NCX pageList) under `pages`.
+`rearranged` marks the same entries in another order or at other levels, which is
+never `identical`. **Image
 multiplicity**: manifest reference counts per distinct image
 digest, read from the package the container declares, reported, never
 gated. An image that is corrupt, encrypted, or over its size limit
 refuses the compare in one line. `--strict` turns a loss verdict (dropped
 text units, missing noncover images, markup losses, lost link targets,
-lost nav entries) into exit 1, and `--approve-candidate` binds the
+lost nav, NCX, or page-list entries) into exit 1, and `--approve-candidate` binds the
 whole pass to one exact candidate SHA-256 so an approval cannot
 silently stretch to a different file. Rendering fidelity is explicitly
 NOT compared and is reported as coverage, never as proof. Verdicts:
@@ -2165,8 +2169,36 @@ properties it needs), and the removed items of joined documents. Links into a jo
 document follow its ids. Every other entry is copied byte for byte. The receipt lists
 the new `reading_order`, and `locations`: each source document's old and new spine
 index and whether it was `kept` or `merged`; `positions_changed` counts those a
-saved position may not survive. Neither the table of contents nor the source file is
-changed, and nothing is installed.
+saved position may not survive. The source file is not changed, and nothing is
+installed.
+
+**Table of contents.** The plan's `contents` holds `from` (`nav`, `ncx`, or `none`),
+`readable`, and one `entries` row per source entry: `source` (its number), `level`,
+`label`, `target` (archive path and fragment), `change`, `approved`, `approver`, and
+`problem` when the target does not exist. As evidence it lists `only_in_ncx` and
+`headings_not_listed`; neither becomes an entry by itself. `mappings` holds the
+references of the guide, landmarks, page list, and the NCX beside a nav document
+whose target does not exist, as `where`, `from`, and an empty `to`.
+
+- `change` is `add`, `edit`, or `remove`, each with its own approval. Every source
+  entry appears once, unmarked rows equal the source and keep its order, and an
+  entry only the NCX has must be added or removed by name. Levels deepen one at a
+  time. An added or edited target must be in the new reading order, and its id must
+  exist. A row may have no target only when it has rows under it.
+- A mapping applies when its `to` is set and approved; `from` must be a target that
+  the section holds, and need not be broken.
+- A plan whose `contents` changes nothing, or that has none, leaves both tables
+  byte for byte. Otherwise the one list writes the nav document's toc list and the
+  NCX navMap. Entries pair across the two by target, then by label within a file.
+  An unedited entry keeps its own markup, and the NCX its own label and target. The
+  NCX takes its first child's target for an entry that has none, and its
+  `dtb:depth` and `playOrder` are rewritten.
+- An EPUB 3 without a nav document gets one, and an EPUB 2 without an NCX gets one,
+  each declared in the package. A table that does not parse is refused.
+
+The receipt's `contents` holds `changed`, the `entries` with their approvals, the
+applied `mappings`, and the `files` written. `plan check` prints the new contents and
+counts the entries that are not in reading order.
 
 `bindery verify --locations FILE` writes the block-level map between any two books:
 for each text block of the source, its document, spine index, and block number, and

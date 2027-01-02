@@ -2715,7 +2715,7 @@ def build_parser() -> argparse.ArgumentParser:
         "plan",
         help="draft and check reviewed plans for `bindery split` and `bindery restructure`",
         description="Draft a split plan from a document's heading anchors, "
-        "draft a structure plan from the reading order, "
+        "draft a structure plan from the reading order and the table of contents, "
         "or validate an edited plan against the exact source bytes. A plan "
         "is evidence of a human decision: every change carries its own "
         "approved flag and approver, the whole plan is bound to the "
@@ -2800,10 +2800,11 @@ def build_parser() -> argparse.ArgumentParser:
 
     restructure = sub.add_parser(
         "restructure",
-        help="restore, move or join documents from an approved structure plan (#316)",
+        help="restore, move or join documents and rebuild the contents from a plan (#316)",
         description="Write a new EPUB whose reading order follows an approved "
         "structure plan: put back documents the book contains but does not "
-        "list, move documents, and join files that are provably one unit. "
+        "list, move documents, join files that are provably one unit, and "
+        "rebuild the table of contents in both the navigation document and the NCX. "
         "Every change needs its own approval. Links follow joined content, "
         "and every other entry is copied unchanged. Refuses unapproved or "
         "stale plans, books with scripts, synchronized audio, several "

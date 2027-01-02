@@ -26,6 +26,8 @@ from ._reports import (
 )
 from .library import iter_epubs
 
+_MAX_CONSOLE_HEADINGS = 20
+
 
 def _write_workbench_json(destination: str, payload: object) -> bool:
     """`write_json_report` for the verbs that create the report directory."""
@@ -652,16 +654,41 @@ def run_plan_structure(args: argparse.Namespace) -> int:
             print(f"    same heading as {row['same_heading_as']}")
     if plan["unlisted_truncated"]:
         print("  the book holds more unlisted documents than could be read")
+    contents = plan["contents"]
+    if not contents["readable"]:
+        print("  the table of contents cannot be read, so it cannot be edited")
+    else:
+        print(f"table of contents: {len(contents['entries'])} entries")
+    for row in contents["entries"]:
+        if row.get("problem"):
+            print(
+                f"  broken entry: {row['label']} -> {row['target']}, {row['problem']}"
+            )
+    for row in contents["only_in_ncx"]:
+        print(f"  only in the NCX: {row['label']} -> {row['target']}")
+    headings = contents["headings_not_listed"]
+    for row in headings[:_MAX_CONSOLE_HEADINGS]:
+        where = row["target"] or "no id, so no entry can point to it"
+        print(f'  heading without an entry: "{row["text"]}" ({where})')
+    if len(headings) > _MAX_CONSOLE_HEADINGS:
+        print(f"  {len(headings) - _MAX_CONSOLE_HEADINGS} more in the plan file")
+    for row in plan["mappings"]:
+        print(f"  broken {row['where']} reference: {row['from']}, {row['problem']}")
     return 0
 
 
 def _check_structure(plan: dict, sha: str, book: Book) -> str:
     """The new reading order as text, for `plan check`."""
+    from bindery._contents import describe_contents
     from bindery._structure import describe, validate_structure_plan
 
-    steps = validate_structure_plan(plan, source_sha256=sha, book=book)
+    review = validate_structure_plan(plan, source_sha256=sha, book=book)
+    steps, edit = review.steps, review.contents
     changed = sum(bool(step.change or step.merge) for step in steps)
+    changed += sum(bool(e.change) for e in [*(edit.entries or []), *edit.removed])
+    changed += len(edit.mappings)
     lines = describe(steps, book.spine)
+    lines += describe_contents(edit, book, [step.path for step in steps])
     return "\n".join(
         [f"valid: {changed} approved change(s), bound to {sha[:12]}...", *lines]
     )
@@ -706,12 +733,12 @@ def run_restructure(args: argparse.Namespace) -> int:
         return 1
     book, sha, _size = opened
     try:
-        steps = validate_structure_plan(plan, source_sha256=sha, book=book)
+        review = validate_structure_plan(plan, source_sha256=sha, book=book)
     except PlanError as e:
         print(f"REFUSED: {e}", file=sys.stderr)
         return 1
     try:
-        result = restructure_book(source, steps, order=book.spine, output=output)
+        result = restructure_book(source, review, output=output)
     except (ValueError, KeyError, ProtectedBook) as e:
         print(f"error: the book cannot be restructured: {e}", file=sys.stderr)
         return 1
@@ -734,6 +761,13 @@ def run_restructure(args: argparse.Namespace) -> int:
         f"candidate written: {output} ({changed} change(s) to the reading order, "
         f"{result.untouched_entries} entries copied unchanged)"
     )
+    if record["contents"]["changed"]:
+        rows = record["contents"]["entries"]
+        kept = sum(row["change"] != "remove" for row in rows)
+        edited = sum(bool(row["change"]) for row in rows)
+        print(f"table of contents: {kept} entries, {edited} change(s)")
+    if record["contents"]["mappings"]:
+        print(f"references repaired: {len(record['contents']['mappings'])}")
     if record["positions_changed"]:
         print(
             f"{record['positions_changed']} document(s) changed position, so bookmarks "
@@ -741,9 +775,11 @@ def run_restructure(args: argparse.Namespace) -> int:
             "FILE` lists where each passage went."
         )
     if any(row["change"] == "restore" for row in record["reading_order"]):
-        print(
-            "the table of contents was not changed; restored documents may be missing from it"
-        )
+        if not record["contents"]["changed"]:
+            print(
+                "the table of contents was not changed; restored documents may be "
+                "missing from it"
+            )
     print("next: run `bindery verify --strict` and your validator on the new file")
     return 0
 
@@ -990,13 +1026,18 @@ def _render_verify_summary(report: dict) -> None:
         print(
             f"coverage: {links['unmapped_links']} link(s) in unmapped documents (see --json)"
         )
-    nav = report["nav"]
-    if nav["lost_total"]:
-        print(f"NAV ENTRIES LOST {nav['lost_total']}:")
-        for row in nav["lost"]:
-            print(f"  {row['label']} -> {row['target']}")
-    if nav["added_total"]:
-        print(f"nav entries added: {nav['added_total']} (reported, not gated)")
+    for key, name in (("nav", "nav"), ("ncx", "NCX"), ("pages", "page list")):
+        table = report[key]
+        if table is None:
+            continue
+        if table["lost_total"]:
+            print(f"{name.upper()} ENTRIES LOST {table['lost_total']}:")
+            for row in table["lost"]:
+                print(f"  {row['label']} -> {row['target']}")
+        if table["added_total"]:
+            print(f"{name} entries added: {table['added_total']} (reported, not gated)")
+        if table["rearranged"]:
+            print(f"{name} entries reordered or nested differently")
     if report["multiplicity"]["changed_total"]:
         print(
             f"image multiplicity changed: {report['multiplicity']['changed_total']} digest(s) (reported, not gated)"
