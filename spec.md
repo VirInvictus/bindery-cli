@@ -2267,8 +2267,10 @@ monolith and chapter-spanning-chunks shapes, nonlinear notes, damaged and
 duplicate cases, rich-text profiles, fixed layout, SVG/MathML, obfuscated
 fonts, encryption descriptors, SMIL, scripted items, remote resources,
 multiple rootfiles, version-grammar contradictions, the advisory 3.4
-marker), each with a status and an owning test or lane. Fixtures are
-synthetic or licensed; no private-collection book ships. The real-library
+marker), each with a status and an owning test or lane. `tests/corpus.py`
+builds every one of them, and `tests/test_corpus.py` pins its profile, its
+EPUBCheck result, and that each review command reads it without an error.
+Fixtures are synthetic or licensed; no private-collection book ships. The real-library
 instrument stays observe: opt-in, read-only, hash-keyed census. A
 validator-clean file alone is not sufficient: the matrix's proof column
 names the instrument that proves each operation, and the corpus exists so

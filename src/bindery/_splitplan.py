@@ -10,11 +10,10 @@ DECISION: every boundary carries its own ``approved: true`` plus an
 (no blanket approve-all exists anywhere in this file, and no code path
 ever sets ``approved`` for you).
 
-Slice-1 scope, stated so nobody mistakes it for the whole issue: one
-planned document per plan, split at heading elements only (h1..h3 --
-the chapter grammar the #289 census already reports), original document
-order preserved. Reordering, multi-document merges, and nav hierarchy
-rebuilds are later slices and are refused here with explicit messages.
+Scope: any number of spine documents per plan, in spine order, split at
+heading elements only (h1..h3 -- the chapter grammar the #289 census
+already reports). Reordering, merges, and nav hierarchy rebuilds are
+refused here with explicit messages.
 
 The offsets are RAW character offsets into the decoded document text
 (``book.docs[doc]``) -- the same string the engine slices -- and every

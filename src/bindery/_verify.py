@@ -2,7 +2,7 @@
 
 A read-only compare of two EPUBs that reports what a derived copy actually
 did to the reading content, because validator counts and resolved-spine
-counts never proved anything. Three surfaces, compared independently:
+counts never proved anything. The surfaces, compared independently:
 
 - **Ordered text alignment.** Every spine document's block-level text
   (paragraphs, headings, list items, table cells; ``<pre>`` blocks kept
@@ -18,13 +18,16 @@ counts never proved anything. Three surfaces, compared independently:
   reviewed change; strict gates only on noncover images.
 - **Package metadata.** Title, creator, language, identifier, and EPUB
   version compared as strings; reported, never gated.
+- **Markup, links, and contents.** Emphasis, code, verse, heading levels,
+  and alternative text on the aligned units; internal links and table of
+  contents entries by the document they reach.
 
-Strict mode vetoes unapproved loss: any dropped text unit or missing
-noncover image is a loss verdict, and ``--approve-candidate`` binds the
+Strict mode vetoes unapproved loss: any dropped text unit, missing
+noncover image, lost markup meaning, link, or contents entry is a loss
+verdict, and ``--approve-candidate`` binds the
 pass to one exact candidate SHA-256 so an approval cannot silently
-stretch to a different file. Markup semantics, rendering fidelity, and
-cross-document reference remapping are explicitly not compared in this
-slice and are reported as coverage, never as proof.
+stretch to a different file. Rendering fidelity and link fragments are not
+compared; the report says so as coverage, never as proof.
 """
 
 from __future__ import annotations

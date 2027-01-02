@@ -535,7 +535,7 @@ def build_graph(book: Book) -> dict:
     # cache on first call and returns it afterward, so standalone inspect
     # pays exactly one render and the audit `all` batch pays none extra.
     visible = book.visible_texts() if book.spine else []
-    scans: dict[str, DocScan] = {}
+    scans: dict[str, DocScan | None] = {}
     for index, doc in enumerate(book.spine):
         text = book.docs.get(doc) or ""
         scan = scan_content(text) if text else None
@@ -618,6 +618,8 @@ def build_graph(book: Book) -> dict:
     graph["duplicates"]["archive_names"] = _bounded(dup_archive, len(dup_archive))
     html_dups: list[dict] = []
     for doc, scan in scans.items():
+        if scan is None:
+            continue  # the document could not be read
         for entry_id, count in scan.ids.items():
             if count > 1:
                 html_dups.append({"doc": doc, "id": entry_id, "count": count})
@@ -629,7 +631,7 @@ def build_graph(book: Book) -> dict:
 
 def _collect_references(
     graph: dict,
-    scans: dict[str, DocScan],
+    scans: dict[str, DocScan | None],
     nameset: set[str],
     base: str,
     opf,
