@@ -48,15 +48,10 @@ epubcheck latency ruling defines; the shipped default is ungated).
 | The repair expansion | v1.32.3-v1.37.0 | cover declarations moved from the page to its image; NCX, package identifier, and empty navigation repairs (#297, #298, #303); OCF, OPF metadata, media type, and version grammar repairs (#299, #309, #310, #311); CSS syntax, legacy EPUB 2 CSS, and missing CSS image repairs (#293, #294, #295); SVG casing, language and direction, nested list, and legacy markup repairs (#296, #300, #301, #302); encoding, entity, NFC, URI, and missing-script repairs (#304-#308) |
 | The restoration workbench | v1.38.0-v1.47.0 | the shared inspection graph and chapter census (#312, #289); cquarry write recovery, receipts, and OPF identity (#211, #348, #350, #351, #352); `verify` (#314), `capabilities` (#318), `search` (#313), `audit quality` (#288), `plan` and `split` (#290, #291) including several documents in one plan (#292, #316), `deltas` and repair plans (#315) |
 | The 2026-12-29 workbench fixes | v1.47.1-v1.47.7 | the release action pin; inspection anchors and chapter spans; report overwrites and empty recovery selectors refused; repaired markup kept well-formed; repair-plan consent enforced; NCX navigation and split books verified; links and markup kept intact in reviewed splits |
-| The 2027-01-02 issue sweep | v1.50.1- | the conformance corpus (#318); reviewed reading-order and table-of-contents plans (#316); splitting documents without headings (#292); the code-listing inventory (#322); the rendering comparison (#321); the command contracts and `bindery.api` (#323); the review console (#317) |
+| The 2027-01-02 issue sweep | v1.50.1-v1.58.0 | the conformance corpus (#318); reviewed reading-order and table-of-contents plans (#316); splitting documents without headings (#292); the code-listing inventory (#322); the rendering comparison (#321); the command contracts and `bindery.api` (#323); the review console (#317); recovery from damaged files and the whole-workflow test (#318) |
 
 ## Open work
 
-- **The restoration workbench, what remains.** The shipped half is in the ledger;
-  #318 orders the rest, with proof and safe install before wider surgery.
-  - #318: recovering readable content from damaged files, and one test of the whole
-    workflow from inspection to install. The fixture corpus is built
-    (`tests/corpus.py`).
 - **#278 (plugin discovery index)** stays the external adoption lane: the
   in-repo artifacts are ready (docs/plugin.md), and the MobileRead listing
   (below) is the maintainer's manual step after a real-Calibre GUI smoke test.

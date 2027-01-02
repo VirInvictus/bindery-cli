@@ -1050,6 +1050,96 @@ def run_plan_check(args: argparse.Namespace) -> int:
     return 0
 
 
+def run_recover(args: argparse.Namespace) -> int:
+    """What can be read from a damaged EPUB file, and a new EPUB of only that."""
+    from bindery._protection import ProtectedBook
+    from bindery._recover import RecoverRefused, recover_book
+
+    source = Path(args.path).expanduser()
+    output = Path(args.output).expanduser() if args.output else None
+    if not source.is_file():
+        print(f"error: {args.path} is not a file.", file=sys.stderr)
+        return 2
+    inputs = [("the damaged EPUB", source)]
+    if output is not None:
+        if os.path.lexists(output):
+            print(f"error: {output} already exists; pick a new path.", file=sys.stderr)
+            return 2
+        if refuse_destination("--output", output, inputs):
+            return 2
+        inputs.append(("the new EPUB", output))
+    if args.json and refuse_destination(
+        "--json", args.json, inputs, create_parent=True
+    ):
+        return 2
+    try:
+        sha, size = file_sha256_and_size(source)
+        result = recover_book(source, output)
+        if file_sha256_and_size(source)[0] != sha:
+            if output is not None and result["written"]:
+                output.unlink()
+            raise RecoverRefused("the file changed while it was read")
+        candidate = None
+        if output is not None and result["written"]:
+            candidate = file_record(output, *file_sha256_and_size(output))
+    except (ProtectedBook, RecoverRefused) as e:
+        print(f"REFUSED: {printable(str(e))}", file=sys.stderr)
+        return 1
+    except Exception as e:
+        reason = printable(" ".join(str(e).split()))
+        print(f"error: cannot recover: {type(e).__name__}: {reason}", file=sys.stderr)
+        return 1
+    record = review_record(
+        source=file_record(source, sha, size), candidate=candidate, result=result
+    )
+    if args.json and not _write_workbench_json(args.json, record):
+        return 1
+    print("\n".join(printable(line) for line in _recover_lines(result, output)))
+    return {"partial": 3, "unrecoverable": 1}.get(result["status"], 0)
+
+
+_MAX_RECOVER_ROWS = 50
+
+
+def _recover_lines(result: dict, output: Path | None) -> list[str]:
+    from bindery._recover import STATUSES
+
+    lines = [f"{result['status']}: {STATUSES[result['status']]}"]
+    if result["status"] == "undamaged":
+        return lines
+    rows = result["files"]
+    kept = sum(row["status"] == "recovered" for row in rows)
+    lines.append(f"  files recovered: {kept} of {len(rows)}")
+    if result["reading_order"]:
+        order = result["reading_order"]
+        lines.append(
+            f"  reading order: {order['recovered']} of {order['documents']} "
+            "document(s) recovered"
+        )
+    others = [row for row in rows if row["status"] != "recovered"]
+    lines += [
+        f"  {row['status']}: {row['name']} ({row['reason']})"
+        for row in others[:_MAX_RECOVER_ROWS]
+    ]
+    named = {row["name"] for row in others}
+    unseen = [row for row in result["missing"] if row["path"] not in named]
+    lines += [
+        f"  missing: {row['path']} (the book names it, but it was not found)"
+        for row in unseen[:_MAX_RECOVER_ROWS]
+    ]
+    hidden = max(0, len(others) - _MAX_RECOVER_ROWS)
+    hidden += max(0, len(unseen) - _MAX_RECOVER_ROWS)
+    if hidden:
+        lines.append(f"  and {hidden} more; --json lists every file")
+    if result["written"]:
+        lines.append(f"written: {output}")
+    elif output is None and result["status"] != "unrecoverable":
+        lines.append("Nothing was written. Name a new file with --output to write it.")
+    if result["status"] == "partial":
+        lines.append("Text that is missing here can only come from another copy.")
+    return lines
+
+
 def run_split(args: argparse.Namespace) -> int:
     """Execution half of #291: the validated plan becomes a candidate
     EPUB. This writes ONE new file; it never installs, never tags, and

@@ -1,5 +1,27 @@
 # bindery-cli Patch Notes
 
+## v1.58.0 (2027-01-02): Recover readable content from damaged EPUB files
+
+`bindery recover BOOK` reads an EPUB that is cut short or damaged, and with `--output` saves
+what is left as a new EPUB (#318).
+
+- **Works without the archive's file list.** A download that stopped early loses that list,
+  and readers then refuse the whole book. Bindery searches for the files themselves.
+- **Only proven files are kept.** A file's contents must match its recorded checksum. Cut,
+  damaged, and conflicting files are left out and named.
+- **Nothing is made up.** The report lists what is missing and whether it was part of the
+  reading order. Only `mimetype` and `container.xml`, whose contents are fixed, are
+  written again.
+- **The damaged file is never changed**, and an undamaged one gets no copy.
+
+If the package document is lost, no book can be made. The report still shows which files
+are intact.
+
+A new test runs the whole workflow on scratch books: recover, inspect, plan, review, build,
+verify, install, and restore from the backup.
+
+Suite: 2155 tests.
+
 ## v1.57.0 (2027-01-02): Review and approve repairs in the terminal
 
 `bindery review BOOK` goes through a book's possible repairs one by one, applies what you

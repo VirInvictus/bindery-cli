@@ -102,6 +102,9 @@ class _HelpJsonAction(argparse.Action):
                     "listings": "0 listed, or the chosen listing was printed; 1 "
                     "could not open the book or write --json; 2 usage (path is "
                     "not a file, no listing has that id)",
+                    "recover": "0 not damaged, or nothing is missing; 1 nothing "
+                    "usable is left, refused, or a file could not be read or "
+                    "written; 2 usage; 3 part of the book is missing",
                     "review": "0 finished, stopped, or cancelled; 1 the copy did "
                     "not pass its checks, or a step failed; 2 usage (including "
                     "no terminal)",

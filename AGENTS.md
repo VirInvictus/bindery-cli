@@ -22,7 +22,7 @@ runs `python -m oceanstrip` is dead.
   every release they publish requires 3.14. The package floor is 3.12: a 3.12/3.13
   install supports repair, directory sweeps, observe, fast-sweep, doctor,
   config, `audit quality`, and the workbench verbs (`inspect`, `capabilities`,
-  `verify`, `render`, `listings`, `search`, `plan`, `split`, `restructure`, `deltas`, `repair-plan`). The other audit
+  `verify`, `render`, `listings`, `search`, `plan`, `split`, `restructure`, `recover`, `deltas`, `repair-plan`). The other audit
   modes, phase1, phase3, Calibre ID resolution via `library --id`,
   native format installation, `review`, and catalog-write recovery
   (`library --recover` / `--acknowledge-held`) use the full stack. `cli.py`
@@ -105,6 +105,8 @@ house convention for live-library-free testing across the Calibre CLI repos
 | `test_inspect.py` | The inspection graph and `inspect` verb: manifest/spine/nav trees, references, orphans and duplicates, the digest-bound JSON, the exit contract; runs on the 3.12/3.13 core-compat leg |
 | `test_chapters.py` | The chapters census: the grammar, the nav+NCX dedupe, multi-chapter and spanned mappings, the unlisted-heading candidates, the advisory contract and JSON `result` records |
 | `test_corpus.py` | The sample books in `tests/corpus.py` (#318): each one's profile, validity, and the fact it exists to show, and that every review command reads it |
+| `test_recover.py` | `recover` (#318): only files that match a recorded checksum are kept, damage at many positions, refusals, and that the source is never changed |
+| `test_workflow.py` | The whole workflow on scratch books (#318): recover, inspect, plan, review, build, verify, install, restore |
 | `test_capabilities.py` | The workbench contract: profiles and holds, the matrix derived from the registry, which reviewed-surgery rows ship |
 | `test_verify.py` | The preservation proof: text alignment, markup, links, nav and NCX, images, split books, the strict gate |
 | `test_render.py` | `render` (#321): edits that keep the words and change the look, intended changes, what stays unproven, and the browser's isolation (the layout tests need Chrome or Chromium) |
@@ -249,6 +251,7 @@ implement.
 | `src/bindery/_browser.py` | An optional installed Chrome or Chromium over its debugging pipe: isolation, and serving a book's files from memory (#321) |
 | `src/bindery/_render.py` | `render` (#321): the before and after layout comparison |
 | `src/bindery/_passages.py` | `search` (#313): bounded passage search and its coverage |
+| `src/bindery/_recover.py` | `recover` (#318): reading a damaged archive, and the new EPUB of its proven files |
 | `src/bindery/_listings.py` | `listings` (#322): the inventory of code samples, companion files, and links to code |
 | `src/bindery/_quality.py` | `audit quality` (#288): the versioned rubric, profiles, and grade |
 | `src/bindery/_splitplan.py` | `plan` (#290): drafting and validating a split plan |

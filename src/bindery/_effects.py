@@ -317,6 +317,19 @@ def command_contracts() -> list[dict[str, Any]]:
             for name in ("split", "restructure")
         ),
         _command(
+            "recover",
+            ["one damaged EPUB"],
+            {
+                "0": ["done", "written"],
+                "1": ["refused", "unreadable", "unwritable"],
+                "2": ["usage"],
+                "3": ["partial"],
+            },
+            _effect("new-file", ["--output"]),
+            _JSON,
+            fields=[*envelope, "source", "candidate", "result"],
+        ),
+        _command(
             "review",
             [
                 "one EPUB, or a Calibre library and a book id",

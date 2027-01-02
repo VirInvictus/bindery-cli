@@ -5168,6 +5168,10 @@ class TestWorkbenchReportDestinations(unittest.TestCase):
                 + ["--output", str(self.root / "new.epub")],
                 [self.book, self.plan, self.root / "new.epub"],
             ),
+            "recover": (
+                ["recover", book, "--output", str(self.root / "new.epub")],
+                [self.book, self.root / "new.epub"],
+            ),
             "plan structure": (["plan", "structure", book], [self.book]),
             "restructure": (
                 ["restructure", "--plan", str(self.plan), book]
