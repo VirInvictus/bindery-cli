@@ -2094,16 +2094,18 @@ per boundary, and there is no approve-all anywhere. `bindery plan check
 PLAN PATH` validates the plan against the exact bytes: the whole plan
 is bound to the source sha256, every offset carries a context
 fingerprint re-verified against the decoded text, every boundary must
-point at a heading start tag and name its approver; stale or
+point at a block's start tag and name its approver; stale or
 hand-edited plans refuse with the reason. A boundary must sit inside the
-body, after some content, at a heading that is a direct child of
-`<body>`: a heading inside a wrapper such as a `<div>` or `<section>` is
-refused, because the cut would leave the wrapper unclosed. `plan draft`
+frame, after some content, at the start tag of a block element directly in
+it: one inside a further wrapper is refused, because the cut would leave the
+wrapper unclosed. The frame is `<body>`, and then each `<div>` that is the only
+content of the frame around it and carries no `epub:type`, `role`, `aria-label`,
+or `itemscope`, up to four deep; every output repeats it. `plan draft`
 leaves those headings out, records how many as `nested_headings_skipped`,
 and prints the count. Tag case does not matter. The EPUB 3 navigation
 document cannot be planned. `bindery split --plan PLAN
 PATH --output CANDIDATE [--json FILE]` executes a VALIDATED plan into
-a NEW candidate EPUB: whole-element cuts at heading boundaries sharing
+a NEW candidate EPUB: whole-element cuts at block boundaries sharing
 the original head, the manifest item
 and spine itemref fanned out at the original position with the rest of the
 package's bytes kept, every entry with
@@ -2123,6 +2125,29 @@ remains the separate gated conversation (spec's library replacement).
 Reordering and merges are refused with stated messages. Both verbs refuse a book
 with scripted content, media overlays, or several rootfiles
 (`_capabilities.SPLIT_REFUSALS`); a merely unclear version is not a refusal here.
+
+**Documents without usable headings (#292).** `plan draft --blocks` adds `evidence`:
+the document's `chars`, `visible_chars`, `headings`, `contents_entries`, and the 30
+most common `patterns` (tag and classes), and a row per block of the frame with
+`offset`, `context`, `element`, `visible_chars`, `text` (its first 70 characters),
+`can_cut`, and, when true of it, `contents_entries`, `links_here`, `images`, `tables`,
+`page_break` (from its own style), and `no_words`. These are facts; no row is called a
+chapter, and no block becomes a boundary by itself. The console prints the compressed
+and uncompressed size and at most 40 rows.
+
+A boundary's `kind` is `chapter` (the default, which needs a `title`) or
+`continuation`, which must not have one. The receipt gives a continuation an empty
+`title` and, in `continues`, the output that starts its chapter. A cut that would
+separate an element from an id it names in an ARIA reference, `for`, `headers`,
+`list`, `usemap`, an SVG `use`, or `url(#id)` is refused.
+
+A split row's `decision` is `split` (the default), `keep`, or `re-source`. The last two
+take no boundaries, and need an approval and a `note` that says why. `plan check`
+accepts a plan of them; `split` leaves those documents untouched, and refuses a plan
+that holds nothing else. `plan check` prints each planned document before and after:
+its characters, contents entries, and links, then every output with its title or
+`(continues)`, its characters, its first words, and the contents entries and links
+that will lead to it.
 
 A plan may name several spine documents. Every planned document validates on
 its own (the sha256 binding, context fingerprints, per-boundary approval, and

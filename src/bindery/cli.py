@@ -2721,7 +2721,7 @@ def build_parser() -> argparse.ArgumentParser:
         "approved flag and approver, the whole plan is bound to the "
         "source file's sha256, and every split offset carries a context "
         "fingerprint re-verified at run time. Subcommands: draft PATH "
-        "--doc DOC [--reviewer NAME] [--levels 1,2,3]; structure PATH "
+        "--doc DOC [--reviewer NAME] [--levels 1,2,3] [--blocks]; structure PATH "
         "[--reviewer NAME]; check PLAN PATH. "
         "Read-only. Exit codes: 0 done (check passes), 1 invalid or "
         "unreadable, 2 usage. Never prompts.",
@@ -2742,6 +2742,12 @@ def build_parser() -> argparse.ArgumentParser:
         "--levels",
         default="1,2,3",
         help="heading levels to offer as boundaries (default 1,2,3)",
+    )
+    plan_draft.add_argument(
+        "--blocks",
+        action="store_true",
+        help="also list every place the document can be cut, with the facts about "
+        "each, for a document without usable headings",
     )
     plan_draft.add_argument(
         "--json",

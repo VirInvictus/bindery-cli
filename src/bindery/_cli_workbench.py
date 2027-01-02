@@ -27,6 +27,8 @@ from ._reports import (
 from .library import iter_epubs
 
 _MAX_CONSOLE_HEADINGS = 20
+_MAX_CONSOLE_BLOCKS = 40
+_MAX_CONSOLE_PATTERNS = 12
 
 
 def _write_workbench_json(destination: str, payload: object) -> bool:
@@ -584,6 +586,7 @@ def run_plan_draft(args: argparse.Namespace) -> int:
             doc=args.doc,
             reviewer=args.reviewer,
             levels=tuple(int(x) for x in args.levels.split(",") if x),
+            blocks=args.blocks,
         )
     except (PlanError, ValueError) as e:
         print(f"error: {e}", file=sys.stderr)
@@ -602,7 +605,45 @@ def run_plan_draft(args: argparse.Namespace) -> int:
             f"{skipped} heading(s) skipped: they sit inside another element, "
             "such as a <div>, and cannot be split points."
         )
+    if args.blocks:
+        _print_blocks(path, plan["evidence"])
     return 0
+
+
+def _print_blocks(path: Path, evidence: dict) -> None:
+    """What a person needs to choose cuts; the plan file has every block."""
+    with zipfile.ZipFile(path) as archive:
+        entry = archive.getinfo(evidence["doc"])
+    print(
+        f"{evidence['doc']}: {entry.file_size} bytes ({entry.compress_size} "
+        f"compressed), {evidence['visible_chars']} characters of text, "
+        f"{len(evidence['headings'])} heading(s), {evidence['contents_entries']} "
+        "contents entries"
+    )
+    print("elements:")
+    for row in evidence["patterns"][:_MAX_CONSOLE_PATTERNS]:
+        print(f"  {row['count']:>6}  {row['element']}")
+    facts = (
+        ("contents_entries", "contents entry"),
+        ("links_here", "linked"),
+        ("page_break", "page break"),
+        ("no_words", "no words"),
+        ("images", "image"),
+        ("tables", "table"),
+    )
+    marked = [
+        (row, [name for key, name in facts if key in row])
+        for row in evidence["blocks"]
+        if row["can_cut"]
+    ]
+    shown = [(row, names) for row, names in marked if names]
+    print(f"{len(marked)} place(s) can be cut; {len(shown)} have more to say:")
+    for row, names in shown[:_MAX_CONSOLE_BLOCKS]:
+        print(f"  {row['offset']:>9}  {row['element']}  {', '.join(names)}")
+        if row["text"]:
+            print(f"             {row['text']}")
+    if len(shown) > _MAX_CONSOLE_BLOCKS:
+        print(f"  {len(shown) - _MAX_CONSOLE_BLOCKS} more in the plan file")
 
 
 def run_plan_structure(args: argparse.Namespace) -> int:
@@ -786,7 +827,12 @@ def run_restructure(args: argparse.Namespace) -> int:
 
 def run_plan_check(args: argparse.Namespace) -> int:
     """Validation half of #290: the plan against the actual bytes."""
-    from bindery._splitplan import PlanError, load_plan, validate_plan
+    from bindery._splitplan import (
+        PlanError,
+        describe_split,
+        load_plan,
+        validate_plan,
+    )
 
     plan_path = Path(args.plan)
     source = Path(args.path).expanduser()
@@ -810,15 +856,16 @@ def run_plan_check(args: argparse.Namespace) -> int:
     except (PlanError, ValueError) as e:
         print(f"INVALID: {e}", file=sys.stderr)
         return 1
-    boundaries = sum(len(s["boundaries"]) for s in plan["splits"])
-    approved = sum(
-        1 for s in plan["splits"] for b in s["boundaries"] if b.get("approved")
-    )
-    print(
-        f"valid: {boundaries} boundar(y) plan across {len(docs)} document(s) "
-        f"({', '.join(docs)}); {approved} approved, all must be approved "
-        "to run; bound to " + sha[:12] + "..."
-    )
+    boundaries = sum(len(s.get("boundaries") or []) for s in plan["splits"])
+    if docs:
+        print(
+            f"valid: {boundaries} boundar{'y' if boundaries == 1 else 'ies'} across "
+            f"{len(docs)} document(s) ({', '.join(docs)}), all approved, bound to "
+            f"{sha[:12]}..."
+        )
+    else:
+        print(f"valid: every document stays whole, bound to {sha[:12]}...")
+    print("\n".join(describe_split(plan, book)))
     return 0
 
 
@@ -865,6 +912,12 @@ def run_split(args: argparse.Namespace) -> int:
         docs = validate_plan(plan, source_sha256=sha, book=book)
     except (PlanError, ValueError) as e:
         print(f"REFUSED: {e}", file=sys.stderr)
+        return 1
+    if not docs:
+        print(
+            "REFUSED: the plan leaves every document whole; there is nothing to split",
+            file=sys.stderr,
+        )
         return 1
     try:
         result = split_book(source, plan, docs=docs, output=output)

@@ -551,6 +551,9 @@ bindery restructure book.epub --plan plan.json --output new.epub
 bindery verify book.epub new.epub --strict --locations map.json
 ```
 
+For a long document without usable headings, `bindery plan draft --blocks` lists every
+place it can be cut, and you choose. A plan can also say to leave the document whole.
+
 `bindery repair-plan` records which repairs a person approved for one exact file, and
 `bindery repair --plan` refuses to run anything else. Add `--from-validator REPORT` to
 draft the plan from an EPUBCheck or epubveri JSON report.

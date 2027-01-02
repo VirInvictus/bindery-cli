@@ -81,6 +81,15 @@ _BLOCK_TAGS = frozenset(
     }
 )
 
+# Elements that hold blocks. Text placed straight into one of these has no
+# block of its own, and a flattened book can hold all of its text that way.
+_CONTAINER_TAGS = _BLOCK_TAGS | frozenset(
+    "address article aside body center details dialog div dl fieldset figure "
+    "footer form header hgroup hr main nav ol section summary table tbody tfoot "
+    "thead tr ul".split()
+)
+_UNREAD_TAGS = ("script", "style", "template")
+
 # Inline formatting whose presence is reading semantics: emphasis, stress,
 # inline code, ruby, and the deletion/insertion pair a reviewed repair
 # never silently applies. The words they wrap ride the fingerprint.
@@ -180,7 +189,9 @@ class _BlockCollector(HTMLParser):
     damage whitespace-sensitivity exists to catch). Inline formatting
     opens a run: the run's tag and its collapsed text ride the unit's
     fingerprint so slice 2 compares emphasis, stress, inline code, and
-    alt text on aligned pairs instead of declaring markup uncompared."""
+    alt text on aligned pairs instead of declaring markup uncompared.
+    Text that sits in a container such as a ``<div>`` and in no block is a
+    unit too, from one container or block edge to the next."""
 
     def __init__(self, doc: str, budget: list[int]) -> None:
         super().__init__(convert_charrefs=True)
@@ -196,12 +207,26 @@ class _BlockCollector(HTMLParser):
         self._open_tags: Counter[str] = Counter()
         self._inline: list[str] = []  # open inline formatting tags
         self._images: list[str] = []  # pictures since the last unit
+        # Text and runs outside every block, since the last edge
+        self._loose: tuple[list[str], list[tuple[str, str]]] = ([], [])
 
     def _verse_open(self) -> bool:
         return bool(self._ancestry) and self._ancestry[-1][1]
 
+    def _flush_loose(self) -> None:
+        chunks, runs = self._loose
+        if chunks:
+            self._loose = ([], [])
+            self._emit("div", chunks, runs)
+
+    def close(self) -> None:
+        super().close()
+        self._flush_loose()
+
     def handle_starttag(self, tag, attrs):
         low = tag.lower()
+        if low in _CONTAINER_TAGS:
+            self._flush_loose()
         if low not in VOID_TAGS:
             types = ""
             for name, value in attrs:
@@ -234,6 +259,8 @@ class _BlockCollector(HTMLParser):
 
     def handle_endtag(self, tag):
         low = tag.lower()
+        if low in _CONTAINER_TAGS:
+            self._flush_loose()
         if low in _INLINE_TAGS and self._inline:
             # Tolerate tag soup: close the nearest matching inline.
             for k in range(len(self._inline) - 1, -1, -1):
@@ -259,15 +286,19 @@ class _BlockCollector(HTMLParser):
 
     def handle_data(self, data):
         if self._stack:
-            frame = self._stack[-1]
-            frame[1].append(data)
-            if self._inline:
-                collapsed = " ".join(data.split())
-                if collapsed:
-                    # Nested formatting is all in force at once.
-                    frame[2].extend(
-                        (name, collapsed) for name in dict.fromkeys(self._inline)
-                    )
+            _tag, chunks, runs = self._stack[-1]
+        elif self._open_tags["body"] and not any(
+            self._open_tags[name] for name in _UNREAD_TAGS
+        ):
+            chunks, runs = self._loose
+        else:
+            return
+        chunks.append(data)
+        if self._inline:
+            collapsed = " ".join(data.split())
+            if collapsed:
+                # Nested formatting is all in force at once.
+                runs.extend((name, collapsed) for name in dict.fromkeys(self._inline))
 
     def _emit(self, tag: str, chunks: list[str], runs: list[tuple[str, str]]) -> None:
         raw = "".join(chunks)

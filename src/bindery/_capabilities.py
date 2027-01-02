@@ -357,11 +357,12 @@ _REVIEWED_OPERATIONS: tuple[dict[str, Any], ...] = (
         "operation": "monolith-restructure",
         "family": "reviewed-surgery",
         "issue": 292,
-        "summary": "reviewed restructuring of severely flattened books",
-        "classification": "inspect-only",
-        "write_set": ["staged candidate archive (planned)"],
+        "summary": "split a flattened document at blocks a person chose",
+        "classification": "supported-after-review",
+        "write_set": ["new candidate archive"],
         "edges": ["spine", "nav-toc", "ncx", "references", "markup", "package-opf"],
-        "requires": "a #290 plan and the #291 engine; never inferred from size targets",
+        "requires": "a split plan with an approval per cut, or a reviewed decision to "
+        "leave the document whole; never inferred from size targets",
         "proof": "gate + verify verb on the staged candidate + outline evidence",
     },
     {
